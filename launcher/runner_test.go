@@ -30,23 +30,6 @@ func TestGambatteCore(t *testing.T) {
 				t.Fatalf("loadROMFile failed: %v", err)
 			}
 
-			core, err := LoadCore(corePath, systemDirectory, saveDirectory)
-			if err != nil {
-				t.Fatalf("LoadCore failed: %v", err)
-			}
-			defer func() {
-				_ = core.Close()
-			}()
-
-			if err := core.LoadGame(entryPath, romData); err != nil {
-				t.Fatalf("core.LoadGame failed: %v", err)
-			}
-
-			av := core.AVInfo()
-			if av.geometry.baseWidth != 160 || av.geometry.baseHeight != 144 {
-				t.Errorf("unexpected AV geometry: %dx%d (expected 160x144)", av.geometry.baseWidth, av.geometry.baseHeight)
-			}
-
 			var (
 				framesRendered int
 				latestFrame    Frame
@@ -54,9 +37,12 @@ func TestGambatteCore(t *testing.T) {
 				audioBuf       = NewAudioBuffer()
 			)
 
-			audioBuf.SetRates(int(av.timing.sampleRate), outputSampleRate)
-
-			core.SetCallbacks(
+			core, av, err := startLibretroCore(
+				corePath,
+				systemDirectory,
+				saveDirectory,
+				entryPath,
+				romData,
 				func(data unsafe.Pointer, width, height, pitch int, format uint32) {
 					latestFrame = videoConv.Convert(data, width, height, pitch, format)
 					framesRendered++
@@ -68,9 +54,22 @@ func TestGambatteCore(t *testing.T) {
 					return 0
 				},
 			)
+			if err != nil {
+				t.Fatalf("startLibretroCore failed: %v", err)
+			}
+			defer func() {
+				core.UnloadGame()
+				core.Deinit()
+			}()
+
+			if av.Geometry.BaseWidth != 160 || av.Geometry.BaseHeight != 144 {
+				t.Errorf("unexpected AV geometry: %dx%d (expected 160x144)", av.Geometry.BaseWidth, av.Geometry.BaseHeight)
+			}
+
+			audioBuf.SetRates(int(av.Timing.SampleRate), outputSampleRate)
 
 			for i := 0; i < 60; i++ {
-				core.Step()
+				core.Run()
 				if latestFrame.Width > 0 {
 					if latestFrame.Width != 160 || latestFrame.Height != 144 {
 						t.Fatalf("unexpected frame size: %dx%d", latestFrame.Width, latestFrame.Height)
