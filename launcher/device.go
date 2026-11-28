@@ -34,6 +34,7 @@ type PlatformService struct {
 	state         SystemState
 	backlightPath string
 	mixerControl  string
+	settings      *SettingsStore
 	stopCh        chan struct{}
 	closeOnce     sync.Once
 	volCh         chan int
@@ -99,6 +100,23 @@ func (ps *PlatformService) Volume() int {
 	return ps.state.Volume
 }
 
+// BindSettings restores persisted volume/brightness (if set) and saves future changes.
+func (ps *PlatformService) BindSettings(s *SettingsStore) {
+	if s == nil {
+		return
+	}
+	snap := s.Snapshot()
+	if snap.Volume != nil {
+		ps.SetVolume(*snap.Volume)
+	}
+	if snap.Brightness != nil {
+		_ = ps.SetBrightness(*snap.Brightness)
+	}
+	ps.mu.Lock()
+	ps.settings = s
+	ps.mu.Unlock()
+}
+
 // SetVolume updates the audio volume (0-100) and synchronizes with the ALSA mixer.
 func (ps *PlatformService) SetVolume(val int) {
 	val = max(0, min(100, val))
@@ -106,6 +124,7 @@ func (ps *PlatformService) SetVolume(val int) {
 	ps.mu.Lock()
 	ps.state.Volume = val
 	ctrl := ps.mixerControl
+	settings := ps.settings
 	if runtime.GOOS == "linux" && ctrl != "" {
 		// Coalesce pending updates so rapid key presses apply only the latest level in order.
 		select {
@@ -115,6 +134,13 @@ func (ps *PlatformService) SetVolume(val int) {
 		ps.volCh <- val
 	}
 	ps.mu.Unlock()
+
+	if settings != nil {
+		settings.Update(func(s *Settings) {
+			v := val
+			s.Volume = &v
+		})
+	}
 }
 
 func (ps *PlatformService) volumeWorker() {
@@ -162,7 +188,15 @@ func (ps *PlatformService) SetBrightness(val int) error {
 	}
 	ps.state.Brightness = val
 	path := ps.backlightPath
+	settings := ps.settings
 	ps.mu.Unlock()
+
+	if settings != nil {
+		settings.Update(func(s *Settings) {
+			b := val
+			s.Brightness = &b
+		})
+	}
 
 	if runtime.GOOS != "linux" || path == "" {
 		return nil

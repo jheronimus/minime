@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"unsafe"
 
@@ -28,6 +27,7 @@ type SessionConfig struct {
 
 // GameSession coordinates execution of an active Libretro core and ROM.
 type GameSession struct {
+	title    string
 	core     *Core
 	platform *PlatformService
 	input    *InputService
@@ -77,7 +77,9 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		}
 	}
 
+	title := strings.TrimSuffix(filepath.Base(cfg.ROMPath), filepath.Ext(cfg.ROMPath))
 	s := &GameSession{
+		title:    title,
 		core:     core,
 		platform: cfg.Platform,
 		input:    cfg.Input,
@@ -242,12 +244,34 @@ func (s *GameSession) Run() error {
 	return nil
 }
 
+// Title returns the display title of the running ROM.
+func (s *GameSession) Title() string {
+	return s.title
+}
+
+// Pause halts audio playback and switches TPS to 60 for menu navigation.
+func (s *GameSession) Pause() {
+	if s.audioPlayer != nil {
+		s.audioPlayer.Pause()
+	}
+	ebiten.SetTPS(60)
+}
+
+// Resume restores core TPS and audio playback after closing the menu.
+func (s *GameSession) Resume() {
+	if s.fps > 0 {
+		ebiten.SetTPS(int(s.fps + 0.5))
+	}
+	if s.audioPlayer != nil {
+		s.audioPlayer.Play()
+	}
+}
+
 // Update implements ebiten.Game.
 func (s *GameSession) Update() error {
 	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
 		return ebiten.Termination
 	}
-	s.pollHotkeys()
 	s.core.Run()
 	return nil
 }
@@ -263,47 +287,6 @@ func (s *GameSession) Layout(w, h int) (int, int) {
 		return 640, 480
 	}
 	return w, h
-}
-
-func (s *GameSession) pollHotkeys() {
-	if s.input == nil {
-		return
-	}
-
-	for {
-		select {
-		case ev := <-s.input.Events():
-			switch ev {
-			case HotkeyVolumeUp, HotkeyVolumeDown:
-				if s.platform != nil {
-					s.platform.AdjustVolume(ev == HotkeyVolumeUp)
-					if runtime.GOOS != "linux" && s.audioPlayer != nil {
-						s.audioPlayer.SetVolume(float64(s.platform.Volume()) / 100.0)
-					}
-				}
-			case HotkeyBrightnessUp:
-				if s.platform != nil {
-					s.platform.AdjustBrightness(true)
-				}
-			case HotkeyBrightnessDown:
-				if s.platform != nil {
-					s.platform.AdjustBrightness(false)
-				}
-			case HotkeyPowerSuspend:
-				if s.platform != nil {
-					if s.audioPlayer != nil {
-						s.audioPlayer.Pause()
-					}
-					_ = s.platform.Suspend()
-					if s.audioPlayer != nil {
-						s.audioPlayer.Play()
-					}
-				}
-			}
-		default:
-			return
-		}
-	}
 }
 
 // Close gracefully releases session resources.

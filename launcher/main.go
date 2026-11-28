@@ -13,14 +13,102 @@ import (
 )
 
 type app struct {
-	platform *PlatformService
-	input    *InputService
-	audio    *AudioService
-	browser  *Browser
-	session  *GameSession
+	platform     *PlatformService
+	input        *InputService
+	audio        *AudioService
+	browser      *Browser
+	menu         *Menu
+	session      *GameSession
+	prevMenuHeld bool
+}
+
+func (a *app) toggleMenu() {
+	if a.menu.IsOpen() {
+		a.menu.Close()
+		if a.session != nil {
+			a.session.Resume()
+		}
+		return
+	}
+	title := "System Menu"
+	if a.session != nil {
+		a.session.Pause()
+		title = a.session.Title()
+	}
+	a.menu.Open(a.session != nil, title)
+}
+
+func (a *app) pollGlobalHotkeys() {
+	if a.input == nil {
+		return
+	}
+
+	// Desktop/simulator fallback: detect ActionMenu release edge from Ebiten input.
+	if runtime.GOOS != "linux" {
+		held := (a.input.RawState() & (1 << ActionMenu)) != 0
+		if a.prevMenuHeld && !held {
+			a.toggleMenu()
+		}
+		a.prevMenuHeld = held
+	}
+
+	for {
+		select {
+		case ev := <-a.input.Events():
+			switch ev {
+			case HotkeyMenu:
+				a.toggleMenu()
+			case HotkeyVolumeUp, HotkeyVolumeDown:
+				if a.platform != nil {
+					a.platform.AdjustVolume(ev == HotkeyVolumeUp)
+					if runtime.GOOS != "linux" && a.session != nil && a.session.audioPlayer != nil {
+						a.session.audioPlayer.SetVolume(float64(a.platform.Volume()) / 100.0)
+					}
+				}
+			case HotkeyBrightnessUp:
+				if a.platform != nil {
+					a.platform.AdjustBrightness(true)
+				}
+			case HotkeyBrightnessDown:
+				if a.platform != nil {
+					a.platform.AdjustBrightness(false)
+				}
+			case HotkeyPowerSuspend:
+				if a.platform != nil {
+					if a.session != nil && a.session.audioPlayer != nil {
+						a.session.audioPlayer.Pause()
+					}
+					_ = a.platform.Suspend()
+					if a.session != nil && a.session.audioPlayer != nil {
+						a.session.audioPlayer.Play()
+					}
+				}
+			}
+		default:
+			return
+		}
+	}
 }
 
 func (a *app) Update() error {
+	a.pollGlobalHotkeys()
+
+	if a.menu != nil && a.menu.IsOpen() {
+		switch a.menu.Update() {
+		case MenuActionClose:
+			if a.session != nil {
+				a.session.Resume()
+			}
+		case MenuActionQuitGame:
+			if a.session != nil {
+				_ = a.session.Close()
+				a.session = nil
+				ebiten.SetTPS(60)
+			}
+		}
+		return nil
+	}
+
 	if a.session != nil {
 		err := a.session.Update()
 		if errors.Is(err, ebiten.Termination) {
@@ -54,6 +142,10 @@ func (a *app) Update() error {
 }
 
 func (a *app) Draw(screen *ebiten.Image) {
+	if a.menu != nil && a.menu.IsOpen() {
+		a.menu.Draw(screen)
+		return
+	}
 	if a.session != nil {
 		a.session.Draw(screen)
 		return
@@ -72,6 +164,10 @@ func (a *app) Layout(w, h int) (int, int) {
 }
 
 func main() {
+	if handled, code := HandleCLI(os.Args[1:]); handled {
+		os.Exit(code)
+	}
+
 	if runtime.GOOS == "linux" {
 		if _, err := os.Stat("/mnt/sdcard"); err == nil {
 			_ = os.Chdir("/mnt/sdcard")
@@ -84,9 +180,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	settings := NewSettingsStore(DefaultSettingsPath())
+
 	platform := NewPlatformService()
+	platform.BindSettings(settings)
 	defer func() {
 		_ = platform.Close()
+	}()
+
+	wifi := NewWiFiService(settings)
+	defer func() {
+		_ = wifi.Close()
+	}()
+
+	bt := NewBluetoothService(settings)
+	defer func() {
+		_ = bt.Close()
 	}()
 
 	input := NewInputService()
@@ -109,6 +218,8 @@ func main() {
 		_ = browser.Close()
 	}()
 
+	menu := NewMenu(platform, input, wifi, bt)
+
 	w, h := 640, 480
 	st := platform.State()
 	if st.DisplayWidth > 0 && st.DisplayHeight > 0 {
@@ -125,6 +236,7 @@ func main() {
 		input:    input,
 		audio:    audio,
 		browser:  browser,
+		menu:     menu,
 	}
 	defer func() {
 		if a.session != nil {

@@ -1,0 +1,955 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"image/color"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
+	"github.com/hajimehoshi/ebiten/v2/inpututil"
+	"github.com/hajimehoshi/ebiten/v2/vector"
+)
+
+// MenuAction communicates menu lifecycle transitions back to the main app loop.
+type MenuAction int
+
+const (
+	MenuActionNone MenuAction = iota
+	MenuActionClose
+	MenuActionQuitGame
+)
+
+type menuPage int
+
+const (
+	menuPageMain menuPage = iota
+	menuPageWiFi
+	menuPageBT
+	menuPageOSK
+	menuPageUpdateConfirm
+)
+
+// Menu is the single context-aware full-screen overlay for both system and in-game settings.
+type Menu struct {
+	platform *PlatformService
+	input    *InputService
+	wifi     WiFiBackend
+	bt       BluetoothBackend
+
+	open   bool
+	inGame bool
+	title  string
+	page   menuPage
+	cursor int
+
+	prevMask    uint32
+	repeatDir   uint32
+	repeatStart time.Time
+	repeatLast  time.Time
+
+	// Wi-Fi adaptive background scan backoff while Wi-Fi page is open
+	scanInterval time.Duration
+	lastScanTrig time.Time
+
+	// Async status / update state
+	mu            sync.Mutex
+	status        string
+	busy          bool
+	pendingUpdate *UpdateInfo
+
+	// Virtual keyboard state
+	oskNet    WiFiNetwork
+	oskText   []rune
+	oskLayer  int // 0=lower, 1=upper, 2=symbols
+	oskRow    int
+	oskCol    int
+	oskLastAt time.Time
+}
+
+// NewMenu constructs the unified menu controller.
+func NewMenu(platform *PlatformService, input *InputService, wifi WiFiBackend, bt BluetoothBackend) *Menu {
+	return &Menu{
+		platform:     platform,
+		input:        input,
+		wifi:         wifi,
+		bt:           bt,
+		scanInterval: 5 * time.Second,
+	}
+}
+
+// IsOpen reports whether the menu is currently active.
+func (m *Menu) IsOpen() bool {
+	return m.open
+}
+
+// Open activates the menu for the current context and pre-warms Wi-Fi scanning.
+func (m *Menu) Open(inGame bool, title string) {
+	m.open = true
+	m.inGame = inGame
+	if title == "" {
+		title = "System Menu"
+	}
+	m.title = title
+	m.page = menuPageMain
+	m.cursor = 0
+	m.prevMask = m.currentMask()
+	m.repeatDir = 0
+	m.setStatus("")
+
+	if m.wifi != nil {
+		m.wifi.PrewarmScan()
+	}
+}
+
+// Close deactivates the menu and stops any active Bluetooth discovery.
+func (m *Menu) Close() {
+	if m.page == menuPageBT && m.bt != nil {
+		go func() { _ = m.bt.StopDiscovery() }()
+	}
+	m.open = false
+	m.repeatDir = 0
+}
+
+func (m *Menu) setStatus(s string) {
+	m.mu.Lock()
+	m.status = s
+	m.mu.Unlock()
+}
+
+func (m *Menu) getStatus() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.status
+}
+
+func (m *Menu) isBusy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.busy
+}
+
+func (m *Menu) setBusy(b bool) {
+	m.mu.Lock()
+	m.busy = b
+	m.mu.Unlock()
+}
+
+func (m *Menu) currentMask() uint32 {
+	if m.input == nil {
+		return 0
+	}
+	return m.input.RawState()
+}
+
+func (m *Menu) pollButtons() (pressed uint32) {
+	mask := m.currentMask()
+	justPressed := mask & ^m.prevMask
+	m.prevMask = mask
+
+	pressed = justPressed
+
+	now := time.Now()
+	var dir uint32
+	for _, b := range []uint32{DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight} {
+		if mask&(1<<b) != 0 {
+			dir = 1 << b
+			break
+		}
+	}
+	if dir == 0 {
+		m.repeatDir = 0
+		return pressed
+	}
+	if dir != m.repeatDir {
+		m.repeatDir = dir
+		m.repeatStart = now
+		m.repeatLast = now
+		return pressed
+	}
+	if now.Sub(m.repeatStart) >= 250*time.Millisecond && now.Sub(m.repeatLast) >= 60*time.Millisecond {
+		m.repeatLast = now
+		pressed |= dir
+	}
+	return pressed
+}
+
+// Update advances menu navigation, background scanning, and async actions.
+func (m *Menu) Update() MenuAction {
+	if !m.open {
+		return MenuActionNone
+	}
+
+	if m.page == menuPageWiFi {
+		m.tickWiFiScan()
+	}
+
+	pressed := m.pollButtons()
+
+	switch m.page {
+	case menuPageMain:
+		return m.updateMain(pressed)
+	case menuPageWiFi:
+		return m.updateWiFi(pressed)
+	case menuPageBT:
+		return m.updateBT(pressed)
+	case menuPageOSK:
+		return m.updateOSK(pressed)
+	case menuPageUpdateConfirm:
+		return m.updateConfirm(pressed)
+	}
+	return MenuActionNone
+}
+
+type mainItemID int
+
+const (
+	mainItemResume mainItemID = iota
+	mainItemWiFi
+	mainItemBT
+	mainItemUpdate
+	mainItemQuitGame
+)
+
+type mainItem struct {
+	id    mainItemID
+	label string
+	value string
+}
+
+func (m *Menu) mainItems() []mainItem {
+	wifiVal := "Off"
+	if m.wifi != nil {
+		st := m.wifi.State()
+		if !st.Available {
+			wifiVal = "N/A"
+		} else if st.ConnectedSSID != "" {
+			wifiVal = st.ConnectedSSID
+		} else if st.Powered {
+			wifiVal = "On"
+		}
+	}
+
+	btVal := "Off"
+	if m.bt != nil {
+		st := m.bt.State()
+		if !st.Available {
+			btVal = "N/A"
+		} else if st.Powered {
+			connected := 0
+			for _, d := range st.Devices {
+				if d.Connected {
+					connected++
+				}
+			}
+			if connected > 0 {
+				btVal = fmt.Sprintf("%d connected", connected)
+			} else {
+				btVal = "On"
+			}
+		}
+	}
+
+	if m.inGame {
+		return []mainItem{
+			{id: mainItemResume, label: "Resume"},
+			{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
+			{id: mainItemBT, label: "Bluetooth", value: btVal},
+			{id: mainItemQuitGame, label: "Quit Game"},
+		}
+	}
+	return []mainItem{
+		{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
+		{id: mainItemBT, label: "Bluetooth", value: btVal},
+		{id: mainItemUpdate, label: "Update"},
+	}
+}
+
+func (m *Menu) updateMain(pressed uint32) MenuAction {
+	if m.isBusy() {
+		return MenuActionNone
+	}
+	items := m.mainItems()
+	if m.cursor >= len(items) {
+		m.cursor = max(0, len(items)-1)
+	}
+
+	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
+		m.cursor--
+	}
+	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < len(items)-1 {
+		m.cursor++
+	}
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.Close()
+		return MenuActionClose
+	}
+	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 && len(items) > 0 {
+		switch items[m.cursor].id {
+		case mainItemResume:
+			m.Close()
+			return MenuActionClose
+		case mainItemWiFi:
+			m.enterWiFi()
+		case mainItemBT:
+			m.enterBT()
+		case mainItemUpdate:
+			m.startUpdateCheck()
+		case mainItemQuitGame:
+			m.Close()
+			return MenuActionQuitGame
+		}
+	}
+	return MenuActionNone
+}
+
+func (m *Menu) enterWiFi() {
+	m.page = menuPageWiFi
+	m.cursor = 0
+	m.setStatus("")
+	m.scanInterval = 5 * time.Second
+	m.lastScanTrig = time.Time{}
+	if m.wifi != nil && m.wifi.State().Powered {
+		m.lastScanTrig = time.Now()
+		go func() { _ = m.wifi.Scan() }()
+	}
+}
+
+func (m *Menu) tickWiFiScan() {
+	if m.wifi == nil {
+		return
+	}
+	st := m.wifi.State()
+	if !st.Available || !st.Powered || st.Scanning || st.ConnectingPath != "" {
+		return
+	}
+	if time.Since(m.lastScanTrig) >= m.scanInterval {
+		m.lastScanTrig = time.Now()
+		m.scanInterval = min(30*time.Second, m.scanInterval*2)
+		go func() { _ = m.wifi.Scan() }()
+	}
+}
+
+func (m *Menu) updateWiFi(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.page = menuPageMain
+		m.cursor = 0
+		m.setStatus("")
+		return MenuActionNone
+	}
+	if m.wifi == nil {
+		return MenuActionNone
+	}
+
+	st := m.wifi.State()
+	totalRows := 1
+	if st.Powered {
+		totalRows += len(st.Networks)
+	}
+	if m.cursor >= totalRows {
+		m.cursor = max(0, totalRows-1)
+	}
+
+	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
+		m.cursor--
+		m.scanInterval = 5 * time.Second
+	}
+	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < totalRows-1 {
+		m.cursor++
+		m.scanInterval = 5 * time.Second
+	}
+
+	if m.cursor == 0 {
+		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
+			target := !st.Powered
+			m.scanInterval = 5 * time.Second
+			m.lastScanTrig = time.Now()
+			go func() {
+				if err := m.wifi.SetPowered(target); err == nil && target {
+					_ = m.wifi.Scan()
+				}
+			}()
+		}
+		return MenuActionNone
+	}
+
+	if pressed&(1<<DeviceIDJoypadA) != 0 && st.Powered && st.ConnectingPath == "" {
+		net := st.Networks[m.cursor-1]
+		if net.Connected {
+			return MenuActionNone
+		}
+		if net.Known || net.Type == "open" {
+			m.connectWiFi(net, "")
+		} else {
+			m.openOSK(net, "")
+		}
+	}
+	return MenuActionNone
+}
+
+func (m *Menu) connectWiFi(net WiFiNetwork, passphrase string) {
+	m.setStatus("")
+	go func() {
+		err := m.wifi.Connect(net, passphrase)
+		if err == nil {
+			return
+		}
+		if errors.Is(err, ErrWrongPassphrase) {
+			m.openOSK(net, "Wrong passphrase")
+			return
+		}
+		// Silently drop stale/unavailable network and refresh scan.
+		m.wifi.DropNetwork(net.Path)
+		_ = m.wifi.Scan()
+	}()
+}
+
+func (m *Menu) enterBT() {
+	m.page = menuPageBT
+	m.cursor = 0
+	m.setStatus("")
+	if m.bt != nil && m.bt.State().Powered {
+		go func() { _ = m.bt.StartDiscovery() }()
+	}
+}
+
+func (m *Menu) updateBT(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		if m.bt != nil {
+			go func() { _ = m.bt.StopDiscovery() }()
+		}
+		m.page = menuPageMain
+		m.cursor = 0
+		m.setStatus("")
+		return MenuActionNone
+	}
+	if m.bt == nil {
+		return MenuActionNone
+	}
+
+	st := m.bt.State()
+	totalRows := 1
+	if st.Powered {
+		totalRows += len(st.Devices)
+	}
+	if m.cursor >= totalRows {
+		m.cursor = max(0, totalRows-1)
+	}
+
+	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
+		m.cursor--
+	}
+	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < totalRows-1 {
+		m.cursor++
+	}
+
+	if m.cursor == 0 {
+		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
+			target := !st.Powered
+			go func() {
+				if err := m.bt.SetPowered(target); err == nil && target {
+					_ = m.bt.StartDiscovery()
+				}
+			}()
+		}
+		return MenuActionNone
+	}
+
+	if pressed&(1<<DeviceIDJoypadA) != 0 && st.Powered {
+		dev := st.Devices[m.cursor-1]
+		if dev.Connecting {
+			return MenuActionNone
+		}
+		go func() {
+			if dev.Connected {
+				_ = m.bt.Disconnect(dev.Path)
+				return
+			}
+			if err := m.bt.Connect(dev.Path); err != nil && !dev.Paired {
+				// Silently drop unpaired stale device.
+				m.bt.DropDevice(dev.Path)
+			}
+		}()
+	}
+	return MenuActionNone
+}
+
+// --- Virtual Keyboard (all 95 printable ASCII chars 0x20..0x7E) ---
+
+var oskLayers = [3][][]string{
+	// Layer 0: lowercase QWERTY
+	{
+		{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+		{"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"},
+		{"a", "s", "d", "f", "g", "h", "j", "k", "l", "BS"},
+		{"SHF", "z", "x", "c", "v", "b", "n", "m", "123", "SPC", "OK"},
+	},
+	// Layer 1: uppercase QWERTY
+	{
+		{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+		{"Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"},
+		{"A", "S", "D", "F", "G", "H", "J", "K", "L", "BS"},
+		{"shf", "Z", "X", "C", "V", "B", "N", "M", "123", "SPC", "OK"},
+	},
+	// Layer 2: symbols (covers all remaining printable ASCII symbols)
+	{
+		{"!", "@", "#", "$", "%", "^", "&", "*", "(", ")"},
+		{"-", "_", "=", "+", "[", "]", "{", "}", "\\", "|"},
+		{";", ":", "'", "\"", ",", ".", "<", ">", "/", "?"},
+		{"`", "~", "abc", "SPC", "BS", "OK"},
+	},
+}
+
+func (m *Menu) openOSK(net WiFiNetwork, status string) {
+	m.oskNet = net
+	m.oskText = nil
+	m.oskLayer = 0
+	m.oskRow = 1
+	m.oskCol = 0
+	m.page = menuPageOSK
+	m.setStatus(status)
+}
+
+func (m *Menu) updateOSK(pressed uint32) MenuAction {
+	// Desktop/simulator physical keyboard support
+	for _, r := range ebiten.AppendInputChars(nil) {
+		if r >= 0x20 && r <= 0x7E {
+			m.oskText = append(m.oskText, r)
+			m.oskLastAt = time.Now()
+		}
+	}
+	if inpututil.IsKeyJustPressed(ebiten.KeyBackspace) && len(m.oskText) > 0 {
+		m.oskText = m.oskText[:len(m.oskText)-1]
+	}
+
+	rows := oskLayers[m.oskLayer]
+	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.oskRow > 0 {
+		m.oskRow--
+		if m.oskCol >= len(rows[m.oskRow]) {
+			m.oskCol = len(rows[m.oskRow]) - 1
+		}
+	}
+	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.oskRow < len(rows)-1 {
+		m.oskRow++
+		if m.oskCol >= len(rows[m.oskRow]) {
+			m.oskCol = len(rows[m.oskRow]) - 1
+		}
+	}
+	if pressed&(1<<DeviceIDJoypadLeft) != 0 && m.oskCol > 0 {
+		m.oskCol--
+	}
+	if pressed&(1<<DeviceIDJoypadRight) != 0 && m.oskCol < len(rows[m.oskRow])-1 {
+		m.oskCol++
+	}
+
+	if pressed&(1<<DeviceIDJoypadY) != 0 {
+		m.oskLayer = (m.oskLayer + 1) % len(oskLayers)
+		if m.oskRow >= len(oskLayers[m.oskLayer]) {
+			m.oskRow = len(oskLayers[m.oskLayer]) - 1
+		}
+		if m.oskCol >= len(oskLayers[m.oskLayer][m.oskRow]) {
+			m.oskCol = len(oskLayers[m.oskLayer][m.oskRow]) - 1
+		}
+	}
+	if pressed&(1<<DeviceIDJoypadX) != 0 {
+		m.page = menuPageWiFi
+		m.setStatus("")
+		return MenuActionNone
+	}
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		if len(m.oskText) > 0 {
+			m.oskText = m.oskText[:len(m.oskText)-1]
+		} else {
+			m.page = menuPageWiFi
+			m.setStatus("")
+		}
+		return MenuActionNone
+	}
+	if pressed&(1<<DeviceIDJoypadStart) != 0 {
+		m.submitOSK()
+		return MenuActionNone
+	}
+
+	if pressed&(1<<DeviceIDJoypadA) != 0 {
+		key := rows[m.oskRow][m.oskCol]
+		switch key {
+		case "BS":
+			if len(m.oskText) > 0 {
+				m.oskText = m.oskText[:len(m.oskText)-1]
+			}
+		case "SPC":
+			m.oskText = append(m.oskText, ' ')
+			m.oskLastAt = time.Now()
+		case "SHF":
+			m.oskLayer = 1
+		case "shf", "abc":
+			m.oskLayer = 0
+		case "123":
+			m.oskLayer = 2
+			if m.oskCol >= len(oskLayers[2][m.oskRow]) {
+				m.oskCol = len(oskLayers[2][m.oskRow]) - 1
+			}
+		case "OK":
+			m.submitOSK()
+		default:
+			for _, r := range key {
+				m.oskText = append(m.oskText, r)
+				m.oskLastAt = time.Now()
+			}
+		}
+	}
+	return MenuActionNone
+}
+
+func (m *Menu) submitOSK() {
+	pass := string(m.oskText)
+	if pass == "" {
+		m.setStatus("Passphrase cannot be empty")
+		return
+	}
+	net := m.oskNet
+	m.page = menuPageWiFi
+	m.connectWiFi(net, pass)
+}
+
+// --- System Update Flow ---
+
+func (m *Menu) updateRootDir() string {
+	if runtime.GOOS == "linux" {
+		if _, err := os.Stat("/mnt/sdcard"); err == nil {
+			return "/mnt/sdcard"
+		}
+	}
+	return "."
+}
+
+func (m *Menu) startUpdateCheck() {
+	m.setBusy(true)
+	m.setStatus("Checking for testing release...")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		info, err := CheckUpdate(ctx, m.updateRootDir())
+		m.setBusy(false)
+		if err != nil {
+			m.setStatus("Update check failed: " + err.Error())
+			return
+		}
+		if !info.Available {
+			m.setStatus("Already up to date")
+			return
+		}
+		m.mu.Lock()
+		m.pendingUpdate = &info
+		m.mu.Unlock()
+		m.setStatus("")
+		m.cursor = 0
+		m.page = menuPageUpdateConfirm
+	}()
+}
+
+func (m *Menu) updateConfirm(pressed uint32) MenuAction {
+	if m.isBusy() {
+		return MenuActionNone
+	}
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.page = menuPageMain
+		m.cursor = 0
+		m.setStatus("")
+		return MenuActionNone
+	}
+	if pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
+		m.cursor = 1 - m.cursor
+	}
+	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
+		if m.cursor == 1 {
+			m.page = menuPageMain
+			m.cursor = 0
+			return MenuActionNone
+		}
+		m.mu.Lock()
+		info := m.pendingUpdate
+		m.mu.Unlock()
+		if info == nil {
+			m.page = menuPageMain
+			return MenuActionNone
+		}
+		m.setBusy(true)
+		m.setStatus("Starting update...")
+		go func() {
+			err := ApplyUpdate(context.Background(), m.updateRootDir(), *info, func(msg string) {
+				m.setStatus(msg)
+			})
+			m.setBusy(false)
+			if err != nil {
+				m.setStatus("Update failed: " + err.Error())
+			}
+		}()
+	}
+	return MenuActionNone
+}
+
+// --- Full-Screen MinUI / Allium-Inspired Renderer ---
+
+var (
+	colBg      = color.RGBA{16, 16, 20, 255}
+	colSurface = color.RGBA{28, 29, 36, 255}
+	colPill    = color.RGBA{235, 238, 245, 255}
+	colMuted   = color.RGBA{140, 145, 160, 255}
+	colAccent  = color.RGBA{96, 180, 255, 255}
+	colBorder  = color.RGBA{50, 52, 62, 255}
+)
+
+// Draw renders the full-screen menu UI.
+func (m *Menu) Draw(screen *ebiten.Image) {
+	if !m.open {
+		return
+	}
+
+	screen.Fill(colBg)
+	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
+
+	// Header bar
+	vector.FillRect(screen, 0, 0, float32(w), 42, colSurface, false)
+	vector.FillRect(screen, 0, 42, float32(w), 1, colBorder, false)
+
+	headerTitle := m.title
+	switch m.page {
+	case menuPageWiFi:
+		headerTitle = "Wi-Fi"
+	case menuPageBT:
+		headerTitle = "Bluetooth"
+	case menuPageOSK:
+		headerTitle = "Password: " + m.oskNet.SSID
+	case menuPageUpdateConfirm:
+		headerTitle = "System Update"
+	}
+	ebitenutil.DebugPrintAt(screen, headerTitle, 18, 14)
+	m.drawHeaderStatus(screen, w)
+
+	switch m.page {
+	case menuPageMain:
+		m.drawMain(screen, w, h)
+	case menuPageWiFi:
+		m.drawWiFi(screen, w, h)
+	case menuPageBT:
+		m.drawBT(screen, w, h)
+	case menuPageOSK:
+		m.drawOSK(screen, w, h)
+	case menuPageUpdateConfirm:
+		m.drawUpdateConfirm(screen, w, h)
+	}
+
+	// Footer bar
+	vector.FillRect(screen, 0, float32(h-34), float32(w), 34, colSurface, false)
+	vector.FillRect(screen, 0, float32(h-35), float32(w), 1, colBorder, false)
+
+	footer := "A: Select   B: Back   Menu: Close"
+	switch m.page {
+	case menuPageOSK:
+		footer = "A: Type   B: Del/Back   Y: Layer   X: Cancel   Start: OK"
+	case menuPageUpdateConfirm:
+		footer = "A: Confirm   B: Cancel"
+	}
+	if st := m.getStatus(); st != "" {
+		footer = st
+	}
+	ebitenutil.DebugPrintAt(screen, footer, 18, h-24)
+}
+
+func (m *Menu) drawHeaderStatus(screen *ebiten.Image, w int) {
+	var parts []string
+	if m.wifi != nil {
+		if st := m.wifi.State(); st.ConnectedSSID != "" {
+			parts = append(parts, "WiFi")
+		}
+	}
+	if m.bt != nil {
+		for _, d := range m.bt.State().Devices {
+			if d.Connected {
+				parts = append(parts, "BT")
+				break
+			}
+		}
+	}
+	if m.platform != nil {
+		bat := m.platform.State().Battery
+		if bat.Percent >= 0 {
+			chg := ""
+			if bat.Charging {
+				chg = "+"
+			}
+			parts = append(parts, fmt.Sprintf("%d%%%s", bat.Percent, chg))
+		}
+	}
+	if len(parts) == 0 {
+		return
+	}
+	txt := strings.Join(parts, "  ")
+	ebitenutil.DebugPrintAt(screen, txt, w-len(txt)*6-18, 14)
+}
+
+func (m *Menu) drawRow(screen *ebiten.Image, w, y int, selected bool, left, right string) {
+	const rowH = 34
+	const padX = 16
+	if selected {
+		vector.FillRect(screen, float32(padX), float32(y), float32(w-padX*2), rowH, colPill, false)
+		// Highlight text in dark contrast? DebugPrintAt always draws white, so use a dark-tinted pill + accent bar!
+		vector.FillRect(screen, float32(padX), float32(y), float32(w-padX*2), rowH, color.RGBA{48, 72, 112, 255}, false)
+		vector.FillRect(screen, float32(padX), float32(y), 4, rowH, colAccent, false)
+	} else {
+		vector.FillRect(screen, float32(padX), float32(y), float32(w-padX*2), rowH, colSurface, false)
+	}
+	ebitenutil.DebugPrintAt(screen, left, padX+12, y+10)
+	if right != "" {
+		ebitenutil.DebugPrintAt(screen, right, w-padX-12-len(right)*6, y+10)
+	}
+}
+
+func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
+	items := m.mainItems()
+	y := 60
+	for i, it := range items {
+		m.drawRow(screen, w, y+i*42, i == m.cursor, it.label, it.value)
+	}
+}
+
+func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
+	if m.wifi == nil {
+		ebitenutil.DebugPrintAt(screen, "Wi-Fi unavailable", 20, 64)
+		return
+	}
+	st := m.wifi.State()
+	toggleVal := "Off"
+	if st.Powered {
+		toggleVal = "On"
+	}
+	if st.Scanning {
+		toggleVal = "On (Scanning...)"
+	}
+	m.drawRow(screen, w, 58, m.cursor == 0, "Wi-Fi", toggleVal)
+
+	if !st.Powered {
+		return
+	}
+	maxRows := max(1, (h-145)/40)
+	start := 0
+	if m.cursor-1 >= maxRows {
+		start = (m.cursor - 1) - maxRows + 1
+	}
+	for i := start; i < len(st.Networks) && i-start < maxRows; i++ {
+		n := st.Networks[i]
+		lock := "[*]"
+		if n.Type == "open" {
+			lock = "[ ]"
+		}
+		right := fmt.Sprintf("%s %ddBm", lock, n.Signal/100)
+		switch {
+		case st.ConnectingPath == n.Path:
+			right = "Connecting..."
+		case n.Connected:
+			right = "Connected"
+		case n.Known:
+			right = "Saved  " + right
+		}
+		m.drawRow(screen, w, 106+(i-start)*40, m.cursor == i+1, n.SSID, right)
+	}
+}
+
+func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
+	if m.bt == nil {
+		ebitenutil.DebugPrintAt(screen, "Bluetooth unavailable", 20, 64)
+		return
+	}
+	st := m.bt.State()
+	toggleVal := "Off"
+	if st.Powered {
+		toggleVal = "On"
+		if st.Discovering {
+			toggleVal = "On (Scanning...)"
+		}
+	}
+	m.drawRow(screen, w, 58, m.cursor == 0, "Bluetooth", toggleVal)
+
+	if !st.Powered {
+		return
+	}
+	maxRows := max(1, (h-145)/40)
+	start := 0
+	if m.cursor-1 >= maxRows {
+		start = (m.cursor - 1) - maxRows + 1
+	}
+	for i := start; i < len(st.Devices) && i-start < maxRows; i++ {
+		d := st.Devices[i]
+		right := d.Kind.String()
+		switch {
+		case d.Connecting:
+			right = "Connecting..."
+		case d.Connected:
+			right = d.Kind.String() + " | Connected"
+		case d.Paired:
+			right = d.Kind.String() + " | Paired"
+		}
+		m.drawRow(screen, w, 106+(i-start)*40, m.cursor == i+1, d.Name, right)
+	}
+}
+
+func (m *Menu) drawOSK(screen *ebiten.Image, w, _ int) {
+	// Masked input box (reveals last typed char for 700ms)
+	vector.FillRect(screen, 20, 56, float32(w-40), 34, colSurface, false)
+	vector.StrokeRect(screen, 20, 56, float32(w-40), 34, 1, colBorder, false)
+
+	var masked strings.Builder
+	showLast := time.Since(m.oskLastAt) < 700*time.Millisecond
+	for i, r := range m.oskText {
+		if showLast && i == len(m.oskText)-1 {
+			masked.WriteRune(r)
+		} else {
+			masked.WriteByte('*')
+		}
+	}
+	masked.WriteByte('_')
+	ebitenutil.DebugPrintAt(screen, masked.String(), 30, 66)
+
+	rows := oskLayers[m.oskLayer]
+	startY := 106
+	rowH := 42
+	for rIdx, row := range rows {
+		cols := len(row)
+		keyW := (w - 40 - (cols-1)*6) / cols
+		for cIdx, label := range row {
+			x := 20 + cIdx*(keyW+6)
+			y := startY + rIdx*(rowH+6)
+			bg := colSurface
+			if rIdx == m.oskRow && cIdx == m.oskCol {
+				bg = color.RGBA{48, 72, 112, 255}
+			}
+			vector.FillRect(screen, float32(x), float32(y), float32(keyW), float32(rowH), bg, false)
+			if rIdx == m.oskRow && cIdx == m.oskCol {
+				vector.StrokeRect(screen, float32(x), float32(y), float32(keyW), float32(rowH), 2, colAccent, false)
+			}
+			tx := x + (keyW-len(label)*6)/2
+			ebitenutil.DebugPrintAt(screen, label, tx, y+13)
+		}
+	}
+}
+
+func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, _ int) {
+	m.mu.Lock()
+	info := m.pendingUpdate
+	m.mu.Unlock()
+
+	msg := "A new testing release is available."
+	if info != nil {
+		msg = fmt.Sprintf("Testing build ready for %s (%.1f MB)", info.Board, float64(info.AssetSize)/(1024*1024))
+	}
+	ebitenutil.DebugPrintAt(screen, msg, 20, 64)
+	m.drawRow(screen, w, 100, m.cursor == 0, "Install & Reboot", "")
+	m.drawRow(screen, w, 142, m.cursor == 1, "Cancel", "")
+}
