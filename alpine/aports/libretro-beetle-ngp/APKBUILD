@@ -1,0 +1,21 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-beetle-ngp
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="Beetle NGP libretro core (Neo Geo Pocket / Color)"
+url="https://github.com/libretro/beetle-ngp-libretro"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+_commit="a50d5ac288a81f2104ddf43195a4efdd15c72227"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/beetle-ngp-libretro/archive/$_commit.tar.gz"
+sha512sums="310b5f919a3a6b83bb694a6ac87fe2b61d3fbf23d9e6fb1cc6f7f6a2b805848ec2030e877600e9dcbf7350b8c3d61c4b83621402b6fa4b5c509749783335a0d9  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/beetle-ngp-libretro-$_commit"
+
+build() {
+	make
+}
+
+package() {
+	install -Dm755 mednafen_ngp_libretro.so "$pkgdir/usr/lib/libretro/mednafen_ngp_libretro.so"
+}

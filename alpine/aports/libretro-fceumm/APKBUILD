@@ -1,0 +1,21 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-fceumm
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="FCEUmm libretro core (NES / Famicom)"
+url="https://github.com/libretro/libretro-fceumm"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+_commit="fb919fb6fa881aaa6279b765d480220579e5c606"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/libretro-fceumm/archive/$_commit.tar.gz"
+sha512sums="a3651a1a84b7331ddd4443f47deaf691ef1676c21d099a5057ab8e06e44d6a9fb2fdb78a35cce4cded58cccf9345e464e5052c0d2142854b0a2f4e5f4318b9b8  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/libretro-fceumm-$_commit"
+
+build() {
+	make -f Makefile.libretro
+}
+
+package() {
+	install -Dm755 fceumm_libretro.so "$pkgdir/usr/lib/libretro/fceumm_libretro.so"
+}

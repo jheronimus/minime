@@ -1,0 +1,21 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-melonds
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="melonDS libretro core (Nintendo DS)"
+url="https://github.com/libretro/melonDS"
+arch="aarch64"
+license="GPL-3.0-or-later"
+options="!strip !check"
+_commit="4081e8358e66f1ea11879560be6b813dfeaab75a"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/melonDS/archive/$_commit.tar.gz"
+sha512sums="3625ff17a5172ab6878bedded156ab4bce95e247c2a6887ebc59f8b1767b684ba238fbae61b583ab28f6930b696d677113b795e87f462fbaa9c47c5b0f7477af  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/melonDS-$_commit"
+
+build() {
+	make
+}
+
+package() {
+	install -Dm755 melonds_libretro.so "$pkgdir/usr/lib/libretro/melonds_libretro.so"
+}

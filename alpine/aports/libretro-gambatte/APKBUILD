@@ -1,0 +1,21 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-gambatte
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="Gambatte libretro core (Game Boy / Game Boy Color)"
+url="https://github.com/libretro/gambatte-libretro"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+_commit="b14881d382d251c75dcf465ccc9e0f1e1bb39ca9"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/gambatte-libretro/archive/$_commit.tar.gz"
+sha512sums="e4084dbbd433953d2da490f1420c080cee1bd26d095ed1ab8dac52bec6a0b170a0eb833fa13a3d35a4e3e17dcde179773818dfadc73dc6abac643d3599a2ad64  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/gambatte-libretro-$_commit"
+
+build() {
+	make -f Makefile.libretro
+}
+
+package() {
+	install -Dm755 gambatte_libretro.so "$pkgdir/usr/lib/libretro/gambatte_libretro.so"
+}
