@@ -19,6 +19,7 @@ build() {
 		-DBUILD_QT=OFF \
 		-DBUILD_SDL=OFF \
 		-DSKIP_LIBRARY=ON \
+		-DUSE_MINIZIP=OFF \
 		-DCMAKE_BUILD_TYPE=Release
 	cmake --build build -j"$(nproc)"
 }
