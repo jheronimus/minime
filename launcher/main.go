@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"image/color"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,16 +11,21 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
+	"github.com/hajimehoshi/ebiten/v2/vector"
 )
 
 type app struct {
-	platform     *PlatformService
-	input        *InputService
-	audio        *AudioService
-	browser      *Browser
-	menu         *Menu
-	session      *GameSession
-	prevMenuHeld bool
+	platform      *PlatformService
+	input         *InputService
+	audio         *AudioService
+	browser       *Browser
+	menu          *Menu
+	session       *GameSession
+	prevMenuHeld  bool
+	prevXHeld     bool
+	menuComboUsed bool
+	showFPS       bool
 }
 
 func (a *app) toggleMenu() {
@@ -43,13 +49,23 @@ func (a *app) pollGlobalHotkeys() {
 		return
 	}
 
-	// Desktop/simulator fallback: detect ActionMenu release edge from Ebiten input.
+	// Desktop/simulator fallback: detect ActionMenu+X combo and ActionMenu release.
 	if runtime.GOOS != "linux" {
-		held := (a.input.RawState() & (1 << ActionMenu)) != 0
-		if a.prevMenuHeld && !held {
+		raw := a.input.RawState()
+		held := (raw & (1 << ActionMenu)) != 0
+		xHeld := (raw & (1 << DeviceIDJoypadX)) != 0
+		if held && xHeld && !a.prevXHeld {
+			a.menuComboUsed = true
+			a.showFPS = !a.showFPS
+		}
+		if !a.prevMenuHeld && held {
+			a.menuComboUsed = false
+		}
+		if a.prevMenuHeld && !held && !a.menuComboUsed {
 			a.toggleMenu()
 		}
 		a.prevMenuHeld = held
+		a.prevXHeld = xHeld
 	}
 
 	for {
@@ -58,6 +74,8 @@ func (a *app) pollGlobalHotkeys() {
 			switch ev {
 			case HotkeyMenu:
 				a.toggleMenu()
+			case HotkeyToggleFPS:
+				a.showFPS = !a.showFPS
 			case HotkeyVolumeUp, HotkeyVolumeDown:
 				if a.platform != nil {
 					a.platform.AdjustVolume(ev == HotkeyVolumeUp)
@@ -143,15 +161,18 @@ func (a *app) Update() error {
 }
 
 func (a *app) Draw(screen *ebiten.Image) {
-	if a.menu != nil && a.menu.IsOpen() {
+	switch {
+	case a.menu != nil && a.menu.IsOpen():
 		a.menu.Draw(screen)
-		return
-	}
-	if a.session != nil {
+	case a.session != nil:
 		a.session.Draw(screen)
-		return
+	default:
+		a.browser.Draw(screen)
 	}
-	a.browser.Draw(screen)
+	if a.showFPS {
+		vector.FillRect(screen, 8, 6, 84, 18, color.RGBA{0, 0, 0, 180}, false)
+		ebitenutil.DebugPrintAt(screen, fmt.Sprintf("FPS: %.1f", ebiten.ActualFPS()), 12, 8)
+	}
 }
 
 func (a *app) Layout(w, h int) (int, int) {
