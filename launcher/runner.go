@@ -13,7 +13,6 @@ import (
 
 	"github.com/ebitengine/oto/v3"
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/jheronimus/minime/launcher/libretro"
 )
 
 // SessionConfig provides the dependencies needed to execute an emulation session.
@@ -29,7 +28,7 @@ type SessionConfig struct {
 
 // GameSession coordinates execution of an active Libretro core and ROM.
 type GameSession struct {
-	core     *libretro.Core
+	core     *Core
 	platform *PlatformService
 	input    *InputService
 	renderer FrameRenderer
@@ -49,39 +48,39 @@ func startLibretroCore(
 	onVideo func(data unsafe.Pointer, width, height, pitch int, format uint32),
 	onAudio func(samples []int16),
 	onInput func(port, id uint32) int16,
-) (*libretro.Core, libretro.SystemAVInfo, error) {
-	core, err := libretro.Load(corePath)
+) (*Core, SystemAVInfo, error) {
+	core, err := Load(corePath)
 	if err != nil {
-		return nil, libretro.SystemAVInfo{}, fmt.Errorf("load core %s: %w", corePath, err)
+		return nil, SystemAVInfo{}, fmt.Errorf("load core %s: %w", corePath, err)
 	}
 
-	pixelFormat := libretro.PixelFormat0RGB1555
+	pixelFormat := PixelFormat0RGB1555
 
 	core.SetEnvironment(func(cmd uint32, data unsafe.Pointer) bool {
 		if data == nil {
 			return false
 		}
 		switch cmd {
-		case libretro.EnvironmentSetPixelFormat:
-			format := libretro.GetPixelFormat(data)
-			if format <= libretro.PixelFormatRGB565 {
+		case EnvironmentSetPixelFormat:
+			format := GetPixelFormat(data)
+			if format <= PixelFormatRGB565 {
 				pixelFormat = format
 				return true
 			}
-		case libretro.EnvironmentGetCanDupe:
-			libretro.SetBool(data, true)
+		case EnvironmentGetCanDupe:
+			SetBool(data, true)
 			return true
-		case libretro.EnvironmentGetSystemDirectory:
-			libretro.SetString(data, systemDir)
+		case EnvironmentGetSystemDirectory:
+			SetString(data, systemDir)
 			return true
-		case libretro.EnvironmentGetSaveDirectory:
-			libretro.SetString(data, saveDir)
+		case EnvironmentGetSaveDirectory:
+			SetString(data, saveDir)
 			return true
-		case libretro.EnvironmentGetVariableUpdate:
-			libretro.SetBool(data, false)
+		case EnvironmentGetVariableUpdate:
+			SetBool(data, false)
 			return true
-		case libretro.EnvironmentGetCoreOptionsVersion:
-			libretro.SetUint(data, 0)
+		case EnvironmentGetCoreOptionsVersion:
+			SetUint(data, 0)
 			return true
 		}
 		return false
@@ -104,16 +103,16 @@ func startLibretroCore(
 	})
 	core.SetInputPoll(func() {})
 	core.SetInputState(func(port uint, device uint32, index, id uint) int16 {
-		if onInput == nil || port != 0 || device != libretro.DeviceJoypad || id > 15 {
+		if onInput == nil || port != 0 || device != DeviceJoypad || id > 15 {
 			return 0
 		}
 		return onInput(uint32(port), uint32(id))
 	})
 
 	core.Init()
-	core.SetControllerPortDevice(0, libretro.DeviceJoypad)
+	core.SetControllerPortDevice(0, DeviceJoypad)
 
-	gi := libretro.GameInfo{
+	gi := GameInfo{
 		Path: romPath,
 		Size: int64(len(romData)),
 	}
@@ -122,7 +121,7 @@ func startLibretroCore(
 	}
 	if !core.LoadGame(gi) {
 		core.Deinit()
-		return nil, libretro.SystemAVInfo{}, fmt.Errorf("core failed to load game: %s", romPath)
+		return nil, SystemAVInfo{}, fmt.Errorf("core failed to load game: %s", romPath)
 	}
 
 	return core, core.GetSystemAVInfo(), nil
