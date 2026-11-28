@@ -27,6 +27,7 @@ const (
 	HotkeyBrightnessUp
 	HotkeyBrightnessDown
 	HotkeyPowerSuspend
+	HotkeyToggleFPS
 )
 
 // Linux evdev constants.
@@ -205,6 +206,9 @@ func (is *InputService) processEvent(ev inputEvent) {
 	if ev.Value == 1 {
 		if btn == ActionMenu {
 			is.menuChorded.Store(false)
+		} else if btn == DeviceIDJoypadX && (is.buttonMask.Load()&(1<<ActionMenu)) != 0 {
+			is.menuChorded.Store(true)
+			is.emit(HotkeyToggleFPS)
 		}
 		is.buttonMask.Or(1 << btn)
 	} else {
