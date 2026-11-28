@@ -33,7 +33,7 @@ var systemCores = map[string]string{
 	"dc":     "flycast_libretro",
 	"fc":     "fceumm_libretro",
 	"gb":     "gambatte_libretro",
-	"gba":    "gpsp_libretro",
+	"gba":    "mgba_libretro",
 	"gbc":    "gambatte_libretro",
 	"gg":     "picodrive_libretro",
 	"lynx":   "handy_libretro",

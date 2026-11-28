@@ -102,7 +102,7 @@ libretro-beetle-ngp
 libretro-beetle-wswan
 libretro-fceumm
 libretro-gambatte
-libretro-gpsp
+libretro-mgba
 libretro-handy
 libretro-melonds
 
