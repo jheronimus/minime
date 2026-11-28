@@ -21,7 +21,7 @@ prepare() {
 }
 
 build() {
-	cmake -B build \
+	CC=gcc CXX=g++ cmake -G "Unix Makefiles" -B build \
 		-DLIBRETRO=ON \
 		-DUSE_OPENMP=OFF \
 		-DUSE_GLES=ON \
