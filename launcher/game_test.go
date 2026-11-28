@@ -1,17 +1,21 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 )
 
 func TestGambatteCore(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("local test runs on macOS")
+	coreName := "gambatte_libretro.so"
+	if runtime.GOOS == "darwin" {
+		coreName = "gambatte_libretro.dylib"
 	}
-
-	corePath := filepath.Join("..", ".cache", "cores", "gambatte_libretro.dylib")
+	corePath := filepath.Join("..", ".cache", "cores", coreName)
+	if _, err := os.Stat(corePath); err != nil {
+		t.Skipf("core not available (%v); run 'task fetch-cores'", err)
+	}
 	systemDirectory := filepath.Join("..", ".cache", "system")
 	saveDirectory := filepath.Join("..", ".cache", "saves")
 
@@ -43,7 +47,7 @@ func TestGambatteCore(t *testing.T) {
 			}
 
 			framesRendered := 0
-			for i := 0; i < 60; i++ {
+			for range 60 {
 				session.core.Run()
 				if session.latestFrame.Width > 0 {
 					if session.latestFrame.Width != 160 || session.latestFrame.Height != 144 {

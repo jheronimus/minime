@@ -98,7 +98,7 @@ func (ab *AudioBuffer) WriteSamples(samples []int16) {
 
 	// Direct pass-through if rates match or rates are unconfigured
 	if ab.rateIn <= 0 || ab.rateOut <= 0 || ab.rateIn == ab.rateOut {
-		for f := 0; f < frames; f++ {
+		for f := range frames {
 			ab.pushFrame(samples[f*2], samples[f*2+1])
 		}
 		return
@@ -117,7 +117,7 @@ func (ab *AudioBuffer) WriteSamples(samples []int16) {
 	drcFactor := 1.0 + 0.0075*fillDiff
 	step := (float64(ab.rateIn) / float64(ab.rateOut)) * drcFactor
 
-	for f := 0; f < frames; f++ {
+	for f := range frames {
 		newL := float64(samples[f*2])
 		newR := float64(samples[f*2+1])
 
@@ -164,15 +164,13 @@ func (ab *AudioBuffer) Read(dest []byte) (int, error) {
 		return 0, nil
 	}
 
-	toRead := len(dest)
-	if toRead > ab.size {
-		toRead = ab.size
+	toRead := min(len(dest), ab.size)
+	first := min(toRead, len(ab.data)-ab.head)
+	copy(dest[:first], ab.data[ab.head:ab.head+first])
+	if first < toRead {
+		copy(dest[first:toRead], ab.data[:toRead-first])
 	}
-
-	for i := 0; i < toRead; i++ {
-		dest[i] = ab.data[ab.head]
-		ab.head = (ab.head + 1) % len(ab.data)
-	}
+	ab.head = (ab.head + toRead) % len(ab.data)
 	ab.size -= toRead
 
 	return toRead, nil

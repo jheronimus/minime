@@ -1,11 +1,4 @@
-/*
-Package libretro is a purego binding for the libretro API, adapted from Ludo.
-
-Libretro is a simple but powerful development interface that allows for the easy creation of
-emulators, games and multimedia applications that can plug straight into any libretro-compatible
-frontend. This development interface is open to others so that they can run these pluggable emulator
-and game cores also in their own programs or devices.
-*/
+// Libretro purego bindings, adapted from Ludo.
 package main
 
 import (
@@ -200,19 +193,17 @@ func (v *Variable) Key() string {
 
 // Desc returns the description of a Variable as a string.
 func (v *Variable) Desc() string {
-	val := goString(v.value)
-	s := strings.Split(val, "; ")
-	return s[0]
+	desc, _, _ := strings.Cut(goString(v.value), "; ")
+	return desc
 }
 
 // Choices returns the list of possible choices for a given Variable.
 func (v *Variable) Choices() []string {
-	val := goString(v.value)
-	s := strings.Split(val, "; ")
-	if len(s) < 2 {
+	_, choices, ok := strings.Cut(goString(v.value), "; ")
+	if !ok {
 		return nil
 	}
-	return strings.Split(s[1], "|")
+	return strings.Split(choices, "|")
 }
 
 // SetValue sets the value of a Variable.
@@ -274,7 +265,7 @@ func (cod *CoreOptionDefinition) Info() string {
 // Values returns the possible values of a CoreOptionDefinition.
 func (cod *CoreOptionDefinition) Values() []CoreOptionValue {
 	var values []CoreOptionValue
-	for i := 0; i < numCoreOptionValuesMax; i++ {
+	for i := range numCoreOptionValuesMax {
 		v := cod.values[i]
 		if v.value == nil {
 			break
@@ -287,7 +278,7 @@ func (cod *CoreOptionDefinition) Values() []CoreOptionValue {
 // Choices returns the CoreOptionDefinition values as a string slice for compatibility with options v0.
 func (cod *CoreOptionDefinition) Choices() []string {
 	var choices []string
-	for i := 0; i < numCoreOptionValuesMax; i++ {
+	for i := range numCoreOptionValuesMax {
 		v := cod.values[i]
 		if v.value == nil {
 			break
@@ -650,19 +641,7 @@ func (core *Core) GetSystemInfo() SystemInfo {
 func (core *Core) GetSystemAVInfo() SystemAVInfo {
 	var avi cSystemAVInfo
 	core.retroGetSystemAVInfo(&avi)
-	return SystemAVInfo{
-		Geometry: GameGeometry{
-			AspectRatio: float64(avi.geometry.aspectRatio),
-			BaseWidth:   int(avi.geometry.baseWidth),
-			BaseHeight:  int(avi.geometry.baseHeight),
-			MaxWidth:    int(avi.geometry.maxWidth),
-			MaxHeight:   int(avi.geometry.maxHeight),
-		},
-		Timing: SystemTiming{
-			FPS:        avi.timing.fps,
-			SampleRate: avi.timing.sampleRate,
-		},
-	}
+	return systemAVInfoFromC(avi)
 }
 
 // LoadGame loads a game.
@@ -879,7 +858,7 @@ func GetCoreOptionsIntl(data unsafe.Pointer) []CoreOptionDefinition {
 func GetMemoryMap(data unsafe.Pointer) []MemoryDescriptor {
 	cMemmap := (*cMemoryMap)(data)
 	descriptors := make([]MemoryDescriptor, int(cMemmap.numDescriptors))
-	for i := 0; i < len(descriptors); i++ {
+	for i := range descriptors {
 		cDescriptor := unsafe.Add(unsafe.Pointer(cMemmap.descriptors), uintptr(i)*unsafe.Sizeof(cMemoryDescriptor{}))
 		d := *(*cMemoryDescriptor)(cDescriptor)
 		descriptors[i] = MemoryDescriptor{
@@ -910,7 +889,10 @@ func GetGeometry(data unsafe.Pointer) GameGeometry {
 
 // GetSystemAVInfo returns the AV info in EnvironmentSetSystemAVInfo.
 func GetSystemAVInfo(data unsafe.Pointer) SystemAVInfo {
-	avi := (*cSystemAVInfo)(data)
+	return systemAVInfoFromC(*(*cSystemAVInfo)(data))
+}
+
+func systemAVInfoFromC(avi cSystemAVInfo) SystemAVInfo {
 	return SystemAVInfo{
 		Geometry: GameGeometry{
 			AspectRatio: float64(avi.geometry.aspectRatio),

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,12 +35,16 @@ type PlatformService struct {
 	backlightPath string
 	mixerControl  string
 	stopCh        chan struct{}
+	closeOnce     sync.Once
+	volCh         chan int
+	wg            sync.WaitGroup
 }
 
 // NewPlatformService initializes hardware trait discovery and background monitoring.
 func NewPlatformService() *PlatformService {
 	ps := &PlatformService{
 		stopCh: make(chan struct{}),
+		volCh:  make(chan int, 1),
 		state: SystemState{
 			Battery: BatteryState{
 				Percent:  100,
@@ -65,7 +68,10 @@ func NewPlatformService() *PlatformService {
 	ps.probeBattery()
 	ps.probeAudioMixer()
 
-	go ps.pollSysfsLoop()
+	ps.wg.Go(ps.pollSysfsLoop)
+	if ps.mixerControl != "" {
+		ps.wg.Go(ps.volumeWorker)
+	}
 
 	return ps
 }
@@ -77,9 +83,12 @@ func (ps *PlatformService) State() SystemState {
 	return ps.state
 }
 
-// Close terminates background sysfs polling.
+// Close terminates background sysfs polling and volume workers.
 func (ps *PlatformService) Close() error {
-	close(ps.stopCh)
+	ps.closeOnce.Do(func() {
+		close(ps.stopCh)
+	})
+	ps.wg.Wait()
 	return nil
 }
 
@@ -97,21 +106,32 @@ func (ps *PlatformService) SetVolume(val int) {
 	ps.mu.Lock()
 	ps.state.Volume = val
 	ctrl := ps.mixerControl
-	ps.mu.Unlock()
-
-	if runtime.GOOS != "linux" || ctrl == "" {
-		return
-	}
-
-	go func(v int, control string) {
-		if v > 0 {
-			_ = exec.Command("amixer", "-q", "sset", control, fmt.Sprintf("%d%%", v), "unmute").Run()
-			_ = exec.Command("amixer", "-q", "sset", "DAC", "unmute").Run()
-			_ = exec.Command("amixer", "-q", "sset", "Speaker", "unmute").Run()
-		} else {
-			_ = exec.Command("amixer", "-q", "sset", control, "mute").Run()
+	if runtime.GOOS == "linux" && ctrl != "" {
+		// Coalesce pending updates so rapid key presses apply only the latest level in order.
+		select {
+		case <-ps.volCh:
+		default:
 		}
-	}(val, ctrl)
+		ps.volCh <- val
+	}
+	ps.mu.Unlock()
+}
+
+func (ps *PlatformService) volumeWorker() {
+	for {
+		select {
+		case <-ps.stopCh:
+			return
+		case v := <-ps.volCh:
+			if v > 0 {
+				_ = exec.Command("amixer", "-q", "sset", ps.mixerControl, strconv.Itoa(v)+"%", "unmute").Run()
+				_ = exec.Command("amixer", "-q", "sset", "DAC", "unmute").Run()
+				_ = exec.Command("amixer", "-q", "sset", "Speaker", "unmute").Run()
+			} else {
+				_ = exec.Command("amixer", "-q", "sset", ps.mixerControl, "mute").Run()
+			}
+		}
+	}
 }
 
 // AdjustVolume steps the audio volume up or down by 5%.
@@ -192,11 +212,10 @@ func (ps *PlatformService) probeDisplay() {
 		}
 
 		if modeStr, err := readTrimmed(filepath.Join(dir, "modes")); err == nil && modeStr != "" {
-			firstMode := strings.Split(modeStr, "\n")[0]
-			parts := strings.Split(firstMode, "x")
-			if len(parts) == 2 {
-				w, _ := strconv.Atoi(parts[0])
-				h, _ := strconv.Atoi(parts[1])
+			firstMode, _, _ := strings.Cut(modeStr, "\n")
+			if wStr, hStr, ok := strings.Cut(firstMode, "x"); ok {
+				w, _ := strconv.Atoi(wStr)
+				h, _ := strconv.Atoi(hStr)
 				if w > 0 && h > 0 {
 					ps.mu.Lock()
 					ps.state.DisplayWidth = w
@@ -275,10 +294,10 @@ func (ps *PlatformService) probeAudioMixer() {
 	// 1. Try reading traits configuration
 	for _, traitPath := range []string{"/usr/share/minime/traits/platform.ini", "/mnt/sdcard/.minime/traits/platform.ini"} {
 		if data, err := os.ReadFile(traitPath); err == nil {
-			for _, line := range strings.Split(string(data), "\n") {
+			for line := range strings.Lines(string(data)) {
 				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "audio_mixer=") {
-					ps.mixerControl = strings.TrimPrefix(line, "audio_mixer=")
+				if mixer, ok := strings.CutPrefix(line, "audio_mixer="); ok {
+					ps.mixerControl = mixer
 					break
 				}
 			}
