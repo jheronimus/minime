@@ -40,6 +40,7 @@ type GameSession struct {
 	fps         float64
 	aspectRatio float64
 	latestFrame Frame
+	tempDir     string
 }
 
 func (s *GameSession) applyGeometry(geom GameGeometry) {
@@ -62,8 +63,23 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	var (
 		romData   []byte
 		entryPath string
+		tempDir   string
 	)
-	if sysInfo.NeedFullpath {
+	if !sysInfo.BlockExtract && strings.EqualFold(filepath.Ext(cfg.ROMPath), ".zip") {
+		entryPath, tempDir, err = extractZipToTemp(cfg.ROMPath)
+		if err != nil {
+			core.Deinit()
+			return nil, fmt.Errorf("extract ROM %s: %w", cfg.ROMPath, err)
+		}
+		if !sysInfo.NeedFullpath {
+			romData, err = os.ReadFile(entryPath)
+			if err != nil {
+				_ = os.RemoveAll(tempDir)
+				core.Deinit()
+				return nil, fmt.Errorf("read extracted ROM %s: %w", entryPath, err)
+			}
+		}
+	} else if sysInfo.NeedFullpath {
 		entryPath, err = filepath.Abs(cfg.ROMPath)
 		if err != nil {
 			core.Deinit()
@@ -84,6 +100,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		platform: cfg.Platform,
 		input:    cfg.Input,
 		audioBuf: NewAudioBuffer(),
+		tempDir:  tempDir,
 	}
 
 	pixelFormat := PixelFormat0RGB1555
@@ -150,6 +167,11 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		case EnvironmentGetCoreOptionsVersion:
 			SetUint(data, 1)
 			return true
+		case EnvironmentGetLogInterface:
+			// Clear the callback pointer in case a core (e.g. Handy) reads it
+			// without checking the false return value.
+			*(*uintptr)(data) = 0
+			return false
 		}
 		return false
 	})
@@ -160,7 +182,12 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		}
 		s.latestFrame = s.videoConv.Convert(data, int(width), int(height), int(pitch), pixelFormat)
 	})
-	core.SetAudioSample(func(left, right int16) {})
+	core.SetAudioSample(func(left, right int16) {
+		var sample [2]int16
+		sample[0] = left
+		sample[1] = right
+		s.audioBuf.WriteSamples(sample[:])
+	})
 	core.SetAudioSampleBatch(func(buf []byte, frames int32) int32 {
 		if len(buf) == 0 || frames <= 0 {
 			return 0
@@ -192,6 +219,9 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	}
 	if !core.LoadGame(gi) {
 		core.Deinit()
+		if tempDir != "" {
+			_ = os.RemoveAll(tempDir)
+		}
 		return nil, fmt.Errorf("core failed to load game: %s", entryPath)
 	}
 
@@ -298,7 +328,27 @@ func (s *GameSession) Close() error {
 		s.core.UnloadGame()
 		s.core.Deinit()
 	}
+	if s.tempDir != "" {
+		_ = os.RemoveAll(s.tempDir)
+	}
 	return nil
+}
+
+func extractZipToTemp(romPath string) (string, string, error) {
+	data, virtualPath, err := loadROMFile(romPath)
+	if err != nil {
+		return "", "", err
+	}
+	dir, err := os.MkdirTemp("", "minime-rom-*")
+	if err != nil {
+		return "", "", err
+	}
+	outPath := filepath.Join(dir, filepath.Base(virtualPath))
+	if err := os.WriteFile(outPath, data, 0644); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	return outPath, dir, nil
 }
 
 // loadROMFile extracts ROM data from zip archives or reads flat binary files.

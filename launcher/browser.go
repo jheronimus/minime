@@ -624,9 +624,15 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 		}
 	}
 
-	footer := "A: Launch   Select: Pick version"
 	if b.status != "" {
-		footer = b.status
+		const maxCols = 72
+		if len(b.status) > maxCols {
+			ebitenutil.DebugPrintAt(screen, b.status[:maxCols], 16, h-32)
+			ebitenutil.DebugPrintAt(screen, b.status[maxCols:], 16, h-16)
+		} else {
+			ebitenutil.DebugPrintAt(screen, b.status, 16, h-20)
+		}
+	} else {
+		ebitenutil.DebugPrintAt(screen, "A: Launch   Select: Pick version", 16, h-20)
 	}
-	ebitenutil.DebugPrintAt(screen, footer, 16, h-20)
 }
