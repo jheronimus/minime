@@ -6,6 +6,8 @@ github.com/ebitengine/oto/v3 v3.5.1 h1:7gL5DxxSQp8S1Me2jDSp+gSAyondYxpjM5RPBBqLT
 github.com/ebitengine/oto/v3 v3.5.1/go.mod h1:Elkm7yzTRns3w2efvibzVOoQ65YOwmec9a76dCiK10o=
 github.com/ebitengine/purego v0.11.3-0.20261101135610-3fc0c5fee75d h1:x9SiUQa76RC+qNPVc7kIi6qpCgbwx8zWY48+pkcCNTg=
 github.com/ebitengine/purego v0.11.3-0.20261101135610-3fc0c5fee75d/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
+github.com/fsnotify/fsnotify v1.10.1 h1:b0/UzAf9yR5rhf3RPm9gf3ehBPpf0oZKIjtpKrx59Ho=
+github.com/fsnotify/fsnotify v1.10.1/go.mod h1:TLheqan6HD6GBK6PrDWyDPBaEV8LspOxvPSjC+bVfgo=
 github.com/hajimehoshi/ebiten/v2 v2.11.0-alpha.0.20261102160022-e486c3c0c6d4 h1:uYsBonK+XQexgaxM87oEKI9tUzH0Rzz4LNB4F20syHQ=
 github.com/hajimehoshi/ebiten/v2 v2.11.0-alpha.0.20261102160022-e486c3c0c6d4/go.mod h1:NXzIA+46w9eJlhAjZgo2gnFaXX8/3K6Kb/41gDfvsiM=
 github.com/jfreymuth/pulse v0.1.3 h1:bc5TdxiB8E+2INnFjFWWgyfgXtz2IyNNNCX+Wt/ZD14=

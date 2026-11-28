@@ -1,76 +1,86 @@
 package main
 
 import (
-	"flag"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/hajimehoshi/ebiten/v2"
 )
 
-func main() {
-	defaultCore := filepath.Join(".cache", "cores", "gambatte_libretro.dylib")
+type app struct {
+	platform *PlatformService
+	input    *InputService
+	audio    *AudioService
+	browser  *Browser
+	session  *GameSession
+}
 
-	switch runtime.GOOS {
-	case "linux":
+func (a *app) Update() error {
+	if a.session != nil {
+		err := a.session.Update()
+		if errors.Is(err, ebiten.Termination) {
+			_ = a.session.Close()
+			a.session = nil
+			ebiten.SetTPS(60)
+			return nil
+		}
+		return err
+	}
+
+	if req := a.browser.Update(); req != nil {
+		session, err := NewGameSession(SessionConfig{
+			CorePath:  req.CorePath,
+			ROMPath:   req.ROMPath,
+			SystemDir: "bios",
+			SaveDir:   "saves",
+			Platform:  a.platform,
+			Input:     a.input,
+			Audio:     a.audio,
+		})
+		if err != nil {
+			a.browser.SetStatus(err.Error())
+			return nil
+		}
+		a.session = session
+	}
+	return nil
+}
+
+func (a *app) Draw(screen *ebiten.Image) {
+	if a.session != nil {
+		a.session.Draw(screen)
+		return
+	}
+	a.browser.Draw(screen)
+}
+
+func (a *app) Layout(w, h int) (int, int) {
+	if a.session != nil {
+		return a.session.Layout(w, h)
+	}
+	if w <= 0 || h <= 0 {
+		return 640, 480
+	}
+	return w, h
+}
+
+func main() {
+	if runtime.GOOS == "linux" {
 		if _, err := os.Stat("/mnt/sdcard"); err == nil {
 			_ = os.Chdir("/mnt/sdcard")
 		}
-
-		defaultCore = filepath.Join(".cache", "cores", "gambatte_libretro.so")
-		systemCore := "/usr/lib/libretro/gambatte_libretro.so"
-		if _, err := os.Stat(systemCore); err == nil {
-			defaultCore = systemCore
-		}
-
 		initMusl()
 	}
 
-	var (
-		coreFlag    string
-		romFlag     string
-		sysDirFlag  string
-		saveDirFlag string
-	)
-
-	args := os.Args[1:]
-	if len(args) > 0 && args[0] == "run" {
-		args = args[1:]
-	}
-
-	fs := flag.NewFlagSet("minime", flag.ExitOnError)
-	fs.StringVar(&coreFlag, "core", defaultCore, "Path to Libretro core (.dylib or .so)")
-	fs.StringVar(&romFlag, "rom", "roms/gb/compo/Tobu Tobu Girl (World) (Unl).zip", "Path to ROM file")
-	fs.StringVar(&sysDirFlag, "sysdir", ".cache/system", "Libretro system directory")
-	fs.StringVar(&saveDirFlag, "savedir", ".cache/saves", "Libretro save directory")
-
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to parse arguments: %v\n", err)
+	if err := EnsureDirs("."); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to create directories: %v\n", err)
 		os.Exit(1)
 	}
 
-	if _, err := os.Stat(coreFlag); err != nil {
-		fmt.Fprintf(os.Stderr, "core not found: %s\nRun 'task fetch-cores' to download it.\n", coreFlag)
-		os.Exit(1)
-	}
-	if _, err := os.Stat(romFlag); err != nil {
-		fmt.Fprintf(os.Stderr, "ROM not found: %s\n", romFlag)
-		os.Exit(1)
-	}
-
-	if err := os.MkdirAll(sysDirFlag, 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to create system directory: %v\n", err)
-		os.Exit(1)
-	}
-	if err := os.MkdirAll(saveDirFlag, 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to create save directory: %v\n", err)
-		os.Exit(1)
-	}
-
-	// 1. Initialize long-lived platform services
 	platform := NewPlatformService()
 	defer func() {
 		_ = platform.Close()
@@ -87,23 +97,40 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 2. Launch game session
-	session, err := NewGameSession(SessionConfig{
-		CorePath:  coreFlag,
-		ROMPath:   romFlag,
-		SystemDir: sysDirFlag,
-		SaveDir:   saveDirFlag,
-		Platform:  platform,
-		Input:     input,
-		Audio:     audio,
-	})
+	browser, err := NewBrowser("roms", input)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to create game session: %v\n", err)
+		fmt.Fprintf(os.Stderr, "failed to initialize browser: %v\n", err)
 		os.Exit(1)
 	}
+	defer func() {
+		_ = browser.Close()
+	}()
 
-	if err := session.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "game session error: %v\n", err)
+	w, h := 640, 480
+	st := platform.State()
+	if st.DisplayWidth > 0 && st.DisplayHeight > 0 {
+		w, h = st.DisplayWidth, st.DisplayHeight
+	}
+
+	ebiten.SetWindowTitle("Minime")
+	ebiten.SetWindowSize(w, h)
+	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
+	ebiten.SetTPS(60)
+
+	a := &app{
+		platform: platform,
+		input:    input,
+		audio:    audio,
+		browser:  browser,
+	}
+	defer func() {
+		if a.session != nil {
+			_ = a.session.Close()
+		}
+	}()
+
+	if err := ebiten.RunGame(a); err != nil && !errors.Is(err, ebiten.Termination) {
+		fmt.Fprintf(os.Stderr, "launcher error: %v\n", err)
 		os.Exit(1)
 	}
 }
