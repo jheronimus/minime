@@ -1,0 +1,21 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-beetle-wswan
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="Beetle WonderSwan libretro core (WonderSwan / Color)"
+url="https://github.com/libretro/beetle-wswan-libretro"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+_commit="4b01295838ea89e3f1355bbe4cb5cf98aa6108cd"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/beetle-wswan-libretro/archive/$_commit.tar.gz"
+sha512sums="a7960d08c80f5db1cd9af43852f736bfb5a1a05d2df73955639e0fe717a07eec3e6b70419bb5ddb5b73bbd8329eef552ae86ca509a52a77f45f191140e30e5f4  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/beetle-wswan-libretro-$_commit"
+
+build() {
+	make
+}
+
+package() {
+	install -Dm755 mednafen_wswan_libretro.so "$pkgdir/usr/lib/libretro/mednafen_wswan_libretro.so"
+}
