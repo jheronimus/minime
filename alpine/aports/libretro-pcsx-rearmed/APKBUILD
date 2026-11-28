@@ -1,0 +1,21 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-pcsx-rearmed
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="PCSX ReARMed libretro core (PlayStation)"
+url="https://github.com/libretro/pcsx_rearmed"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+_commit="69dbebafa1bd71e873a054c1751636907044f0fe"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/pcsx_rearmed/archive/$_commit.tar.gz"
+sha512sums="4cb33b28eec86425ab850fbf9b8653053e8f24a24fbc6eb85d3bddb552f872f3394ccee81ce0e4c948e6a6c37052e666e34a6083f8124c3f81cd02a58637ffd5  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/pcsx_rearmed-$_commit"
+
+build() {
+	make -f Makefile.libretro
+}
+
+package() {
+	install -Dm755 pcsx_rearmed_libretro.so "$pkgdir/usr/lib/libretro/pcsx_rearmed_libretro.so"
+}

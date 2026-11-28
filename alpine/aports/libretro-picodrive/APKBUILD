@@ -1,0 +1,29 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-picodrive
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="PicoDrive libretro core (MD, Sega CD, 32X, SMS, GG)"
+url="https://github.com/libretro/picodrive"
+arch="aarch64"
+license="MAME"
+options="!strip !check"
+makedepends="git"
+source=""
+sha512sums=""
+_commit="1890c2932234c9d30f4cd3851d02228baae8f09e"
+
+prepare() {
+	rm -rf "$builddir"
+	git clone --depth 1 --recurse-submodules --shallow-submodules "$url.git" "$builddir"
+	git -C "$builddir" fetch --depth 1 origin "$_commit" || true
+	git -C "$builddir" checkout "$_commit" 2>/dev/null || true
+	git -C "$builddir" submodule update --init --recursive --depth 1
+}
+
+build() {
+	make -f Makefile.libretro platform=unix
+}
+
+package() {
+	install -Dm755 picodrive_libretro.so "$pkgdir/usr/lib/libretro/picodrive_libretro.so"
+}

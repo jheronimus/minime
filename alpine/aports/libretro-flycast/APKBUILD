@@ -1,0 +1,34 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-flycast
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="Flycast libretro core (Dreamcast)"
+url="https://github.com/flyinghead/flycast"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+makedepends="cmake git mesa-dev zlib-dev"
+source=""
+sha512sums=""
+_commit="12a7f18b81c0c7dc2e52c29b6615c7fe0d496ee5"
+
+prepare() {
+	rm -rf "$builddir"
+	git clone --depth 1 --recurse-submodules --shallow-submodules "$url.git" "$builddir"
+	git -C "$builddir" fetch --depth 1 origin "$_commit" || true
+	git -C "$builddir" checkout "$_commit" 2>/dev/null || true
+	git -C "$builddir" submodule update --init --recursive --depth 1
+}
+
+build() {
+	cmake -B build \
+		-DLIBRETRO=ON \
+		-DUSE_OPENMP=OFF \
+		-DUSE_GLES=ON \
+		-DCMAKE_BUILD_TYPE=Release
+	cmake --build build -j"$(nproc)"
+}
+
+package() {
+	install -Dm755 build/flycast_libretro.so "$pkgdir/usr/lib/libretro/flycast_libretro.so"
+}

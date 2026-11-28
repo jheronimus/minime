@@ -96,8 +96,14 @@ libpng
 zlib
 # libstdc++: C++ runtime for cores that need it.
 libstdc++
-# libretro-gambatte: Game Boy / Game Boy Color core for test runner.
+# --- Libretro cores (Alpine community) -------------------------------------
+libretro-beetle-ngp
+libretro-beetle-wswan
+libretro-fceumm
 libretro-gambatte
+libretro-gpsp
+libretro-handy
+libretro-melonds
 
 # --- Local packages (built from alpine/aports/*) ---------------------------
 # These MUST have a matching alpine/aports/<name>/APKBUILD. build.sh asserts
@@ -116,4 +122,14 @@ libretro-gambatte
 # Both are additive: build the aports and re-add the line when you want them.
 fatresize
 mdnsd
+libretro-beetle-pce-fast
+libretro-beetle-supergrafx
+libretro-fbneo
+libretro-flycast
+libretro-mupen64plus-next
+libretro-pcsx-rearmed
+libretro-picodrive
+libretro-ppsspp
+libretro-snes9x
+libretro-yabause
 

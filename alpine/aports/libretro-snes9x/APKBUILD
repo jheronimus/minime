@@ -1,0 +1,21 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-snes9x
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="Snes9x libretro core (SNES / SFC)"
+url="https://github.com/libretro/snes9x"
+arch="aarch64"
+license="custom"
+options="!strip !check"
+_commit="204ea1c0b851f960cbf223075eb1c25641cb483c"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/snes9x/archive/$_commit.tar.gz"
+sha512sums="f02bd11af427a61b08ded6bfe7185a3118cf770fa1a4e75f6bcc3b714e8f20a9738b93a8f2d8b20b459abd7b56d35aa54126a4f4e401c342e4d87ad274aaf6d4  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/snes9x-$_commit/libretro"
+
+build() {
+	make
+}
+
+package() {
+	install -Dm755 snes9x_libretro.so "$pkgdir/usr/lib/libretro/snes9x_libretro.so"
+}

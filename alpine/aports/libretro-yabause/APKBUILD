@@ -1,0 +1,22 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-yabause
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="Yabause libretro core (Sega Saturn)"
+url="https://github.com/libretro/yabause"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+makedepends="mesa-dev"
+_commit="8926b0c6c347f8c5c755911ddb0ac695420ffbf8"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/yabause/archive/$_commit.tar.gz"
+sha512sums="da0f729820f05024bc57cf0b3a5531d25d9555940c26a4be00dc17e1eb735f8733249b990b16e2e988b79dfdbd53f8c973e77df2a64400de6832cc5ff5c1f578  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/yabause-$_commit/yabause/src/libretro"
+
+build() {
+	make
+}
+
+package() {
+	install -Dm755 yabause_libretro.so "$pkgdir/usr/lib/libretro/yabause_libretro.so"
+}

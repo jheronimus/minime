@@ -1,0 +1,22 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-mupen64plus-next
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="Mupen64Plus-Next libretro core (Nintendo 64)"
+url="https://github.com/libretro/mupen64plus-libretro-nx"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+makedepends="mesa-dev"
+_commit="8623e490a8773fcb6c10f424cebbdb0ac44e88ea"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/mupen64plus-libretro-nx/archive/$_commit.tar.gz"
+sha512sums="878966c5932b4e969c989f2d0b03a0311e5a9fff1c396dc7723e29c13c637e551970eaddb2855865698739928fa42705d487bf7ed3bb25c533dd32ea2b2b7b45  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/mupen64plus-libretro-nx-$_commit"
+
+build() {
+	make HAVE_GLES=1
+}
+
+package() {
+	install -Dm755 mupen64plus_next_libretro.so "$pkgdir/usr/lib/libretro/mupen64plus_next_libretro.so"
+}

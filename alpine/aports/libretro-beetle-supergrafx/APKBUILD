@@ -1,0 +1,21 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-beetle-supergrafx
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="Beetle SuperGrafx libretro core (SuperGrafx)"
+url="https://github.com/libretro/beetle-supergrafx-libretro"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+_commit="9c11dcd213a79d57d2c86313971631af801f2cdc"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/beetle-supergrafx-libretro/archive/$_commit.tar.gz"
+sha512sums="54093b6efdc601dab4f36fa754e227ceff9de48135e990ac9103560c4a7da5c3d5b15d577ff6799fe2d5028cd2009be1dd92ae17e39a5b780fc5ab9b7612fa5e  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/beetle-supergrafx-libretro-$_commit"
+
+build() {
+	make
+}
+
+package() {
+	install -Dm755 mednafen_supergrafx_libretro.so "$pkgdir/usr/lib/libretro/mednafen_supergrafx_libretro.so"
+}

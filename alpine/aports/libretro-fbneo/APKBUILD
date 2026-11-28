@@ -1,0 +1,21 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-fbneo
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="FinalBurn Neo libretro core (Arcade)"
+url="https://github.com/libretro/FBNeo"
+arch="aarch64"
+license="custom"
+options="!strip !check"
+_commit="53838b685e45e97740bfbeb23313b68999b81e02"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/FBNeo/archive/$_commit.tar.gz"
+sha512sums="9748e8f4501bef66c5e135a414e506dbc3b41f2df08015277a8c42b7ed390fc7c14f1f81ebff12aa0623de3d2074e31a61d64b8b8665c9e669affa1a40caf873  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/FBNeo-$_commit/src/burner/libretro"
+
+build() {
+	make
+}
+
+package() {
+	install -Dm755 fbneo_libretro.so "$pkgdir/usr/lib/libretro/fbneo_libretro.so"
+}
