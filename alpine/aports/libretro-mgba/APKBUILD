@@ -7,7 +7,7 @@ url="https://github.com/libretro/mgba"
 arch="aarch64"
 license="MPL-2.0"
 options="!strip !check"
-makedepends="cmake zlib-dev"
+makedepends="cmake minizip-dev zlib-dev"
 _commit="7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6"
 source="$pkgname-$_commit.tar.gz::https://github.com/libretro/mgba/archive/$_commit.tar.gz"
 sha512sums="6aa53266f7bef791f18266c1531b291ce4e2341fa24f81be5f1527ffc60b417ebe1a03fd3745fcf620be8e792cda9ac341069e27f3050928e6f0996a8b8331b9  $pkgname-$_commit.tar.gz"
@@ -19,7 +19,6 @@ build() {
 		-DBUILD_QT=OFF \
 		-DBUILD_SDL=OFF \
 		-DSKIP_LIBRARY=ON \
-		-DUSE_MINIZIP=OFF \
 		-DCMAKE_BUILD_TYPE=Release
 	cmake --build build -j"$(nproc)"
 }
