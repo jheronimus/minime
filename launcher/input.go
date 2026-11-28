@@ -51,11 +51,12 @@ type inputEvent struct {
 
 // InputService manages input from both Linux evdev devices and desktop keyboard/gamepad.
 type InputService struct {
-	buttonMask atomic.Uint32
-	events     chan HotkeyEvent
-	stopCh     chan struct{}
-	closeOnce  sync.Once
-	wg         sync.WaitGroup
+	buttonMask  atomic.Uint32
+	menuChorded atomic.Bool
+	events      chan HotkeyEvent
+	stopCh      chan struct{}
+	closeOnce   sync.Once
+	wg          sync.WaitGroup
 }
 
 // NewInputService initializes device input listeners.
@@ -180,8 +181,10 @@ func (is *InputService) processEvent(ev inputEvent) {
 		menu := (is.buttonMask.Load() & (1 << ActionMenu)) != 0
 		switch {
 		case menu && ev.Code == keyVolumeUp:
+			is.menuChorded.Store(true)
 			is.emit(HotkeyBrightnessUp)
 		case menu:
+			is.menuChorded.Store(true)
 			is.emit(HotkeyBrightnessDown)
 		case ev.Code == keyVolumeUp:
 			is.emit(HotkeyVolumeUp)
@@ -200,12 +203,15 @@ func (is *InputService) processEvent(ev inputEvent) {
 		return
 	}
 	if ev.Value == 1 {
-		is.buttonMask.Or(1 << btn)
 		if btn == ActionMenu {
-			is.emit(HotkeyMenu)
+			is.menuChorded.Store(false)
 		}
+		is.buttonMask.Or(1 << btn)
 	} else {
 		is.buttonMask.And(^(1 << btn))
+		if btn == ActionMenu && !is.menuChorded.Swap(false) {
+			is.emit(HotkeyMenu)
+		}
 	}
 }
 
