@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-	"unsafe"
 )
 
 func TestGambatteCore(t *testing.T) {
@@ -25,55 +24,32 @@ func TestGambatteCore(t *testing.T) {
 	for _, romPath := range testROMs {
 		romName := filepath.Base(romPath)
 		t.Run(romName, func(t *testing.T) {
-			romData, entryPath, err := loadROMFile(romPath)
+			session, err := NewGameSession(SessionConfig{
+				CorePath:  corePath,
+				ROMPath:   romPath,
+				SystemDir: systemDirectory,
+				SaveDir:   saveDirectory,
+			})
 			if err != nil {
-				t.Fatalf("loadROMFile failed: %v", err)
-			}
-
-			var (
-				framesRendered int
-				latestFrame    Frame
-				videoConv      VideoConverter
-				audioBuf       = NewAudioBuffer()
-			)
-
-			core, av, err := startLibretroCore(
-				corePath,
-				systemDirectory,
-				saveDirectory,
-				entryPath,
-				romData,
-				func(data unsafe.Pointer, width, height, pitch int, format uint32) {
-					latestFrame = videoConv.Convert(data, width, height, pitch, format)
-					framesRendered++
-				},
-				func(samples []int16) {
-					audioBuf.WriteSamples(samples)
-				},
-				func(port, id uint32) int16 {
-					return 0
-				},
-			)
-			if err != nil {
-				t.Fatalf("startLibretroCore failed: %v", err)
+				t.Fatalf("NewGameSession failed: %v", err)
 			}
 			defer func() {
-				core.UnloadGame()
-				core.Deinit()
+				_ = session.Close()
 			}()
 
+			av := session.core.GetSystemAVInfo()
 			if av.Geometry.BaseWidth != 160 || av.Geometry.BaseHeight != 144 {
 				t.Errorf("unexpected AV geometry: %dx%d (expected 160x144)", av.Geometry.BaseWidth, av.Geometry.BaseHeight)
 			}
 
-			audioBuf.SetRates(int(av.Timing.SampleRate), outputSampleRate)
-
+			framesRendered := 0
 			for i := 0; i < 60; i++ {
-				core.Run()
-				if latestFrame.Width > 0 {
-					if latestFrame.Width != 160 || latestFrame.Height != 144 {
-						t.Fatalf("unexpected frame size: %dx%d", latestFrame.Width, latestFrame.Height)
+				session.core.Run()
+				if session.latestFrame.Width > 0 {
+					if session.latestFrame.Width != 160 || session.latestFrame.Height != 144 {
+						t.Fatalf("unexpected frame size: %dx%d", session.latestFrame.Width, session.latestFrame.Height)
 					}
+					framesRendered++
 				}
 			}
 
@@ -82,7 +58,7 @@ func TestGambatteCore(t *testing.T) {
 			}
 
 			audioData := make([]byte, 1024)
-			bytesRead, err := audioBuf.Read(audioData)
+			bytesRead, err := session.audioBuf.Read(audioData)
 			if err != nil {
 				t.Fatalf("audioBuf.Read failed: %v", err)
 			}

@@ -136,25 +136,6 @@ type (
 		perfStop       uintptr
 		perfLog        uintptr
 	}
-
-	cHWRenderCallback struct {
-		contextType           uint32
-		_                     uint32
-		contextReset          uintptr
-		getCurrentFramebuffer uintptr
-		getProcAddress        uintptr
-		depth                 bool
-		stencil               bool
-		bottomLeftOrigin      bool
-		_                     [5]byte
-		versionMajor          uint32
-		versionMinor          uint32
-		cacheContext          bool
-		_                     [7]byte
-		contextDestroy        uintptr
-		debugContext          bool
-		_                     [7]byte
-	}
 )
 
 // GameGeometry represents the geometry of a game, with its aspect ratio, width and height.
@@ -327,19 +308,6 @@ type FrameTimeCallback struct {
 	Reference int64
 }
 
-// HWRenderCallback sets an interface to let a libretro core render with hardware acceleration.
-type HWRenderCallback struct {
-	HWContextType              uint32
-	ContextReset               func()
-	Depth                      bool
-	Stencil                    bool
-	BottomLeftOrigin           bool
-	VersionMajor, VersionMinor uint
-	CacheContext               bool
-	ContextDestroy             func()
-	DebugContext               bool
-}
-
 // AudioCallback stores the audio callback itself and the SetState callback.
 type AudioCallback struct {
 	Callback func()
@@ -504,48 +472,36 @@ const (
 	HWContextDummy           uint32 = 0x7fffffff
 )
 
-var hwFrameBufferValidBits = ^uintptr(0)
-
-// HWFrameBufferValid is passed to video_refresh if rendering to hardware.
-var HWFrameBufferValid = *(*unsafe.Pointer)(unsafe.Pointer(&hwFrameBufferValidBits))
-
 type (
-	environmentFunc           func(uint32, unsafe.Pointer) bool
-	videoRefreshFunc          func(unsafe.Pointer, int32, int32, int32)
-	audioSampleFunc           func(int16, int16)
-	audioSampleBatchFunc      func([]byte, int32) int32
-	inputPollFunc             func()
-	inputStateFunc            func(uint, uint32, uint, uint) int16
-	logFunc                   func(uint32, string)
-	getTimeUsecFunc           func() int64
-	getCurrentFramebufferFunc func() uintptr
-	getProcAddressFunc        func(string) uintptr
+	environmentFunc      func(uint32, unsafe.Pointer) bool
+	videoRefreshFunc     func(unsafe.Pointer, int32, int32, int32)
+	audioSampleFunc      func(int16, int16)
+	audioSampleBatchFunc func([]byte, int32) int32
+	inputPollFunc        func()
+	inputStateFunc       func(uint, uint32, uint, uint) int16
+	getTimeUsecFunc      func() int64
 )
 
 var (
-	environment           environmentFunc
-	videoRefresh          videoRefreshFunc
-	audioSample           audioSampleFunc
-	audioSampleBatch      audioSampleBatchFunc
-	inputPoll             inputPollFunc
-	inputState            inputStateFunc
-	getTimeUsec           getTimeUsecFunc
-	getProcAddress        getProcAddressFunc
-	currentFramebufferVal uintptr
+	environment      environmentFunc
+	videoRefresh     videoRefreshFunc
+	audioSample      audioSampleFunc
+	audioSampleBatch audioSampleBatchFunc
+	inputPoll        inputPollFunc
+	inputState       inputStateFunc
+	getTimeUsec      getTimeUsecFunc
 
 	// Registered once so purego's fixed callback table is never exhausted across core reloads.
-	callbacksOnce           sync.Once
-	cbEnvironment           uintptr
-	cbVideoRefresh          uintptr
-	cbInputPoll             uintptr
-	cbInputState            uintptr
-	cbAudioSample           uintptr
-	cbAudioSampleBatch      uintptr
-	cbGetTimeUsec           uintptr
-	cbGetCurrentFramebuffer uintptr
-	cbGetProcAddress        uintptr
-	cStringPool             [][]byte
-	cStringPoolMu           sync.Mutex
+	callbacksOnce      sync.Once
+	cbEnvironment      uintptr
+	cbVideoRefresh     uintptr
+	cbInputPoll        uintptr
+	cbInputState       uintptr
+	cbAudioSample      uintptr
+	cbAudioSampleBatch uintptr
+	cbGetTimeUsec      uintptr
+	cStringPool        [][]byte
+	cStringPoolMu      sync.Mutex
 )
 
 func initCallbacks() {
@@ -557,8 +513,6 @@ func initCallbacks() {
 		cbAudioSample = purego.NewCallback(coreAudioSample)
 		cbAudioSampleBatch = purego.NewCallback(coreAudioSampleBatch)
 		cbGetTimeUsec = purego.NewCallback(coreGetTimeUsec)
-		cbGetCurrentFramebuffer = purego.NewCallback(coreGetCurrentFramebuffer)
-		cbGetProcAddress = purego.NewCallback(coreGetProcAddress)
 	})
 }
 
@@ -663,7 +617,6 @@ func (core *Core) Deinit() {
 	inputPoll = nil
 	inputState = nil
 	getTimeUsec = nil
-	getProcAddress = nil
 
 	cStringPoolMu.Lock()
 	cStringPool = nil
@@ -796,9 +749,6 @@ func (core *Core) SetInputState(f inputStateFunc) {
 	core.retroSetInputState(cbInputState)
 }
 
-// BindLogCallback is a no-op under purego because retro_log_printf_t is variadic.
-func (core *Core) BindLogCallback(_ unsafe.Pointer, _ logFunc) {}
-
 // BindPerfCallback binds f to the perf callback get_time_usec.
 func (core *Core) BindPerfCallback(data unsafe.Pointer, f getTimeUsecFunc) {
 	getTimeUsec = f
@@ -862,22 +812,6 @@ func coreGetTimeUsec() uintptr {
 		return 0
 	}
 	return uintptr(getTimeUsec())
-}
-
-func coreGetCurrentFramebuffer() uintptr {
-	return currentFramebufferVal
-}
-
-func coreGetProcAddress(sym *byte) uintptr {
-	if getProcAddress == nil {
-		return 0
-	}
-	return getProcAddress(goString(sym))
-}
-
-// SetCurrentFramebufferValue updates the framebuffer callback target.
-func SetCurrentFramebufferValue(fb uintptr) {
-	currentFramebufferVal = fb
 }
 
 // SetData is a setter for the data of a GameInfo type.
@@ -1017,40 +951,6 @@ func (core *Core) SetFrameTimeCallback(data unsafe.Pointer) {
 	core.FrameTimeCallback = &FrameTimeCallback{
 		Reference: c.reference,
 		Callback:  fn,
-	}
-}
-
-// SetHWRenderCallback sets the HWRenderCallback.
-func SetHWRenderCallback(
-	data unsafe.Pointer,
-	currentFramebuffer getCurrentFramebufferFunc,
-	procAddress getProcAddressFunc,
-) *HWRenderCallback {
-	c := (*cHWRenderCallback)(data)
-	getProcAddress = procAddress
-	SetCurrentFramebufferValue(currentFramebuffer())
-	c.getCurrentFramebuffer = cbGetCurrentFramebuffer
-	c.getProcAddress = cbGetProcAddress
-
-	var resetFn, destroyFn func()
-	if c.contextReset != 0 {
-		purego.RegisterFunc(&resetFn, c.contextReset)
-	}
-	if c.contextDestroy != 0 {
-		purego.RegisterFunc(&destroyFn, c.contextDestroy)
-	}
-
-	return &HWRenderCallback{
-		HWContextType:    c.contextType,
-		ContextReset:     resetFn,
-		Depth:            c.depth,
-		Stencil:          c.stencil,
-		BottomLeftOrigin: c.bottomLeftOrigin,
-		VersionMajor:     uint(c.versionMajor),
-		VersionMinor:     uint(c.versionMinor),
-		CacheContext:     c.cacheContext,
-		ContextDestroy:   destroyFn,
-		DebugContext:     c.debugContext,
 	}
 }
 

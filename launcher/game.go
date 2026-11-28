@@ -41,20 +41,42 @@ type GameSession struct {
 	latestFrame Frame
 }
 
-// startLibretroCore loads a libretro core, binds environment/AV/input callbacks, and loads the ROM.
-func startLibretroCore(
-	corePath, systemDir, saveDir, romPath string,
-	romData []byte,
-	onVideo func(data unsafe.Pointer, width, height, pitch int, format uint32),
-	onAudio func(samples []int16),
-	onInput func(port, id uint32) int16,
-) (*Core, SystemAVInfo, error) {
-	core, err := Load(corePath)
+// NewGameSession loads the core and ROM, binding all subsystems for execution.
+func NewGameSession(cfg SessionConfig) (*GameSession, error) {
+	core, err := Load(cfg.CorePath)
 	if err != nil {
-		return nil, SystemAVInfo{}, fmt.Errorf("load core %s: %w", corePath, err)
+		return nil, fmt.Errorf("load core %s: %w", cfg.CorePath, err)
+	}
+
+	sysInfo := core.GetSystemInfo()
+
+	var (
+		romData   []byte
+		entryPath string
+	)
+	if sysInfo.NeedFullpath {
+		entryPath, err = filepath.Abs(cfg.ROMPath)
+		if err != nil {
+			core.Deinit()
+			return nil, fmt.Errorf("resolve ROM path %s: %w", cfg.ROMPath, err)
+		}
+	} else {
+		romData, entryPath, err = loadROMFile(cfg.ROMPath)
+		if err != nil {
+			core.Deinit()
+			return nil, fmt.Errorf("read ROM %s: %w", cfg.ROMPath, err)
+		}
+	}
+
+	s := &GameSession{
+		core:     core,
+		platform: cfg.Platform,
+		input:    cfg.Input,
+		audioBuf: NewAudioBuffer(),
 	}
 
 	pixelFormat := PixelFormat0RGB1555
+	coreOptions := make(map[string]string)
 
 	core.SetEnvironment(func(cmd uint32, data unsafe.Pointer) bool {
 		if data == nil {
@@ -71,49 +93,73 @@ func startLibretroCore(
 			SetBool(data, true)
 			return true
 		case EnvironmentGetSystemDirectory:
-			SetString(data, systemDir)
+			SetString(data, cfg.SystemDir)
 			return true
 		case EnvironmentGetSaveDirectory:
-			SetString(data, saveDir)
+			SetString(data, cfg.SaveDir)
 			return true
+		case EnvironmentSetVariables:
+			for _, v := range GetVariables(data) {
+				coreOptions[v.Key()] = v.DefaultValue()
+			}
+			return true
+		case EnvironmentSetCoreOptions:
+			for _, d := range GetCoreOptionDefinitions(data) {
+				coreOptions[d.Key()] = d.DefaultValue()
+			}
+			return true
+		case EnvironmentSetCoreOptionsIntl:
+			for _, d := range GetCoreOptionsIntl(data) {
+				coreOptions[d.Key()] = d.DefaultValue()
+			}
+			return true
+		case EnvironmentGetVariable:
+			v := GetVariable(data)
+			if val, ok := coreOptions[v.Key()]; ok {
+				v.SetValue(val)
+				return true
+			}
 		case EnvironmentGetVariableUpdate:
 			SetBool(data, false)
 			return true
 		case EnvironmentGetCoreOptionsVersion:
-			SetUint(data, 0)
+			SetUint(data, 1)
 			return true
 		}
 		return false
 	})
 
 	core.SetVideoRefresh(func(data unsafe.Pointer, width, height, pitch int32) {
-		if onVideo == nil || data == nil || width <= 0 || height <= 0 {
+		if data == nil || width <= 0 || height <= 0 {
 			return
 		}
-		onVideo(data, int(width), int(height), int(pitch), pixelFormat)
+		s.latestFrame = s.videoConv.Convert(data, int(width), int(height), int(pitch), pixelFormat)
 	})
 	core.SetAudioSample(func(left, right int16) {})
 	core.SetAudioSampleBatch(func(buf []byte, frames int32) int32 {
-		if onAudio == nil || len(buf) == 0 || frames <= 0 {
+		if len(buf) == 0 || frames <= 0 {
 			return 0
 		}
 		samples := unsafe.Slice((*int16)(unsafe.Pointer(&buf[0])), int(frames)*2)
-		onAudio(samples)
+		s.audioBuf.WriteSamples(samples)
 		return int32(len(buf))
 	})
 	core.SetInputPoll(func() {})
 	core.SetInputState(func(port uint, device uint32, index, id uint) int16 {
-		if onInput == nil || port != 0 || device != DeviceJoypad || id > 15 {
+		if s.input == nil || port != 0 || device != DeviceJoypad || id > 15 {
 			return 0
 		}
-		return onInput(uint32(port), uint32(id))
+		if (s.input.State() & (1 << id)) != 0 {
+			return 1
+		}
+		return 0
 	})
 
 	core.Init()
 	core.SetControllerPortDevice(0, DeviceJoypad)
 
 	gi := GameInfo{
-		Path: romPath,
+		Path: entryPath,
 		Size: int64(len(romData)),
 	}
 	if len(romData) > 0 {
@@ -121,49 +167,10 @@ func startLibretroCore(
 	}
 	if !core.LoadGame(gi) {
 		core.Deinit()
-		return nil, SystemAVInfo{}, fmt.Errorf("core failed to load game: %s", romPath)
+		return nil, fmt.Errorf("core failed to load game: %s", entryPath)
 	}
 
-	return core, core.GetSystemAVInfo(), nil
-}
-
-// NewGameSession loads the core and ROM, binding all subsystems for execution.
-func NewGameSession(cfg SessionConfig) (*GameSession, error) {
-	romData, entryPath, err := loadROMFile(cfg.ROMPath)
-	if err != nil {
-		return nil, fmt.Errorf("read ROM %s: %w", cfg.ROMPath, err)
-	}
-
-	s := &GameSession{
-		platform: cfg.Platform,
-		input:    cfg.Input,
-		audioBuf: NewAudioBuffer(),
-	}
-
-	core, av, err := startLibretroCore(
-		cfg.CorePath,
-		cfg.SystemDir,
-		cfg.SaveDir,
-		entryPath,
-		romData,
-		func(data unsafe.Pointer, width, height, pitch int, format uint32) {
-			s.latestFrame = s.videoConv.Convert(data, width, height, pitch, format)
-		},
-		func(samples []int16) {
-			s.audioBuf.WriteSamples(samples)
-		},
-		func(port, id uint32) int16 {
-			if s.input != nil && (s.input.State()&(1<<id)) != 0 {
-				return 1
-			}
-			return 0
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
-	s.core = core
-
+	av := core.GetSystemAVInfo()
 	fps := av.Timing.FPS
 	if fps <= 0 {
 		fps = 60.0
