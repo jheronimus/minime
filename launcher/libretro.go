@@ -85,7 +85,7 @@ type (
 		path *byte
 		data unsafe.Pointer
 		size uintptr
-		meta *byte
+		_    *byte // meta
 	}
 
 	cCoreOptionsIntl struct {
