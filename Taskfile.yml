@@ -22,12 +22,12 @@ tasks:
       - make -C alpine build BOARD={{.BOARD}}
 
   simulate:
-    desc: Rebuild native binary and launch simulator with test ROM
+    desc: Rebuild native binary and launch simulator
     deps: [fetch-cores]
     cmds:
       - mkdir -p build
       - go build -o build/minime ./launcher
-      - ./build/minime -core .cache/cores/gambatte_libretro.dylib -rom "roms/gb/compo/Tobu Tobu Girl (World) (Unl).zip"
+      - ./build/minime
 
   deploy:
     desc: Fetch image from testing release, flash to SD card, and configure Wi-Fi (reads deploy.cfg)
