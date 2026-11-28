@@ -1,0 +1,21 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-beetle-pce-fast
+pkgver=0_git20261128
+pkgrel=0
+pkgdesc="Beetle PCE Fast libretro core (PC Engine / CD)"
+url="https://github.com/libretro/beetle-pce-fast-libretro"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+_commit="2e08e70fdb558ad865b738d48ffab5b03c4716e7"
+source="$pkgname-$_commit.tar.gz::https://github.com/libretro/beetle-pce-fast-libretro/archive/$_commit.tar.gz"
+sha512sums="0e66298d3403a603035f61f21addb75902259c2fbce39b8d28fb3fe72d4ef7b86a481cd4e078283c53645afe71e3b82d176d94e39f7ae1769d34a31b2274b162  $pkgname-$_commit.tar.gz"
+builddir="$srcdir/beetle-pce-fast-libretro-$_commit"
+
+build() {
+	make
+}
+
+package() {
+	install -Dm755 mednafen_pce_fast_libretro.so "$pkgdir/usr/lib/libretro/mednafen_pce_fast_libretro.so"
+}

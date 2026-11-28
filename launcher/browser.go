@@ -49,7 +49,7 @@ var systemCores = map[string]string{
 	"sfc":    "snes9x_libretro",
 	"sgfx":   "mednafen_supergrafx_libretro",
 	"sms":    "picodrive_libretro",
-	"ss":     "yabasanshiro_libretro",
+	"ss":     "yabause_libretro",
 	"ws":     "mednafen_wswan_libretro",
 }
 
