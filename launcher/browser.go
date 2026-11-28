@@ -439,7 +439,11 @@ func (b *Browser) watchLoop() {
 					timer.Reset(300 * time.Millisecond)
 				}
 			}
-		case <-b.watcher.Errors:
+		case err, ok := <-b.watcher.Errors:
+			if !ok {
+				return
+			}
+			_ = err
 		case <-timerC:
 			timer = nil
 			timerC = nil
