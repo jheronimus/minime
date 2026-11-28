@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"unsafe"
 
@@ -32,11 +33,13 @@ func (a *app) Update() error {
 	}
 
 	if req := a.browser.Update(); req != nil {
+		sysDir, _ := filepath.Abs("bios")
+		saveDir, _ := filepath.Abs("saves")
 		session, err := NewGameSession(SessionConfig{
 			CorePath:  req.CorePath,
 			ROMPath:   req.ROMPath,
-			SystemDir: "bios",
-			SaveDir:   "saves",
+			SystemDir: sysDir,
+			SaveDir:   saveDir,
 			Platform:  a.platform,
 			Input:     a.input,
 			Audio:     a.audio,
