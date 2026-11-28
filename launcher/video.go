@@ -2,8 +2,6 @@ package main
 
 import (
 	"unsafe"
-
-	"github.com/jheronimus/minime/launcher/libretro"
 )
 
 // Frame contains a 32-bit RGBA pixel buffer ready for screen presentation.
@@ -34,7 +32,7 @@ func (vc *VideoConverter) Convert(frameData unsafe.Pointer, width, height, pitch
 	destIdx := 0
 
 	switch pixelFormat {
-	case libretro.PixelFormatRGB565:
+	case PixelFormatRGB565:
 		for y := 0; y < height; y++ {
 			row := sourceBytes[y*pitch:]
 			for x := 0; x < width; x++ {
@@ -51,7 +49,7 @@ func (vc *VideoConverter) Convert(frameData unsafe.Pointer, width, height, pitch
 			}
 		}
 
-	case libretro.PixelFormatXRGB8888:
+	case PixelFormatXRGB8888:
 		for y := 0; y < height; y++ {
 			row := sourceBytes[y*pitch:]
 			for x := 0; x < width; x++ {
@@ -64,7 +62,7 @@ func (vc *VideoConverter) Convert(frameData unsafe.Pointer, width, height, pitch
 			}
 		}
 
-	case libretro.PixelFormat0RGB1555:
+	case PixelFormat0RGB1555:
 		for y := 0; y < height; y++ {
 			row := sourceBytes[y*pitch:]
 			for x := 0; x < width; x++ {

@@ -6,7 +6,7 @@ emulators, games and multimedia applications that can plug straight into any lib
 frontend. This development interface is open to others so that they can run these pluggable emulator
 and game cores also in their own programs or devices.
 */
-package libretro
+package main
 
 import (
 	"errors"
