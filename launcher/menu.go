@@ -701,7 +701,6 @@ var (
 	colBg      = color.RGBA{16, 16, 20, 255}
 	colSurface = color.RGBA{28, 29, 36, 255}
 	colPill    = color.RGBA{235, 238, 245, 255}
-	colMuted   = color.RGBA{140, 145, 160, 255}
 	colAccent  = color.RGBA{96, 180, 255, 255}
 	colBorder  = color.RGBA{50, 52, 62, 255}
 )
