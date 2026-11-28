@@ -133,6 +133,7 @@ func (a *app) Update() error {
 			Audio:     a.audio,
 		})
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "launch error: %v\n", err)
 			a.browser.SetStatus(err.Error())
 			return nil
 		}
