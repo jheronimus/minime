@@ -50,6 +50,7 @@ lz4-libs
 bzip2
 
 # --- Networking ------------------------------------------------------------
+curl
 iproute2
 iputils
 iproute2-minimal

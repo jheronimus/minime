@@ -88,13 +88,21 @@ URL="https://github.com/${REPO}/releases/download/${RELEASE}/minime-alpine-${BOA
 
 log "board=${BOARD} url=${URL}"
 
-[ -x /usr/bin/curl ] || die "curl is not available on this image"
 [ -d "${SDCARD}" ] || die "no SD card at ${SDCARD}"
 
 mkdir -p "${UPDATE_DIR}"
-if ! curl -L --fail --show-error -o "${ARCHIVE}" "${URL}"; then
-	rm -f "${ARCHIVE}"
-	die "download failed for ${URL}"
+if command -v curl >/dev/null 2>&1; then
+	if ! curl -L --fail --show-error -o "${ARCHIVE}" "${URL}"; then
+		rm -f "${ARCHIVE}"
+		die "download failed for ${URL}"
+	fi
+elif command -v wget >/dev/null 2>&1; then
+	if ! wget -q -O "${ARCHIVE}" "${URL}"; then
+		rm -f "${ARCHIVE}"
+		die "download failed for ${URL}"
+	fi
+else
+	die "neither curl nor wget is available on this image"
 fi
 
 SIZE="$(wc -c <"${ARCHIVE}" 2>/dev/null || echo 0)"
