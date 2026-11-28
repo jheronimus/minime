@@ -38,7 +38,16 @@ type GameSession struct {
 	videoConv   VideoConverter
 
 	fps         float64
+	aspectRatio float64
 	latestFrame Frame
+}
+
+func (s *GameSession) applyGeometry(geom GameGeometry) {
+	if geom.AspectRatio > 0 {
+		s.aspectRatio = geom.AspectRatio
+	} else if geom.BaseWidth > 0 && geom.BaseHeight > 0 {
+		s.aspectRatio = float64(geom.BaseWidth) / float64(geom.BaseHeight)
+	}
 }
 
 // NewGameSession loads the core and ROM, binding all subsystems for execution.
@@ -119,6 +128,20 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 				v.SetValue(val)
 				return true
 			}
+		case EnvironmentSetGeometry:
+			s.applyGeometry(GetGeometry(data))
+			return true
+		case EnvironmentSetSystemAVInfo:
+			av := GetSystemAVInfo(data)
+			s.applyGeometry(av.Geometry)
+			if av.Timing.SampleRate > 0 {
+				s.audioBuf.SetRates(int(av.Timing.SampleRate), outputSampleRate)
+			}
+			if av.Timing.FPS > 0 {
+				s.fps = av.Timing.FPS
+				ebiten.SetTPS(int(s.fps + 0.5))
+			}
+			return true
 		case EnvironmentGetVariableUpdate:
 			SetBool(data, false)
 			return true
@@ -171,6 +194,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	}
 
 	av := core.GetSystemAVInfo()
+	s.applyGeometry(av.Geometry)
 	fps := av.Timing.FPS
 	if fps <= 0 {
 		fps = 60.0
@@ -230,7 +254,7 @@ func (s *GameSession) Update() error {
 
 // Draw implements ebiten.Game.
 func (s *GameSession) Draw(screen *ebiten.Image) {
-	s.renderer.Draw(screen, s.latestFrame)
+	s.renderer.Draw(screen, s.latestFrame, s.aspectRatio)
 }
 
 // Layout implements ebiten.Game.
@@ -246,43 +270,39 @@ func (s *GameSession) pollHotkeys() {
 		return
 	}
 
-	select {
-	case ev := <-s.input.Events():
-		switch ev {
-		case HotkeyVolumeUp:
-			if s.platform != nil {
-				s.platform.AdjustVolume(true)
-				if runtime.GOOS != "linux" && s.audioPlayer != nil {
-					s.audioPlayer.SetVolume(float64(s.platform.Volume()) / 100.0)
+	for {
+		select {
+		case ev := <-s.input.Events():
+			switch ev {
+			case HotkeyVolumeUp, HotkeyVolumeDown:
+				if s.platform != nil {
+					s.platform.AdjustVolume(ev == HotkeyVolumeUp)
+					if runtime.GOOS != "linux" && s.audioPlayer != nil {
+						s.audioPlayer.SetVolume(float64(s.platform.Volume()) / 100.0)
+					}
+				}
+			case HotkeyBrightnessUp:
+				if s.platform != nil {
+					s.platform.AdjustBrightness(true)
+				}
+			case HotkeyBrightnessDown:
+				if s.platform != nil {
+					s.platform.AdjustBrightness(false)
+				}
+			case HotkeyPowerSuspend:
+				if s.platform != nil {
+					if s.audioPlayer != nil {
+						s.audioPlayer.Pause()
+					}
+					_ = s.platform.Suspend()
+					if s.audioPlayer != nil {
+						s.audioPlayer.Play()
+					}
 				}
 			}
-		case HotkeyVolumeDown:
-			if s.platform != nil {
-				s.platform.AdjustVolume(false)
-				if runtime.GOOS != "linux" && s.audioPlayer != nil {
-					s.audioPlayer.SetVolume(float64(s.platform.Volume()) / 100.0)
-				}
-			}
-		case HotkeyBrightnessUp:
-			if s.platform != nil {
-				s.platform.AdjustBrightness(true)
-			}
-		case HotkeyBrightnessDown:
-			if s.platform != nil {
-				s.platform.AdjustBrightness(false)
-			}
-		case HotkeyPowerSuspend:
-			if s.platform != nil {
-				if s.audioPlayer != nil {
-					s.audioPlayer.Pause()
-				}
-				_ = s.platform.Suspend()
-				if s.audioPlayer != nil {
-					s.audioPlayer.Play()
-				}
-			}
+		default:
+			return
 		}
-	default:
 	}
 }
 
