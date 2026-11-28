@@ -170,15 +170,36 @@ build_local_apks() {
 	ALPINE_PKGS="fatresize mdnsd libretro-beetle-ngp libretro-beetle-pce-fast libretro-beetle-supergrafx libretro-beetle-wswan libretro-fbneo libretro-fceumm libretro-flycast libretro-gambatte libretro-handy libretro-melonds libretro-mgba libretro-mupen64plus-next libretro-pcsx-rearmed libretro-picodrive libretro-ppsspp libretro-snes9x libretro-yabause"
 
 	for ALPINE_PKG in ${ALPINE_PKGS}; do
-		[ -d "${ALPINE_DIR}/aports/${ALPINE_PKG}" ] || die "missing aports/${ALPINE_PKG}"
-		cd "${ALPINE_DIR}/aports/${ALPINE_PKG}"
+		pkg_dir="${ALPINE_DIR}/aports/${ALPINE_PKG}"
+		[ -d "${pkg_dir}" ] || die "missing aports/${ALPINE_PKG}"
+
+		pkg_name=$(sed -n 's/^pkgname=//p' "${pkg_dir}/APKBUILD")
+		pkg_ver=$(sed -n 's/^pkgver=//p' "${pkg_dir}/APKBUILD")
+		pkg_rel=$(sed -n 's/^pkgrel=//p' "${pkg_dir}/APKBUILD")
+		[ -n "${pkg_name}" ] && [ -n "${pkg_ver}" ] && [ -n "${pkg_rel}" ] ||
+			die "missing pkgname/pkgver/pkgrel in aports/${ALPINE_PKG}/APKBUILD"
+
+		apk_dir="${ALPINE_PACKAGES_DIR}/aports/${CARCH}"
+		apk_file="${apk_dir}/${pkg_name}-${pkg_ver}-r${pkg_rel}.apk"
+		stamp_file="${apk_dir}/.${pkg_name}-${pkg_ver}-r${pkg_rel}.sha256"
+		pkg_hash=$(find "${pkg_dir}" -type f -exec sha256sum {} + | LC_ALL=C sort -k2 | sha256sum | awk '{print $1}')
+
+		if [ "${FORCE_PKGS_REBUILD:-0}" != "1" ] &&
+			[ -f "${apk_file}" ] &&
+			[ -f "${stamp_file}" ] &&
+			[ "$(cat "${stamp_file}")" = "${pkg_hash}" ]; then
+			log "Reusing cached APK: ${apk_file}"
+			continue
+		fi
+
+		cd "${pkg_dir}"
 		log "abuild: ${ALPINE_PKG}"
 		# abuild does not have its own -j flag; pass MAKEFLAGS so the inner make
-		# runs in parallel. -f forces a full rebuild even if the per-package
-		# stamp looks up to date (defends against stale state from interrupted
-		# runs).
+		# runs in parallel.
 		MAKEFLAGS="-j${ALPINE_JOBS}" \
 			abuild -r -P "${ALPINE_PACKAGES_DIR}" -D "${ALPINE_DL_DIR}" -c
+		[ -f "${apk_file}" ] || die "${ALPINE_PKG} did not produce APK at ${apk_file}"
+		printf '%s\n' "${pkg_hash}" >"${stamp_file}"
 	done
 }
 
