@@ -11,8 +11,14 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/oto/v3"
+	"github.com/ebitengine/purego"
 	"github.com/hajimehoshi/ebiten/v2"
 )
+
+var coreLogCallback = purego.NewCallback(func(level uint32, format *byte) {
+	// Intentionally minimal: cores like fceumm call log_cb.log unconditionally.
+	// Keeping it a no-op avoids formatting variadic C varargs in Go.
+})
 
 // SessionConfig provides the dependencies needed to execute an emulation session.
 type SessionConfig struct {
@@ -168,10 +174,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			SetUint(data, 1)
 			return true
 		case EnvironmentGetLogInterface:
-			// Clear the callback pointer in case a core (e.g. Handy) reads it
-			// without checking the false return value.
-			*(*uintptr)(data) = 0
-			return false
+			*(*uintptr)(data) = coreLogCallback
+			return true
 		}
 		return false
 	})
