@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
@@ -39,6 +40,7 @@ type GameSession struct {
 	platform *PlatformService
 	input    *InputService
 	renderer FrameRenderer
+	frame    *FrameController
 
 	audioBuf    *AudioBuffer
 	audioPlayer *oto.Player
@@ -116,7 +118,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		}
 	}
 
-	title := strings.TrimSuffix(filepath.Base(cfg.ROMPath), filepath.Ext(cfg.ROMPath))
+	title := gameTitle(cfg.ROMPath)
 	s := &GameSession{
 		title:       title,
 		core:        core,
@@ -195,12 +197,22 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			}
 			if av.Timing.FPS > 0 {
 				s.fps = av.Timing.FPS
+				if s.frame != nil {
+					s.frame.SetFPS(av.Timing.FPS)
+				}
 				ebiten.SetTPS(int(s.fps + 0.5))
 			}
 			return true
 		case EnvironmentGetVariableUpdate:
 			SetBool(data, s.optionsChanged)
 			s.optionsChanged = false
+			return true
+		case EnvironmentGetFastforwarding:
+			ff := false
+			if s.frame != nil {
+				ff = s.frame.FastForwarding()
+			}
+			SetBool(data, ff)
 			return true
 		case EnvironmentGetCoreOptionsVersion:
 			SetUint(data, 1)
@@ -287,6 +299,17 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		}
 	}
 
+	s.frame = NewFrameController(FrameConfig{
+		Core:     core,
+		Input:    cfg.Input,
+		Audio:    s.audioBuf,
+		Player:   s.audioPlayer,
+		FPS:      s.fps,
+		Title:    title,
+		SaveDir:  cfg.SaveDir,
+		Snapshot: func() Frame { return s.latestFrame },
+	})
+
 	return s, nil
 }
 
@@ -322,6 +345,7 @@ func (s *GameSession) Title() string {
 
 // Pause halts audio playback and switches TPS to 60 for menu navigation.
 func (s *GameSession) Pause() {
+	s.frame.OnPause()
 	s.pauseAudio()
 	ebiten.SetTPS(60)
 }
@@ -414,7 +438,7 @@ func (s *GameSession) Update() error {
 	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
 		return ebiten.Termination
 	}
-	s.core.Run()
+	s.frame.Tick()
 	return nil
 }
 
@@ -433,6 +457,10 @@ func (s *GameSession) Layout(w, h int) (int, int) {
 
 // Close gracefully releases session resources.
 func (s *GameSession) Close() error {
+	if s.frame != nil {
+		s.frame.OnPause()
+		s.frame.Close()
+	}
 	if s.audioPlayer != nil {
 		s.audioPlayer.PauseAndStopReading()
 	}
@@ -444,6 +472,28 @@ func (s *GameSession) Close() error {
 		_ = os.RemoveAll(s.tempDir)
 	}
 	return nil
+}
+
+// --- SavestatesBackend, consumed by the menu ---
+
+// SaveState serializes the game into the next auto-rotated slot.
+func (s *GameSession) SaveState() (int, error) { return s.frame.SaveSavestate() }
+
+// Slots reports the savestate slots of the running game.
+func (s *GameSession) Slots() []SavestateSlot { return s.frame.Slots() }
+
+// LoadState restores a savestate slot into the core.
+func (s *GameSession) LoadState(slot int) error { return s.frame.LoadSavestate(slot) }
+
+// DeleteState removes a savestate slot and its thumbnail.
+func (s *GameSession) DeleteState(slot int) error { return s.frame.DeleteSavestate(slot) }
+
+// Thumbnail decodes a slot's thumbnail, if present.
+func (s *GameSession) Thumbnail(slot int) (image.Image, bool) { return s.frame.Thumbnail(slot) }
+
+// gameTitle derives the display and savestate-storage title from a ROM path.
+func gameTitle(romPath string) string {
+	return strings.TrimSuffix(filepath.Base(romPath), filepath.Ext(romPath))
 }
 
 func extractZipToTemp(romPath string) (string, string, error) {

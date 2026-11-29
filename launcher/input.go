@@ -205,10 +205,18 @@ func (is *InputService) processEvent(ev inputEvent) {
 	}
 	if ev.Value == 1 {
 		if btn == ActionMenu {
-			is.menuChorded.Store(false)
-		} else if btn == DeviceIDJoypadX && (is.buttonMask.Load()&(1<<ActionMenu)) != 0 {
+			// Menu press starts a fresh chord detection unless L1/R1 are
+			// already held: those are the fast-forward/rewind holds.
+			if is.buttonMask.Load()&((1<<DeviceIDJoypadL)|(1<<DeviceIDJoypadR)) == 0 {
+				is.menuChorded.Store(false)
+			}
+		} else if (is.buttonMask.Load() & (1 << ActionMenu)) != 0 {
+			// Menu chords never open the menu on release: Menu+X toggles FPS,
+			// Menu+L1/R1 are the fast-forward/rewind holds.
 			is.menuChorded.Store(true)
-			is.emit(HotkeyToggleFPS)
+			if btn == DeviceIDJoypadX {
+				is.emit(HotkeyToggleFPS)
+			}
 		}
 		is.buttonMask.Or(1 << btn)
 	} else {

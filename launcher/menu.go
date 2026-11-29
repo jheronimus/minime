@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"image/color"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ const (
 	menuPageUpdateConfirm
 	menuPageGameSettings
 	menuPageAccounts
+	menuPageSavestates
 )
 
 // Menu is the single context-aware full-screen overlay for both system and in-game settings.
@@ -45,6 +47,13 @@ type Menu struct {
 
 	// coreOpts exposes the running core's options; nil when no game runs.
 	coreOpts CoreOptionsBackend
+
+	// savestates exposes the running game's savestate slots; nil when no game runs.
+	savestates SavestatesBackend
+
+	// Savestates page snapshot, refreshed on entry and after each edit
+	ssSlots []SavestateSlot
+	ssImgs  map[int]*ebiten.Image
 
 	// accounts powers the Online accounts page; nil until bound.
 	settings *SettingsStore
@@ -94,6 +103,21 @@ type CoreOptionsBackend interface {
 // SetCoreOptions binds (or clears) the running core's options backend.
 func (m *Menu) SetCoreOptions(b CoreOptionsBackend) {
 	m.coreOpts = b
+}
+
+// SavestatesBackend exposes the running game's savestate slots to the menu. It
+// is implemented by GameSession and nil while no game is running.
+type SavestatesBackend interface {
+	SaveState() (int, error)
+	Slots() []SavestateSlot
+	LoadState(slot int) error
+	DeleteState(slot int) error
+	Thumbnail(slot int) (image.Image, bool)
+}
+
+// SetSavestates binds (or clears) the running game's savestate backend.
+func (m *Menu) SetSavestates(b SavestatesBackend) {
+	m.savestates = b
 }
 
 // BindAccounts connects the Online accounts page to persistent settings and
@@ -258,6 +282,8 @@ func (m *Menu) Update() MenuAction {
 		return m.updateConfirm(pressed)
 	case menuPageGameSettings:
 		return m.updateGameSettings(pressed)
+	case menuPageSavestates:
+		return m.updateSavestates(pressed)
 	case menuPageAccounts:
 		return m.updateAccounts(pressed)
 	}
@@ -268,6 +294,7 @@ type mainItemID int
 
 const (
 	mainItemResume mainItemID = iota
+	mainItemSavestates
 	mainItemGameSettings
 	mainItemWiFi
 	mainItemBT
@@ -318,6 +345,7 @@ func (m *Menu) mainItems() []mainItem {
 	if m.inGame {
 		return []mainItem{
 			{id: mainItemResume, label: "Resume"},
+			{id: mainItemSavestates, label: "Savestates"},
 			{id: mainItemGameSettings, label: "Game Settings"},
 			{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
 			{id: mainItemBT, label: "Bluetooth", value: btVal},
@@ -366,6 +394,8 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		case mainItemResume:
 			m.Close()
 			return MenuActionClose
+		case mainItemSavestates:
+			m.enterSavestates()
 		case mainItemGameSettings:
 			m.enterGameSettings()
 		case mainItemWiFi:
@@ -938,6 +968,165 @@ func cycleChoice(choices []CoreOptionChoice, cur string, dir int) string {
 	return choices[(curIdx+dir+len(choices))%len(choices)].Value
 }
 
+// --- Savestates ---
+
+// enterSavestates snapshots the running game's savestate slots.
+func (m *Menu) enterSavestates() {
+	if m.savestates == nil {
+		m.setStatus("No savestates")
+		return
+	}
+	m.page = menuPageSavestates
+	m.cursor = 0
+	m.refreshSavestates()
+	m.setStatus("")
+}
+
+func (m *Menu) updateSavestates(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.backToMain()
+		return MenuActionNone
+	}
+	// Row 0 is Save; rows 1..savestateSlotCount are the slots.
+	total := savestateSlotCount + 1
+	m.cursor = min(m.cursor, total-1)
+
+	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
+		m.cursor--
+	}
+	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < total-1 {
+		m.cursor++
+	}
+
+	slot := m.cursor - 1
+	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
+		if m.cursor == 0 {
+			if saved, err := m.savestates.SaveState(); err != nil {
+				m.setStatus("Save failed: " + err.Error())
+			} else {
+				m.setStatus(fmt.Sprintf("Saved state slot %d", saved+1))
+			}
+			m.refreshSavestates()
+			return MenuActionNone
+		}
+		if slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
+			if err := m.savestates.LoadState(slot); err != nil {
+				m.setStatus("Load failed: " + err.Error())
+				return MenuActionNone
+			}
+			m.Close()
+			return MenuActionClose
+		}
+	}
+	if pressed&(1<<DeviceIDJoypadX) != 0 && slot >= 0 && slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
+		if err := m.savestates.DeleteState(slot); err != nil {
+			m.setStatus("Delete failed: " + err.Error())
+		} else {
+			m.setStatus(fmt.Sprintf("Deleted slot %d", slot+1))
+		}
+		m.refreshSavestates()
+	}
+	return MenuActionNone
+}
+
+// refreshSavestates re-snapshots the slots and clears cached thumbnails.
+func (m *Menu) refreshSavestates() {
+	if m.savestates == nil {
+		return
+	}
+	m.ssSlots = m.savestates.Slots()
+	m.ssImgs = make(map[int]*ebiten.Image)
+}
+
+// ssPreviewSlot returns the slot shown in the preview panel: the auto-rotated
+// target slot for the Save row, otherwise the highlighted slot.
+func (m *Menu) ssPreviewSlot() int {
+	if m.cursor > 0 {
+		return m.cursor - 1
+	}
+	if newest := newestSavestate(m.ssSlots); newest != nil {
+		return (newest.Slot + 1) % savestateSlotCount
+	}
+	return 0
+}
+
+// ssPreviewImage decodes and caches the preview slot's thumbnail, returning
+// nil when the slot has none.
+func (m *Menu) ssPreviewImage() *ebiten.Image {
+	if m.savestates == nil {
+		return nil
+	}
+	slot := m.ssPreviewSlot()
+	if slot >= len(m.ssSlots) || !m.ssSlots[slot].HasThumbnail {
+		return nil
+	}
+	if img, ok := m.ssImgs[slot]; ok {
+		return img
+	}
+	var img *ebiten.Image
+	if src, has := m.savestates.Thumbnail(slot); has {
+		img = ebiten.NewImageFromImage(src)
+	}
+	m.ssImgs[slot] = img
+	return img
+}
+
+func (m *Menu) drawSavestates(screen *ebiten.Image, w, h int) {
+	if m.savestates == nil {
+		ebitenutil.DebugPrintAt(screen, "No savestates", 20, 64)
+		return
+	}
+
+	// Left column: Save plus one row per slot.
+	listW := w * 55 / 100
+	m.drawRow(screen, listW, 58, m.cursor == 0, "Save State", "auto slot")
+	for i, s := range m.ssSlots {
+		label := fmt.Sprintf("Slot %d", i+1)
+		right := "Empty"
+		if s.Exists {
+			right = s.ModTime.Format("Jan 2 15:04")
+		}
+		m.drawRow(screen, listW, 58+(i+1)*40, m.cursor == i+1, label, right)
+	}
+
+	// Right: MinUI-style preview panel over the selected slot.
+	panelX := listW + 4
+	panelY := 58
+	panelW := w - panelX - 16
+	panelH := min(panelW*3/4, h-52-panelY)
+	vector.FillRect(screen, float32(panelX), float32(panelY), float32(panelW), float32(panelH), colSurface, false)
+	vector.StrokeRect(screen, float32(panelX), float32(panelY), float32(panelW), float32(panelH), 2, colBorder, false)
+
+	slot := m.ssPreviewSlot()
+	preview := m.ssPreviewImage()
+	if preview != nil {
+		b := preview.Bounds()
+		scale := min(float64(panelW-12)/float64(b.Dx()), float64(panelH-12)/float64(b.Dy()))
+		scaledW := float64(b.Dx()) * scale
+		scaledH := float64(b.Dy()) * scale
+		opts := &ebiten.DrawImageOptions{}
+		opts.Filter = ebiten.FilterNearest
+		opts.GeoM.Scale(scale, scale)
+		opts.GeoM.Translate(float64(panelX)+(float64(panelW)-scaledW)/2, float64(panelY)+(float64(panelH)-scaledH)/2)
+		screen.DrawImage(preview, opts)
+	} else if slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
+		ebitenutil.DebugPrintAt(screen, "No Preview", panelX+panelW/2-30, panelY+panelH/2-5)
+	} else {
+		ebitenutil.DebugPrintAt(screen, "Empty Slot", panelX+panelW/2-30, panelY+panelH/2-5)
+	}
+
+	// Pagination dots under the preview, MinUI-style.
+	dotsY := panelY + panelH + 10
+	startX := panelX + panelW/2 - savestateSlotCount*15/2
+	for i := range savestateSlotCount {
+		c := colBorder
+		if i == slot {
+			c = colAccent
+		}
+		vector.FillRect(screen, float32(startX+i*15), float32(dotsY), 6, 6, c, false)
+	}
+}
+
 // --- Full-Screen MinUI / Allium-Inspired Renderer ---
 
 var (
@@ -973,6 +1162,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		headerTitle = "System Update"
 	case menuPageGameSettings:
 		headerTitle = "Game Settings"
+	case menuPageSavestates:
+		headerTitle = "Savestates"
 	case menuPageAccounts:
 		headerTitle = "Online Accounts"
 	}
@@ -992,6 +1183,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		m.drawUpdateConfirm(screen, w, h)
 	case menuPageGameSettings:
 		m.drawGameSettings(screen, w, h)
+	case menuPageSavestates:
+		m.drawSavestates(screen, w, h)
 	case menuPageAccounts:
 		m.drawAccounts(screen, w, h)
 	}
@@ -1008,6 +1201,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		footer = "A: Confirm   B: Cancel"
 	case menuPageGameSettings:
 		footer = "L/R: Change   X: Default   B: Back"
+	case menuPageSavestates:
+		footer = "A: Save/Load   X: Delete   B: Back"
 	case menuPageAccounts:
 		footer = "A: Edit   B: Back"
 	}
