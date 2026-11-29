@@ -2,15 +2,9 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/color"
-
-	// Register the artwork formats for image.Decode.
-	_ "image/jpeg"
-	_ "image/png"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -24,7 +18,6 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
-	"github.com/hajimehoshi/ebiten/v2/vector"
 )
 
 // Systems lists all supported system folder names under roms/.
@@ -411,10 +404,7 @@ type Browser struct {
 	picking *GameEntry
 	verCur  int
 
-	prevMask    uint32
-	repeatDir   uint32
-	repeatStart time.Time
-	repeatLast  time.Time
+	repeater buttonRepeater
 
 	// Grid artwork cache, keyed by artKey(game). Slots are decoded off-thread
 	// and uploaded on the main goroutine during Draw.
@@ -565,12 +555,7 @@ func (b *Browser) Update() *LaunchRequest {
 	defer b.mu.Unlock()
 
 	if b.picking != nil {
-		if pressed&(1<<DeviceIDJoypadUp) != 0 && b.verCur > 0 {
-			b.verCur--
-		}
-		if pressed&(1<<DeviceIDJoypadDown) != 0 && b.verCur < len(b.picking.Versions)-1 {
-			b.verCur++
-		}
+		b.verCur = moveCursor(b.verCur, pressed, len(b.picking.Versions))
 		if pressed&(1<<DeviceIDJoypadB) != 0 {
 			b.picking = nil
 			return nil
@@ -625,33 +610,7 @@ func (b *Browser) Update() *LaunchRequest {
 // pollButtons edge-detects button presses and auto-repeats held horizontal
 // directions (250ms delay, 60ms rate) for fast scrolling through the grid.
 func (b *Browser) pollButtons(mask uint32) (pressed uint32) {
-	justPressed := mask & ^b.prevMask
-	b.prevMask = mask
-	pressed = justPressed
-
-	now := time.Now()
-	var dir uint32
-	for _, btn := range []uint32{DeviceIDJoypadLeft, DeviceIDJoypadRight} {
-		if mask&(1<<btn) != 0 {
-			dir = 1 << btn
-			break
-		}
-	}
-	if dir == 0 {
-		b.repeatDir = 0
-		return pressed
-	}
-	if dir != b.repeatDir {
-		b.repeatDir = dir
-		b.repeatStart = now
-		b.repeatLast = now
-		return pressed
-	}
-	if now.Sub(b.repeatStart) >= 250*time.Millisecond && now.Sub(b.repeatLast) >= 60*time.Millisecond {
-		b.repeatLast = now
-		pressed |= dir
-	}
-	return pressed
+	return b.repeater.poll(mask, DeviceIDJoypadLeft, DeviceIDJoypadRight)
 }
 
 func (b *Browser) openPicker(g GameEntry) {
@@ -681,7 +640,7 @@ func (b *Browser) buildLaunch(system, romPath string) *LaunchRequest {
 
 // Draw renders the full-screen game carousel or the version picker.
 func (b *Browser) Draw(screen *ebiten.Image) {
-	screen.Fill(color.RGBA{18, 18, 22, 255})
+	screen.Fill(colBg)
 
 	b.drainArt()
 
@@ -693,9 +652,8 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 
 	if b.picking != nil {
 		const lineH = 16
-		maxRows := max(1, (h-48)/lineH)
+		start, maxRows := scrollWindow(b.verCur, h-48, lineH)
 		ebitenutil.DebugPrintAt(screen, fmt.Sprintf("Select version: %s (%s)", b.picking.Title, b.picking.System), 16, 12)
-		start := max(0, b.verCur-maxRows+1)
 		for i := start; i < len(b.picking.Versions) && i-start < maxRows; i++ {
 			prefix := "  "
 			if i == b.verCur {
@@ -752,25 +710,13 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 		topPad  = 44
 		botPad  = 40
 	)
+	availW := w - marginX*2
+	availH := h - topPad - botPad
 	slot := b.ensureArt(g, near)
 	if slot.state == artReady && slot.img != nil {
-		sb := slot.img.Bounds()
-		availW := w - marginX*2
-		availH := h - topPad - botPad
-		scale := min(float64(availW)/float64(sb.Dx()), float64(availH)/float64(sb.Dy()))
-
-		opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
-		opts.GeoM.Scale(scale, scale)
-		opts.GeoM.Translate(float64(marginX+(availW-int(float64(sb.Dx())*scale))/2), float64(topPad+(availH-int(float64(sb.Dy())*scale))/2))
-		screen.DrawImage(slot.img, opts)
-
-		tileW := int(float64(sb.Dx()) * scale)
-		tileH := int(float64(sb.Dy()) * scale)
-		tileX := marginX + (availW-tileW)/2
-		tileY := topPad + (availH-tileH)/2
-		vector.StrokeRect(screen, float32(tileX), float32(tileY), float32(tileW), float32(tileH), 2, colAccent, false)
+		drawImageFit(screen, slot.img, marginX, topPad, availW, availH, ebiten.FilterLinear, 2)
 	} else {
-		ebitenutil.DebugPrintAt(screen, g.Title, (w-len(g.Title)*6)/2, topPad+(h-topPad-botPad)/2)
+		drawTextCentered(screen, g.Title, w/2, topPad+availH/2)
 	}
 }
 
@@ -839,7 +785,7 @@ func (b *Browser) artLoop() {
 		case <-b.stopCh:
 			return
 		case job := <-b.artJobs:
-			img := decodeArtFile(job.paths)
+			img := decodeFirstImage(job.paths)
 			select {
 			case b.artReady <- artResult{key: job.key, img: img}:
 			case <-b.stopCh:
@@ -847,23 +793,6 @@ func (b *Browser) artLoop() {
 			}
 		}
 	}
-}
-
-// decodeArtFile loads the first candidate image that exists and decodes,
-// returning nil when none does.
-func decodeArtFile(paths []string) image.Image {
-	for _, p := range paths {
-		data, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		img, _, err := image.Decode(bytes.NewReader(data))
-		if err != nil {
-			continue
-		}
-		return img
-	}
-	return nil
 }
 
 // InvalidateArt drops the cached artwork for a game so the next Draw reloads

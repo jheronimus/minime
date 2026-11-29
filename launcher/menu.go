@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"strings"
 	"sync"
 	"time"
@@ -65,10 +64,7 @@ type Menu struct {
 	page   menuPage
 	cursor int
 
-	prevMask    uint32
-	repeatDir   uint32
-	repeatStart time.Time
-	repeatLast  time.Time
+	repeater buttonRepeater
 
 	// Wi-Fi adaptive background scan backoff while Wi-Fi page is open
 	scanInterval time.Duration
@@ -163,8 +159,7 @@ func (m *Menu) Open(inGame bool, title string) {
 	m.title = title
 	m.page = menuPageMain
 	m.cursor = 0
-	m.prevMask = m.currentMask()
-	m.repeatDir = 0
+	m.repeater.reset(m.currentMask())
 	m.setStatus("")
 
 	if m.wifi != nil {
@@ -178,7 +173,7 @@ func (m *Menu) Close() {
 		go func() { _ = m.bt.StopDiscovery() }()
 	}
 	m.open = false
-	m.repeatDir = 0
+	m.repeater.reset(0)
 }
 
 func (m *Menu) setStatus(s string) {
@@ -226,35 +221,8 @@ func (m *Menu) currentMask() uint32 {
 }
 
 func (m *Menu) pollButtons() (pressed uint32) {
-	mask := m.currentMask()
-	justPressed := mask & ^m.prevMask
-	m.prevMask = mask
-
-	pressed = justPressed
-
-	now := time.Now()
-	var dir uint32
-	for _, b := range []uint32{DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight} {
-		if mask&(1<<b) != 0 {
-			dir = 1 << b
-			break
-		}
-	}
-	if dir == 0 {
-		m.repeatDir = 0
-		return pressed
-	}
-	if dir != m.repeatDir {
-		m.repeatDir = dir
-		m.repeatStart = now
-		m.repeatLast = now
-		return pressed
-	}
-	if now.Sub(m.repeatStart) >= 250*time.Millisecond && now.Sub(m.repeatLast) >= 60*time.Millisecond {
-		m.repeatLast = now
-		pressed |= dir
-	}
-	return pressed
+	return m.repeater.poll(m.currentMask(),
+		DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight)
 }
 
 // Update advances menu navigation, background scanning, and async actions.
@@ -378,13 +346,7 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 	}
 	items := m.mainItems()
 	m.cursor = min(m.cursor, max(0, len(items)-1))
-
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
-		m.cursor--
-	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < len(items)-1 {
-		m.cursor++
-	}
+	m.cursor = moveCursor(m.cursor, pressed, len(items))
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		m.Close()
 		return MenuActionClose
@@ -431,12 +393,7 @@ func (m *Menu) updateAccounts(pressed uint32) MenuAction {
 		m.backToMain()
 		return MenuActionNone
 	}
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
-		m.cursor--
-	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < 1 {
-		m.cursor++
-	}
+	m.cursor = moveCursor(m.cursor, pressed, 2)
 	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
 		st := m.settings.Snapshot()
 		if m.cursor == 0 {
@@ -503,8 +460,8 @@ func (m *Menu) drawAccounts(screen *ebiten.Image, w, h int) {
 		pass = strings.Repeat("*", min(len(p), 20))
 	}
 
-	m.drawRow(screen, w, 58, m.cursor == 0, "ScreenScraper Login", user)
-	m.drawRow(screen, w, 100, m.cursor == 1, "ScreenScraper Password", pass)
+	drawRow(screen, w, 58, m.cursor == 0, "ScreenScraper Login", user)
+	drawRow(screen, w, 100, m.cursor == 1, "ScreenScraper Password", pass)
 	ebitenutil.DebugPrintAt(screen, "Game art is scraped automatically while online.", 20, 160)
 }
 
@@ -551,13 +508,9 @@ func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 	}
 	m.cursor = min(m.cursor, max(0, totalRows-1))
 
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
-		m.cursor--
-		m.scanInterval = 5 * time.Second
-	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < totalRows-1 {
-		m.cursor++
-		m.scanInterval = 5 * time.Second
+	if moved := moveCursor(m.cursor, pressed, totalRows); moved != m.cursor {
+		m.cursor = moved
+		m.scanInterval = 5 * time.Second // moved off the idle window: rescan soon
 	}
 
 	if m.cursor == 0 {
@@ -645,13 +598,7 @@ func (m *Menu) updateBT(pressed uint32) MenuAction {
 		totalRows += len(st.Devices)
 	}
 	m.cursor = min(m.cursor, max(0, totalRows-1))
-
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
-		m.cursor--
-	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < totalRows-1 {
-		m.cursor++
-	}
+	m.cursor = moveCursor(m.cursor, pressed, totalRows)
 
 	if m.cursor == 0 {
 		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
@@ -909,13 +856,7 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 	m.cursor = min(m.cursor, len(m.gsItems)-1)
-
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
-		m.cursor--
-	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < len(m.gsItems)-1 {
-		m.cursor++
-	}
+	m.cursor = moveCursor(m.cursor, pressed, len(m.gsItems))
 
 	opt := m.gsItems[m.cursor]
 	if pressed&(1<<DeviceIDJoypadX) != 0 {
@@ -990,13 +931,7 @@ func (m *Menu) updateSavestates(pressed uint32) MenuAction {
 	// Row 0 is Save; rows 1..savestateSlotCount are the slots.
 	total := savestateSlotCount + 1
 	m.cursor = min(m.cursor, total-1)
-
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
-		m.cursor--
-	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < total-1 {
-		m.cursor++
-	}
+	m.cursor = moveCursor(m.cursor, pressed, total)
 
 	slot := m.cursor - 1
 	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
@@ -1079,14 +1014,14 @@ func (m *Menu) drawSavestates(screen *ebiten.Image, w, h int) {
 
 	// Left column: Save plus one row per slot.
 	listW := w * 55 / 100
-	m.drawRow(screen, listW, 58, m.cursor == 0, "Save State", "auto slot")
+	drawRow(screen, listW, 58, m.cursor == 0, "Save State", "auto slot")
 	for i, s := range m.ssSlots {
 		label := fmt.Sprintf("Slot %d", i+1)
 		right := "Empty"
 		if s.Exists {
 			right = s.ModTime.Format("Jan 2 15:04")
 		}
-		m.drawRow(screen, listW, 58+(i+1)*40, m.cursor == i+1, label, right)
+		drawRow(screen, listW, 58+(i+1)*40, m.cursor == i+1, label, right)
 	}
 
 	// Right: MinUI-style preview panel over the selected slot.
@@ -1094,48 +1029,23 @@ func (m *Menu) drawSavestates(screen *ebiten.Image, w, h int) {
 	panelY := 58
 	panelW := w - panelX - 16
 	panelH := min(panelW*3/4, h-52-panelY)
-	vector.FillRect(screen, float32(panelX), float32(panelY), float32(panelW), float32(panelH), colSurface, false)
-	vector.StrokeRect(screen, float32(panelX), float32(panelY), float32(panelW), float32(panelH), 2, colBorder, false)
+	drawPanel(screen, panelX, panelY, panelW, panelH, 2, colSurface, colBorder)
 
 	slot := m.ssPreviewSlot()
 	preview := m.ssPreviewImage()
 	if preview != nil {
-		b := preview.Bounds()
-		scale := min(float64(panelW-12)/float64(b.Dx()), float64(panelH-12)/float64(b.Dy()))
-		scaledW := float64(b.Dx()) * scale
-		scaledH := float64(b.Dy()) * scale
-		opts := &ebiten.DrawImageOptions{}
-		opts.Filter = ebiten.FilterNearest
-		opts.GeoM.Scale(scale, scale)
-		opts.GeoM.Translate(float64(panelX)+(float64(panelW)-scaledW)/2, float64(panelY)+(float64(panelH)-scaledH)/2)
-		screen.DrawImage(preview, opts)
+		drawImageFit(screen, preview, panelX+6, panelY+6, panelW-12, panelH-12, ebiten.FilterNearest, 0)
 	} else if slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
-		ebitenutil.DebugPrintAt(screen, "No Preview", panelX+panelW/2-30, panelY+panelH/2-5)
+		drawTextCentered(screen, "No Preview", panelX+panelW/2, panelY+panelH/2-5)
 	} else {
-		ebitenutil.DebugPrintAt(screen, "Empty Slot", panelX+panelW/2-30, panelY+panelH/2-5)
+		drawTextCentered(screen, "Empty Slot", panelX+panelW/2, panelY+panelH/2-5)
 	}
 
 	// Pagination dots under the preview, MinUI-style.
-	dotsY := panelY + panelH + 10
-	startX := panelX + panelW/2 - savestateSlotCount*15/2
-	for i := range savestateSlotCount {
-		c := colBorder
-		if i == slot {
-			c = colAccent
-		}
-		vector.FillRect(screen, float32(startX+i*15), float32(dotsY), 6, 6, c, false)
-	}
+	drawPageDots(screen, panelX+panelW/2, panelY+panelH+10, savestateSlotCount, slot)
 }
 
 // --- Full-Screen MinUI / Allium-Inspired Renderer ---
-
-var (
-	colBg       = color.RGBA{16, 16, 20, 255}
-	colSurface  = color.RGBA{28, 29, 36, 255}
-	colSelected = color.RGBA{48, 72, 112, 255}
-	colAccent   = color.RGBA{96, 180, 255, 255}
-	colBorder   = color.RGBA{50, 52, 62, 255}
-)
 
 // Draw renders the full-screen menu UI.
 func (m *Menu) Draw(screen *ebiten.Image) {
@@ -1240,32 +1150,14 @@ func (m *Menu) drawHeaderStatus(screen *ebiten.Image, w int) {
 	if len(parts) == 0 {
 		return
 	}
-	txt := strings.Join(parts, "  ")
-	ebitenutil.DebugPrintAt(screen, txt, w-len(txt)*6-18, 14)
-}
-
-func (m *Menu) drawRow(screen *ebiten.Image, w, y int, selected bool, left, right string) {
-	const rowH = 34
-	const padX = 16
-	bg := colSurface
-	if selected {
-		bg = colSelected
-	}
-	vector.FillRect(screen, float32(padX), float32(y), float32(w-padX*2), rowH, bg, false)
-	if selected {
-		vector.FillRect(screen, float32(padX), float32(y), 4, rowH, colAccent, false)
-	}
-	ebitenutil.DebugPrintAt(screen, left, padX+12, y+10)
-	if right != "" {
-		ebitenutil.DebugPrintAt(screen, right, w-padX-12-len(right)*6, y+10)
-	}
+	drawTextRight(screen, strings.Join(parts, "  "), w-18, 14)
 }
 
 func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
 	items := m.mainItems()
 	y := 60
 	for i, it := range items {
-		m.drawRow(screen, w, y+i*42, i == m.cursor, it.label, it.value)
+		drawRow(screen, w, y+i*42, i == m.cursor, it.label, it.value)
 	}
 }
 
@@ -1282,13 +1174,12 @@ func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 	if st.Scanning {
 		toggleVal = "On (Scanning...)"
 	}
-	m.drawRow(screen, w, 58, m.cursor == 0, "Wi-Fi", toggleVal)
+	drawRow(screen, w, 58, m.cursor == 0, "Wi-Fi", toggleVal)
 
 	if !st.Powered {
 		return
 	}
-	maxRows := max(1, (h-145)/40)
-	start := max(0, m.cursor-maxRows)
+	start, maxRows := scrollWindow(m.cursor-1, h-145, 40)
 	for i := start; i < len(st.Networks) && i-start < maxRows; i++ {
 		n := st.Networks[i]
 		lock := "[*]"
@@ -1304,7 +1195,7 @@ func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 		case n.Known:
 			right = "Saved  " + right
 		}
-		m.drawRow(screen, w, 106+(i-start)*40, m.cursor == i+1, n.SSID, right)
+		drawRow(screen, w, 106+(i-start)*40, m.cursor == i+1, n.SSID, right)
 	}
 }
 
@@ -1321,13 +1212,12 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 			toggleVal = "On (Scanning...)"
 		}
 	}
-	m.drawRow(screen, w, 58, m.cursor == 0, "Bluetooth", toggleVal)
+	drawRow(screen, w, 58, m.cursor == 0, "Bluetooth", toggleVal)
 
 	if !st.Powered {
 		return
 	}
-	maxRows := max(1, (h-145)/40)
-	start := max(0, m.cursor-maxRows)
+	start, maxRows := scrollWindow(m.cursor-1, h-145, 40)
 	for i := start; i < len(st.Devices) && i-start < maxRows; i++ {
 		d := st.Devices[i]
 		right := d.Kind.String()
@@ -1339,7 +1229,7 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 		case d.Paired:
 			right = d.Kind.String() + " | Paired"
 		}
-		m.drawRow(screen, w, 106+(i-start)*40, m.cursor == i+1, d.Name, right)
+		drawRow(screen, w, 106+(i-start)*40, m.cursor == i+1, d.Name, right)
 	}
 }
 
@@ -1392,8 +1282,8 @@ func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, _ int) {
 		msg = fmt.Sprintf("Testing build ready for %s (%.1f MB)", info.Board, float64(info.AssetSize)/(1024*1024))
 	}
 	ebitenutil.DebugPrintAt(screen, msg, 20, 64)
-	m.drawRow(screen, w, 100, m.cursor == 0, "Install & Reboot", "")
-	m.drawRow(screen, w, 142, m.cursor == 1, "Cancel", "")
+	drawRow(screen, w, 100, m.cursor == 0, "Install & Reboot", "")
+	drawRow(screen, w, 142, m.cursor == 1, "Cancel", "")
 }
 
 func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
@@ -1401,15 +1291,14 @@ func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
 		ebitenutil.DebugPrintAt(screen, "No core options", 20, 64)
 		return
 	}
-	maxRows := max(1, (h-145)/40)
-	start := max(0, m.cursor-maxRows)
+	start, maxRows := scrollWindow(m.cursor, h-145, 40)
 	for i := start; i < len(m.gsItems) && i-start < maxRows; i++ {
 		opt := m.gsItems[i]
 		value := choiceLabel(opt, opt.Value)
 		if opt.Value != opt.Default {
 			value += " *"
 		}
-		m.drawRow(screen, w, 58+(i-start)*40, m.cursor == i, opt.Label, value)
+		drawRow(screen, w, 58+(i-start)*40, m.cursor == i, opt.Label, value)
 	}
 }
 

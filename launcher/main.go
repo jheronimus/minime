@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"image/color"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,8 +10,6 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
-	"github.com/hajimehoshi/ebiten/v2/vector"
 )
 
 type app struct {
@@ -24,6 +21,7 @@ type app struct {
 	session       *GameSession
 	prompt        *launchPrompt
 	settings      *SettingsStore
+	repeater      buttonRepeater
 	prevMenuHeld  bool
 	prevXHeld     bool
 	menuComboUsed bool
@@ -38,8 +36,7 @@ type launchPrompt struct {
 	slot   int // savestate slot Continue restores
 	cursor int // 0 = Continue, 1 = Start over
 
-	thumb    *ebiten.Image
-	prevMask uint32
+	thumb *ebiten.Image
 }
 
 // newLaunchPrompt returns nil when the game has no savestates to offer.
@@ -51,7 +48,7 @@ func newLaunchPrompt(req *LaunchRequest, saveDir string) *launchPrompt {
 		return nil
 	}
 	p := &launchPrompt{req: req, title: title, slot: newest.Slot}
-	if img, err := loadThumbnail(thumbnailPath(saveDir, title, newest.Slot)); err == nil {
+	if img, err := decodeImageFile(thumbnailPath(saveDir, title, newest.Slot)); err == nil {
 		p.thumb = ebiten.NewImageFromImage(img)
 	}
 	return p
@@ -228,8 +225,7 @@ func (a *app) updatePrompt() {
 	if a.input != nil {
 		mask = a.input.RawState()
 	}
-	pressed := mask &^ a.prompt.prevMask
-	a.prompt.prevMask = mask
+	pressed := a.repeater.poll(mask) // edge-only: no auto-repeat dirs
 
 	switch {
 	case pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0:
@@ -259,8 +255,7 @@ func (a *app) Draw(screen *ebiten.Image) {
 		a.browser.Draw(screen)
 	}
 	if a.showFPS {
-		vector.FillRect(screen, 8, 6, 84, 18, color.RGBA{0, 0, 0, 180}, false)
-		ebitenutil.DebugPrintAt(screen, fmt.Sprintf("FPS: %.1f", ebiten.ActualFPS()), 12, 8)
+		drawFPSOverlay(screen)
 	}
 }
 
@@ -270,7 +265,7 @@ func (a *app) drawPrompt(screen *ebiten.Image) {
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
 	screen.Fill(colBg)
 
-	ebitenutil.DebugPrintAt(screen, p.title, (w-len(p.title)*6)/2, 24)
+	drawTextCentered(screen, p.title, w/2, 24)
 
 	cardW, cardH := w*2/5, h/2
 	gap := w / 10
@@ -281,31 +276,19 @@ func (a *app) drawPrompt(screen *ebiten.Image) {
 		if p.cursor == i {
 			border = colAccent
 		}
-		vector.FillRect(screen, float32(x), float32(y), float32(cardW), float32(cardH), colSurface, false)
-		vector.StrokeRect(screen, float32(x), float32(y), float32(cardW), float32(cardH), 3, border, false)
+		drawPanel(screen, x, y, cardW, cardH, 3, colSurface, border)
 
-		var label string
 		if i == 0 {
-			label = "Continue"
 			if p.thumb != nil {
-				b := p.thumb.Bounds()
-				scale := min(float64(cardW-16)/float64(b.Dx()), float64(cardH-16)/float64(b.Dy()))
-				opts := &ebiten.DrawImageOptions{}
-				opts.Filter = ebiten.FilterNearest
-				opts.GeoM.Scale(scale, scale)
-				opts.GeoM.Translate(
-					float64(x)+(float64(cardW)-float64(b.Dx())*scale)/2,
-					float64(y)+(float64(cardH)-float64(b.Dy())*scale)/2)
-				screen.DrawImage(p.thumb, opts)
+				drawImageFit(screen, p.thumb, x+8, y+8, cardW-16, cardH-16, ebiten.FilterNearest, 0)
 			}
+			drawTextCentered(screen, "Continue", x+cardW/2, y+cardH+14)
 		} else {
-			label = "Start over"
+			drawTextCentered(screen, "Start over", x+cardW/2, y+cardH+14)
 		}
-		ebitenutil.DebugPrintAt(screen, label, x+cardW/2-len(label)*3, y+cardH+14)
 	}
 
-	const footer = "B: Back   A: Go"
-	ebitenutil.DebugPrintAt(screen, footer, (w-len(footer)*6)/2, h-30)
+	drawTextCentered(screen, "B: Back   A: Go", w/2, h-30)
 }
 
 func (a *app) Layout(w, h int) (int, int) {
