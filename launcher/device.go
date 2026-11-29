@@ -247,11 +247,22 @@ func (ps *PlatformService) Reboot() {
 	rebootDevice()
 }
 
+// Poweroff powers off the device; a no-op off Linux.
+func (ps *PlatformService) Poweroff() {
+	poweroffDevice()
+}
+
 // rebootDevice is the power-layer reboot primitive, also used by the CLI
 // update path before a full platform service exists.
 func rebootDevice() {
 	if runtime.GOOS == "linux" {
 		_ = exec.Command("reboot").Run()
+	}
+}
+
+func poweroffDevice() {
+	if runtime.GOOS == "linux" {
+		_ = exec.Command("poweroff").Run()
 	}
 }
 

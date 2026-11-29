@@ -19,6 +19,7 @@ type Settings struct {
 	Volume           *int   `json:"volume,omitempty"`
 	Brightness       *int   `json:"brightness,omitempty"`
 	InterfaceTheme   string `json:"interface_theme,omitempty"` // ui.go interfaceThemes name
+	InterfaceSounds  *bool  `json:"interface_sounds,omitempty"`
 
 	// CoreOptions maps core name → option key → value override applied to every
 	// game run with that core. Missing keys fall back to the core's default.
@@ -28,6 +29,11 @@ type Settings struct {
 	// means the account was never configured.
 	ScreenscraperUser     *string `json:"screenscraper_user,omitempty"`
 	ScreenscraperPassword *string `json:"screenscraper_password,omitempty"`
+}
+
+// SoundsEnabled reports whether interface haptic sounds are enabled (default true).
+func (s Settings) SoundsEnabled() bool {
+	return s.InterfaceSounds == nil || *s.InterfaceSounds
 }
 
 // SettingsStore loads and atomically persists Settings to disk.
