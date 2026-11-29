@@ -70,7 +70,7 @@ type RewindBuffer struct {
 	compressor lz4.Compressor // worker-private
 
 	mu         sync.Mutex
-	buf        []byte // byte ring: entries live at [tail, head)
+	buf        []byte // byte ring: entries live at [tail, head) and may wrap the end
 	head       int
 	tail       int
 	entries    []rewindEntry
@@ -85,6 +85,7 @@ type RewindBuffer struct {
 	xorRef     []byte   // worker-private copy of prevEnc taken at encode start
 	delta      []byte   // decompressed entry staging
 	scratch    []byte   // compressed output staging
+	compBuf    []byte   // reassembly staging for entries that wrap the ring end
 	hasPrevEnc bool
 	hasPrevDec bool
 	reseed     bool // anchor moved: next walk must seed prevDec from prevEnc
@@ -145,6 +146,7 @@ func (rw *RewindBuffer) allocate(size int) {
 	rw.xorRef = make([]byte, size)
 	rw.delta = make([]byte, size)
 	rw.scratch = make([]byte, lz4.CompressBlockBound(size))
+	rw.compBuf = make([]byte, lz4.CompressBlockBound(size))
 }
 
 func (rw *RewindBuffer) work() {
@@ -230,8 +232,9 @@ func (rw *RewindBuffer) encode(cap rewindCapture) {
 	rw.reseed = true
 }
 
-// commitLocked writes data contiguously at head, evicting oldest entries
-// until it fits. It reports whether the data was committed.
+// commitLocked writes data at head, splitting it across the end of the ring
+// when it would not fit contiguously, evicting oldest entries until the free
+// space suffices. It reports whether the data was committed.
 func (rw *RewindBuffer) commitLocked(data []byte, keyframe bool) bool {
 	size := len(data)
 	if size > len(rw.buf) {
@@ -242,12 +245,13 @@ func (rw *RewindBuffer) commitLocked(data []byte, keyframe bool) bool {
 			rw.head, rw.tail = 0, 0
 			break
 		}
-		if rw.entryCount < len(rw.entries) && rw.freeBytesLocked() > size && rw.head+size <= len(rw.buf) {
+		if rw.entryCount < len(rw.entries) && rw.freeBytesLocked() > size {
 			break
 		}
 		rw.dropOldestLocked()
 	}
-	copy(rw.buf[rw.head:], data)
+	n := copy(rw.buf[rw.head:], data)
+	copy(rw.buf, data[n:])
 	rw.entries[rw.entryHead] = rewindEntry{offset: rw.head, size: size, isKeyframe: keyframe}
 	rw.entryHead = (rw.entryHead + 1) % len(rw.entries)
 	rw.entryCount++
@@ -297,6 +301,19 @@ func (rw *RewindBuffer) popNewestLocked() (rewindEntry, bool) {
 	return e, true
 }
 
+// entrySrcLocked returns the entry's compressed bytes, reassembling entries
+// that wrap the end of the ring into compBuf. compBuf is sized
+// CompressBlockBound(stateSize) in allocate, which bounds every committed
+// entry. Called with mu held.
+func (rw *RewindBuffer) entrySrcLocked(e rewindEntry) []byte {
+	if e.offset+e.size <= len(rw.buf) {
+		return rw.buf[e.offset : e.offset+e.size]
+	}
+	n := copy(rw.compBuf, rw.buf[e.offset:])
+	copy(rw.compBuf[n:], rw.buf[:e.size-n])
+	return rw.compBuf[:e.size]
+}
+
 // StepBack restores the newest buffered state into the core and reports
 // whether a state was available. Call on the emulation goroutine; follow with
 // core.Run to render the restored frame.
@@ -313,7 +330,7 @@ func (rw *RewindBuffer) StepBack() bool {
 			return false
 		}
 		rw.reseed = false
-		n, err := lz4.UncompressBlock(rw.buf[entry.offset:entry.offset+entry.size], rw.delta)
+		n, err := lz4.UncompressBlock(rw.entrySrcLocked(entry), rw.delta)
 		rw.mu.Unlock()
 
 		if err != nil || n != rw.stateSize {
