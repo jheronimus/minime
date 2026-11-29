@@ -125,6 +125,10 @@ type (
 		getNumImages  uintptr
 	}
 
+	cLogCallback struct {
+		log uintptr
+	}
+
 	cPerfCallback struct {
 		getTimeUsec    uintptr
 		getCPUFeatures uintptr
@@ -548,6 +552,7 @@ var (
 	cbAudioSample      uintptr
 	cbAudioSampleBatch uintptr
 	cbGetTimeUsec      uintptr
+	cbLogCallback      uintptr
 	cStringPool        [][]byte
 	cStringPoolMu      sync.Mutex
 )
@@ -561,6 +566,7 @@ func initCallbacks() {
 		cbAudioSample = purego.NewCallback(coreAudioSample)
 		cbAudioSampleBatch = purego.NewCallback(coreAudioSampleBatch)
 		cbGetTimeUsec = purego.NewCallback(coreGetTimeUsec)
+		cbLogCallback = purego.NewCallback(coreLogCallback)
 	})
 }
 
@@ -798,6 +804,13 @@ func (core *Core) BindPerfCallback(data unsafe.Pointer, f getTimeUsecFunc) {
 	cb.getTimeUsec = cbGetTimeUsec
 }
 
+// BindLogCallback installs the no-op log trampoline into the callback struct
+// a core passes via GET_LOG_INTERFACE. retro_log_printf_t is variadic, so a
+// purego frontend cannot format the message; see coreLogCallback.
+func (core *Core) BindLogCallback(data unsafe.Pointer) {
+	(*cLogCallback)(data).log = cbLogCallback
+}
+
 // SetControllerPortDevice sets the device type attached to a controller port.
 func (core *Core) SetControllerPortDevice(port uint, device uint32) {
 	core.retroSetControllerPortDevice(uint32(port), device)
@@ -855,6 +868,12 @@ func coreGetTimeUsec() uintptr {
 	}
 	return uintptr(getTimeUsec())
 }
+
+// coreLogCallback is a no-op: retro_log_printf_t is variadic, which purego
+// callbacks cannot express, so the fixed prefix (level, format string) is all
+// a Go callee can receive. Cores like fceumm call log_cb unconditionally, so
+// the pointer must still be valid.
+func coreLogCallback(level uint32, format *byte) {}
 
 // SetData is a setter for the data of a GameInfo type.
 // Callers passing a Go slice should keep it alive for the duration of LoadGame.
