@@ -29,6 +29,7 @@ const (
 	menuPageBT
 	menuPageOSK
 	menuPageUpdateConfirm
+	menuPageUpdateProgress
 	menuPageGameSettings
 	menuPageAccounts
 )
@@ -76,6 +77,7 @@ type Menu struct {
 	status        string
 	busy          bool
 	pendingUpdate *UpdateInfo
+	upProgress    UpdateProgress // live OTA progress while installing
 
 	// Virtual keyboard: widget state lives in ui.go, the request is menu flow.
 	oskReq oskRequest
@@ -214,6 +216,12 @@ func (m *Menu) getPendingUpdate() *UpdateInfo {
 	return m.pendingUpdate
 }
 
+func (m *Menu) getUpProgress() UpdateProgress {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.upProgress
+}
+
 func (m *Menu) currentMask() uint32 {
 	if m.input == nil {
 		return 0
@@ -265,6 +273,8 @@ func (m *Menu) Update() MenuAction {
 		return m.updateOSK(pressed)
 	case menuPageUpdateConfirm:
 		return m.updateConfirm(pressed)
+	case menuPageUpdateProgress:
+		return MenuActionNone // install in flight: input locked until reboot
 	case menuPageGameSettings:
 		return m.updateGameSettings(pressed)
 	case menuPageAccounts:
@@ -855,16 +865,29 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 			return MenuActionNone
 		}
 		m.setBusy(true)
-		m.setStatus("Starting update...")
+		m.mu.Lock()
+		m.upProgress = UpdateProgress{Phase: "download", Message: "Starting update...", Percent: -1}
+		m.mu.Unlock()
+		m.page = menuPageUpdateProgress
 		go func() {
-			err := ApplyUpdate(context.Background(), appRoot(), *info, func(msg string) {
-				m.setStatus(msg)
+			err := ApplyUpdate(context.Background(), appRoot(), *info, func(p UpdateProgress) {
+				m.mu.Lock()
+				m.upProgress = p
+				m.mu.Unlock()
 			})
 			m.setBusy(false)
 			if err != nil {
+				m.mu.Lock()
+				m.upProgress = UpdateProgress{}
+				m.mu.Unlock()
+				m.page = menuPageUpdateConfirm
+				m.cursor = 0
 				m.setStatus("Update failed: " + err.Error())
 				return
 			}
+			m.mu.Lock()
+			m.upProgress = UpdateProgress{Phase: "reboot", Message: "Rebooting...", Percent: -1}
+			m.mu.Unlock()
 			if m.platform != nil {
 				m.platform.Reboot()
 			}
@@ -1033,9 +1056,20 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
 
 	if m.page == menuPageUpdateConfirm {
-		// Blocking confirmation: its own centered dialog, no card behind.
+		// Blocking confirmation: its own centered dialog, no card behind. A
+		// transient status (e.g. the install failure) renders in the hints'
+		// place, mirroring the other pages.
 		m.drawUpdateConfirm(screen, w, h)
+		if st := m.getStatus(); st != "" {
+			drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.text})
+		}
 		m.osd.draw(screen)
+		return
+	}
+
+	if m.page == menuPageUpdateProgress {
+		// Install in flight: a dedicated screen, input locked.
+		m.drawUpdateProgress(screen, w, h)
 		return
 	}
 
@@ -1074,6 +1108,8 @@ func (m *Menu) cardTitle() string {
 		return "Bluetooth"
 	case menuPageOSK:
 		return m.oskReq.heading
+	case menuPageUpdateProgress:
+		return "Updating System"
 	case menuPageGameSettings:
 		return "Core Settings"
 	case menuPageAccounts:
@@ -1293,6 +1329,28 @@ func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, h int) {
 		Actions:  []string{"Install & Reboot", "Cancel"},
 		Selected: m.cursor,
 	})
+}
+
+// drawUpdateProgress renders the OTA install screen: status line, progress
+// bar and a no-power-off note. Input is locked until the reboot.
+func (m *Menu) drawUpdateProgress(screen *ebiten.Image, w, h int) {
+	p := m.getUpProgress()
+
+	const cardW = 320
+	content := m.drawCard(screen, w, h, cardW, 132)
+
+	drawText(screen, p.Message, float64(content.Min.X), float64(content.Min.Y+2),
+		TextOptions{Size: textBody, Weight: weightSemiBold})
+
+	bar := image.Rect(content.Min.X, content.Min.Y+32, content.Max.X, content.Min.Y+48)
+	frac := indeterminateBarFrac(time.Now())
+	if p.Percent >= 0 {
+		frac = float64(p.Percent) / 100
+	}
+	drawProgressBar(screen, bar, max(0.02, frac)) // never fully empty while working
+
+	drawText(screen, "Do not power off the device.", float64(content.Min.X), float64(content.Min.Y+62),
+		TextOptions{Size: textSmall, Color: theme.textMuted})
 }
 
 func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
