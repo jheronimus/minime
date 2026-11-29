@@ -718,6 +718,10 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 			m.setBusy(false)
 			if err != nil {
 				m.setStatus("Update failed: " + err.Error())
+				return
+			}
+			if m.platform != nil {
+				m.platform.Reboot()
 			}
 		}()
 	}

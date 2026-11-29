@@ -26,8 +26,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ebitengine/oto/v3"
-	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/pierrec/lz4/v4"
 )
 
@@ -636,16 +634,22 @@ func writeThumbnail(path string, f Frame) error {
 
 // --- Frame controller ---
 
-// FrameConfig carries the dependencies of a new FrameController.
+// FrameConfig carries the dependencies of a new FrameController. Audio
+// playback and the global tick rate are injected: the frame flow owns pacing
+// policy, the session owns the audio hardware and the ebiten engine.
 type FrameConfig struct {
 	Core     coreRunner
 	Input    *InputService
-	Audio    *AudioBuffer
-	Player   *oto.Player
 	FPS      float64
 	Title    string
 	SaveDir  string
 	Snapshot func() Frame // latest rendered frame for thumbnails
+
+	// suspendAudio pauses playback and drops buffered samples so audio from a
+	// hold never plays; restoreAudio drops and resumes normal-speed playback.
+	SuspendAudio func()
+	RestoreAudio func()
+	SetTPS       func(tps int)
 }
 
 // FrameController drives the per-tick frame flow for a running game: core
@@ -654,9 +658,11 @@ type FrameConfig struct {
 type FrameController struct {
 	core     coreRunner
 	input    *InputService
-	audio    *AudioBuffer
-	player   *oto.Player
 	snapshot func() Frame
+
+	suspendAudio func()
+	restoreAudio func()
+	setTPS       func(tps int)
 
 	fps     float64
 	title   string
@@ -680,9 +686,10 @@ func NewFrameController(cfg FrameConfig) *FrameController {
 	return &FrameController{
 		core:          cfg.Core,
 		input:         cfg.Input,
-		audio:         cfg.Audio,
-		player:        cfg.Player,
 		snapshot:      cfg.Snapshot,
+		suspendAudio:  cfg.SuspendAudio,
+		restoreAudio:  cfg.RestoreAudio,
+		setTPS:        cfg.SetTPS,
 		fps:           cfg.FPS,
 		title:         cfg.Title,
 		saveDir:       cfg.SaveDir,
@@ -758,8 +765,8 @@ func (fc *FrameController) enterFastForward() {
 		return
 	}
 	fc.ffHold = true
-	if fc.fps > 0 {
-		ebiten.SetTPS(int(fc.fps * fastForwardSpeed))
+	if fc.fps > 0 && fc.setTPS != nil {
+		fc.setTPS(int(fc.fps * fastForwardSpeed))
 	}
 	fc.pauseAudio()
 }
@@ -769,8 +776,8 @@ func (fc *FrameController) exitFastForward() {
 		return
 	}
 	fc.ffHold = false
-	if fc.fps > 0 {
-		ebiten.SetTPS(int(fc.fps + 0.5))
+	if fc.fps > 0 && fc.setTPS != nil {
+		fc.setTPS(int(fc.fps + 0.5))
 	}
 	fc.flushAudio()
 }
@@ -825,22 +832,16 @@ func (fc *FrameController) Close() {
 }
 
 func (fc *FrameController) pauseAudio() {
-	if fc.player != nil {
-		fc.player.Pause()
+	if fc.suspendAudio != nil {
+		fc.suspendAudio()
 	}
 }
 
 // flushAudio drops buffered samples so stale audio from a hold never plays,
 // then resumes playback.
 func (fc *FrameController) flushAudio() {
-	if fc.player != nil {
-		fc.player.Pause()
-	}
-	if fc.audio != nil {
-		fc.audio.Reset()
-	}
-	if fc.player != nil {
-		fc.player.Play()
+	if fc.restoreAudio != nil {
+		fc.restoreAudio()
 	}
 }
 

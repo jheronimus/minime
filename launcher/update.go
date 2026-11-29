@@ -169,7 +169,8 @@ func checkUpdateWithBase(ctx context.Context, rootDir, apiBase string) (UpdateIn
 	return info, nil
 }
 
-// ApplyUpdate downloads the testing archive, extracts it onto rootDir, and reboots on Linux.
+// ApplyUpdate downloads the testing archive and extracts it onto rootDir.
+// Rebooting afterwards belongs to the caller (platform layer, cli).
 func ApplyUpdate(ctx context.Context, rootDir string, info UpdateInfo, progress func(string)) error {
 	report := func(msg string) {
 		if progress != nil {
@@ -203,11 +204,8 @@ func ApplyUpdate(ctx context.Context, rootDir string, info UpdateInfo, progress 
 	}
 	_ = os.Remove(archivePath)
 
-	report("Syncing & rebooting...")
-	if runtime.GOOS == "linux" {
-		_ = exec.Command("sync").Run()
-		_ = exec.Command("reboot").Run()
-	}
+	report("Syncing filesystems...")
+	_ = exec.Command("sync").Run()
 	return nil
 }
 

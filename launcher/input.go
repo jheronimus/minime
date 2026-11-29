@@ -52,12 +52,14 @@ type inputEvent struct {
 
 // InputService manages input from both Linux evdev devices and desktop keyboard/gamepad.
 type InputService struct {
-	buttonMask  atomic.Uint32
-	menuChorded atomic.Bool
-	events      chan HotkeyEvent
-	stopCh      chan struct{}
-	closeOnce   sync.Once
-	wg          sync.WaitGroup
+	buttonMask   atomic.Uint32
+	menuChorded  atomic.Bool
+	prevMenuHeld bool // desktop-only chord state, app-goroutine confined
+	prevXHeld    bool // desktop-only chord state, app-goroutine confined
+	events       chan HotkeyEvent
+	stopCh       chan struct{}
+	closeOnce    sync.Once
+	wg           sync.WaitGroup
 }
 
 // NewInputService initializes device input listeners.
@@ -123,6 +125,34 @@ func (is *InputService) State() uint16 {
 		return 0
 	}
 	return uint16(mask)
+}
+
+// Poll maintains the desktop Menu-chord state machine and emits hotkey
+// events. Call once per frame from the app loop; on Linux the evdev listeners
+// run the same machine in processEvent, so Poll is a no-op there.
+func (is *InputService) Poll() {
+	if runtime.GOOS == "linux" {
+		return
+	}
+	raw := is.RawState()
+	held := raw&(1<<ActionMenu) != 0
+	xHeld := raw&(1<<DeviceIDJoypadX) != 0
+	if held && xHeld && !is.prevXHeld {
+		is.menuChorded.Store(true)
+		is.emit(HotkeyToggleFPS)
+	}
+	if !is.prevMenuHeld && held {
+		is.menuChorded.Store(false)
+	}
+	if held && (raw&(1<<DeviceIDJoypadL) != 0 || raw&(1<<DeviceIDJoypadR) != 0) {
+		// Menu+L1/R1 drive the fast-forward/rewind holds, never the menu.
+		is.menuChorded.Store(true)
+	}
+	if is.prevMenuHeld && !held && !is.menuChorded.Swap(false) {
+		is.emit(HotkeyMenu)
+	}
+	is.prevMenuHeld = held
+	is.prevXHeld = xHeld
 }
 
 func (is *InputService) emit(ev HotkeyEvent) {

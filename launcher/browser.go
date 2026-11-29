@@ -734,7 +734,7 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
 		b.artMu.Unlock()
 
 		select {
-		case b.artJobs <- artJob{key: key, paths: ssArtPaths(b.romsDir, g.System, g.Title)}:
+		case b.artJobs <- artJob{key: key, paths: artPaths(b.romsDir, g.System, g.Title)}:
 			slot.state = artLoading
 		default:
 		}
