@@ -19,6 +19,7 @@ const (
 	MenuActionNone MenuAction = iota
 	MenuActionClose
 	MenuActionQuitGame
+	MenuActionPoweroff
 )
 
 type menuPage int
@@ -32,6 +33,7 @@ const (
 	menuPageUpdateProgress
 	menuPageGameSettings
 	menuPageAccounts
+	menuPageInterface
 )
 
 // Menu is the single context-aware overlay for both system and in-game
@@ -56,6 +58,7 @@ type Menu struct {
 	// accounts powers the Online accounts page; nil until bound.
 	settings *SettingsStore
 	scraper  *Scraper
+	sfx      *SoundEffects
 
 	open   bool
 	inGame bool
@@ -120,6 +123,11 @@ func (m *Menu) SetSavestates(b SavestatesBackend) {
 func (m *Menu) BindAccounts(settings *SettingsStore, scraper *Scraper) {
 	m.settings = settings
 	m.scraper = scraper
+}
+
+// SetSounds binds optional UI haptic sound effects to menu navigation.
+func (m *Menu) SetSounds(sfx *SoundEffects) {
+	m.sfx = sfx
 }
 
 // oskRequest describes one prompt shown on the on-screen keyboard page.
@@ -199,6 +207,7 @@ func (m *Menu) isBusy() bool {
 
 // backToMain resets the cursor and status for the main page.
 func (m *Menu) backToMain() {
+	m.sfx.PlayBack()
 	m.page = menuPageMain
 	m.cursor = 0
 	m.setStatus("")
@@ -279,6 +288,8 @@ func (m *Menu) Update() MenuAction {
 		return m.updateGameSettings(pressed)
 	case menuPageAccounts:
 		return m.updateAccounts(pressed)
+	case menuPageInterface:
+		return m.updateInterface(pressed)
 	}
 	return MenuActionNone
 }
@@ -294,6 +305,7 @@ const (
 	mainItemUpdate
 	mainItemAccounts
 	mainItemQuitGame
+	mainItemPoweroff
 )
 
 type mainItem struct {
@@ -353,13 +365,14 @@ func (m *Menu) mainItems() []mainItem {
 			{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
 			{id: mainItemBT, label: "Bluetooth", value: btVal},
 			{id: mainItemQuitGame, label: "Quit Game"},
+			{id: mainItemPoweroff, label: "Power Off"},
 		}
 	}
 	return []mainItem{
 		{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
 		{id: mainItemBT, label: "Bluetooth", value: btVal},
 		{id: mainItemAccounts, label: "Online Accounts", value: m.accountsValue()},
-		{id: mainItemInterface, label: "Interface", value: themeVal, stepper: true},
+		{id: mainItemInterface, label: "Interface", value: themeVal},
 		{id: mainItemUpdate, label: "System Update", value: updateVal},
 	}
 }
@@ -395,6 +408,69 @@ func (m *Menu) cycleInterface(dir int) {
 	}
 }
 
+func (m *Menu) enterInterface() {
+	m.page = menuPageInterface
+	m.cursor = 0
+	m.setStatus("")
+}
+
+func (m *Menu) toggleInterfaceSounds() {
+	if m.settings == nil {
+		return
+	}
+	next := !m.settings.Snapshot().SoundsEnabled()
+	_ = m.settings.Update(func(s *Settings) {
+		s.InterfaceSounds = &next
+	})
+	m.sfx.PlayNav()
+}
+
+func (m *Menu) updateInterface(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.backToMain()
+		return MenuActionNone
+	}
+	prev := m.cursor
+	m.cursor = moveCursor(m.cursor, pressed, 2)
+	if m.cursor != prev {
+		m.sfx.PlayNav()
+	}
+
+	switch {
+	case pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0:
+		dir := 1
+		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+			dir = -1
+		}
+		if m.cursor == 0 {
+			m.cycleInterface(dir)
+			m.sfx.PlayNav()
+		} else {
+			m.toggleInterfaceSounds()
+		}
+	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
+		if m.cursor == 0 {
+			m.cycleInterface(1)
+			m.sfx.PlayNav()
+		} else {
+			m.toggleInterfaceSounds()
+		}
+	}
+	return MenuActionNone
+}
+
+func (m *Menu) drawInterface(screen *ebiten.Image, w, h int) {
+	themeVal := interfaceThemes[themeIndexByName(m.settingTheme())].name
+	soundsVal := "On"
+	if m.settings != nil && !m.settings.Snapshot().SoundsEnabled() {
+		soundsVal = "Off"
+	}
+
+	content := m.drawCard(screen, w, h, 420, 2*pitchRow+cardBottomPad)
+	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Theme", Value: themeVal, Stepper: true, Selected: m.cursor == 0})
+	drawRow(screen, rowRect(content, 1), RowOptions{Label: "Interface Sounds", Value: soundsVal, Stepper: true, Selected: m.cursor == 1})
+}
+
 // showStub raises the "Not implemented yet" toast for a placeholder feature.
 func (m *Menu) showStub(feature string) {
 	m.osd.show(NoticeOptions{
@@ -411,6 +487,7 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 	items := m.mainItems()
 
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.sfx.PlayBack()
 		m.Close()
 		return MenuActionClose
 	}
@@ -420,12 +497,15 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		// it (or saves into an empty one), X deletes, Y saves.
 		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
 			m.ssSlot = (m.ssSlot + savestateSlotCount - 1) % savestateSlotCount
+			m.sfx.PlayNav()
 		}
 		if pressed&(1<<DeviceIDJoypadRight) != 0 {
 			m.ssSlot = (m.ssSlot + 1) % savestateSlotCount
+			m.sfx.PlayNav()
 		}
 		if pressed&(1<<DeviceIDJoypadDown) != 0 {
 			m.cursor = 0
+			m.sfx.PlayNav()
 		}
 		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
 			return m.stripActivate()
@@ -442,9 +522,14 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 	m.cursor = min(m.cursor, max(0, len(items)-1))
 	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor == 0 && m.inGame && m.savestates != nil {
 		m.cursor = -1 // up from the first row focuses the save-state strip
+		m.sfx.PlayNav()
 		return MenuActionNone
 	}
+	prev := m.cursor
 	m.cursor = moveCursor(m.cursor, pressed, len(items))
+	if m.cursor != prev {
+		m.sfx.PlayNav()
+	}
 
 	it := items[m.cursor]
 	switch {
@@ -455,26 +540,38 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		}
 		if it.id == mainItemInterface {
 			m.cycleInterface(dir)
+			m.sfx.PlayNav()
 		}
 	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
 		switch it.id {
 		case mainItemVideo:
 			m.showStub("Video Settings")
 		case mainItemGameSettings:
+			m.sfx.PlayEnter()
 			m.enterGameSettings()
 		case mainItemWiFi:
+			m.sfx.PlayEnter()
 			m.enterWiFi()
 		case mainItemBT:
+			m.sfx.PlayEnter()
 			m.enterBT()
 		case mainItemUpdate:
+			m.sfx.PlayEnter()
 			m.startUpdateCheck()
 		case mainItemAccounts:
+			m.sfx.PlayEnter()
 			m.enterAccounts()
 		case mainItemInterface:
-			m.cycleInterface(1)
+			m.sfx.PlayEnter()
+			m.enterInterface()
 		case mainItemQuitGame:
+			m.sfx.PlayBack()
 			m.Close()
 			return MenuActionQuitGame
+		case mainItemPoweroff:
+			m.sfx.PlayBack()
+			m.Close()
+			return MenuActionPoweroff
 		}
 	}
 	return MenuActionNone
@@ -1086,6 +1183,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		m.drawGameSettings(screen, w, h)
 	case menuPageAccounts:
 		m.drawAccounts(screen, w, h)
+	case menuPageInterface:
+		m.drawInterface(screen, w, h)
 	}
 
 	// Contextual key hints below the card; a transient status message takes
@@ -1114,6 +1213,8 @@ func (m *Menu) cardTitle() string {
 		return "Core Settings"
 	case menuPageAccounts:
 		return "Online Accounts"
+	case menuPageInterface:
+		return "Interface"
 	}
 	if m.inGame {
 		return "Paused · " + m.title
@@ -1130,7 +1231,7 @@ func (m *Menu) footerHints() []KeyHint {
 		return []KeyHint{{"◀▶", "Change"}, {"X", "Default"}, {"B", "Back"}}
 	case menuPageAccounts:
 		return []KeyHint{{"A", "Edit"}, {"B", "Back"}}
-	case menuPageWiFi, menuPageBT:
+	case menuPageWiFi, menuPageBT, menuPageInterface:
 		return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Toggle"}}
 	}
 	if m.inGame {
@@ -1192,8 +1293,8 @@ func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
 				Value:       it.value,
 				Stepper:     it.stepper,
 				Selected:    m.cursor == i,
-				Chevron:     it.id != mainItemQuitGame,
-				Destructive: it.id == mainItemQuitGame,
+				Chevron:     it.id != mainItemQuitGame && it.id != mainItemPoweroff,
+				Destructive: it.id == mainItemQuitGame || it.id == mainItemPoweroff,
 			})
 		}
 		return
@@ -1206,8 +1307,8 @@ func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
 			Value:       it.value,
 			Stepper:     it.stepper,
 			Selected:    m.cursor == i,
-			Chevron:     it.id != mainItemQuitGame,
-			Destructive: it.id == mainItemQuitGame,
+			Chevron:     it.id != mainItemQuitGame && it.id != mainItemPoweroff,
+			Destructive: it.id == mainItemQuitGame || it.id == mainItemPoweroff,
 		})
 	}
 }

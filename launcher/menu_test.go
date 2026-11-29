@@ -113,7 +113,7 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(true, "Super Mario")
 	gameItems := m.mainItems()
-	if len(gameItems) != 5 || gameItems[0].id != mainItemVideo || gameItems[1].id != mainItemGameSettings || gameItems[4].id != mainItemQuitGame {
+	if len(gameItems) != 6 || gameItems[0].id != mainItemVideo || gameItems[1].id != mainItemGameSettings || gameItems[4].id != mainItemQuitGame || gameItems[5].id != mainItemPoweroff {
 		t.Fatalf("unexpected in-game items: %+v", gameItems)
 	}
 
@@ -123,6 +123,12 @@ func TestMenuContextSwitching(t *testing.T) {
 	}
 	if m.IsOpen() {
 		t.Fatalf("expected menu to close on Quit Game")
+	}
+
+	m.Open(true, "Super Mario")
+	m.cursor = 5
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionPoweroff {
+		t.Fatalf("expected MenuActionPoweroff, got %v", act)
 	}
 }
 
