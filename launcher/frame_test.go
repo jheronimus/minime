@@ -552,11 +552,11 @@ func TestHoldKeys(t *testing.T) {
 	if rewind, ff := holdKeys(1 << ActionMenu); rewind || ff {
 		t.Fatalf("menu only: rewind=%v ff=%v", rewind, ff)
 	}
-	if rewind, ff := holdKeys((1 << ActionMenu) | (1 << DeviceIDJoypadR)); !rewind || ff {
-		t.Fatalf("menu+R1: rewind=%v ff=%v", rewind, ff)
-	}
-	if rewind, ff := holdKeys((1 << ActionMenu) | (1 << DeviceIDJoypadL)); rewind || !ff {
+	if rewind, ff := holdKeys((1 << ActionMenu) | (1 << DeviceIDJoypadL)); !rewind || ff {
 		t.Fatalf("menu+L1: rewind=%v ff=%v", rewind, ff)
+	}
+	if rewind, ff := holdKeys((1 << ActionMenu) | (1 << DeviceIDJoypadR)); rewind || !ff {
+		t.Fatalf("menu+R1: rewind=%v ff=%v", rewind, ff)
 	}
 	if rewind, ff := holdKeys((1 << ActionMenu) | (1 << DeviceIDJoypadL) | (1 << DeviceIDJoypadR)); !rewind || ff {
 		t.Fatalf("both held: rewind must win, got rewind=%v ff=%v", rewind, ff)
