@@ -731,9 +731,6 @@ func (m *Menu) tickWiFiScan() {
 	if m.wifi == nil {
 		return
 	}
-	if stale, ok := m.wifi.(interface{ RefreshIfScanStale() }); ok {
-		stale.RefreshIfScanStale()
-	}
 	st := m.wifi.State()
 	if !st.Available || !st.Powered || st.Scanning || st.ConnectingPath != "" {
 		return

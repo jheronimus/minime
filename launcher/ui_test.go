@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -241,5 +242,63 @@ func TestOSDVisibility(t *testing.T) {
 	now = now.Add(time.Second)
 	if o.visible() {
 		t.Fatal("osd still visible past the explicit duration")
+	}
+}
+
+func TestWrapText(t *testing.T) {
+	// Monospace 10px per rune for deterministic wrapping.
+	measure := func(s string) float64 { return float64(len([]rune(s))) * 10 }
+
+	tests := []struct {
+		name string
+		in   string
+		maxW float64
+		want []string
+	}{
+		{
+			name: "fits on one line",
+			in:   "Sonic -",
+			maxW: 100,
+			want: []string{"Sonic -"},
+		},
+		{
+			name: "strips trailing hyphen on wrap",
+			in:   "Ghouls 'n Ghosts - Daimakai Mura",
+			maxW: 200,
+			want: []string{"Ghouls 'n Ghosts", "Daimakai Mura"},
+		},
+		{
+			name: "strips trailing colon on wrap",
+			in:   "Castlevania: Symphony of the Night",
+			maxW: 150,
+			want: []string{"Castlevania", "Symphony of the", "Night"},
+		},
+		{
+			name: "strips en-dash and em-dash on wrap",
+			in:   "Part One – Part Two — Part Three",
+			maxW: 120,
+			want: []string{"Part One", "Part Two", "Part Three"},
+		},
+		{
+			name: "keeps mid-line punctuation",
+			in:   "Zelda: Link's Awakening DX",
+			maxW: 140,
+			want: []string{"Zelda: Link's", "Awakening DX"},
+		},
+		{
+			name: "breaks single overlong word",
+			in:   "Supercalifragilistic",
+			maxW: 100,
+			want: []string{"Supercalif", "ragilistic"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := wrapText(tc.in, tc.maxW, measure)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("wrapText(%q, %.0f) = %q, want %q", tc.in, tc.maxW, got, tc.want)
+			}
+		})
 	}
 }

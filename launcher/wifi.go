@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -86,7 +87,6 @@ type iwdClient struct {
 	devPath  dbus.ObjectPath
 	state    WiFiState
 	lastScan time.Time
-	scanAt   time.Time // when the current scan was issued, drives the wedge watchdog
 
 	passMu      sync.Mutex
 	passphrases map[dbus.ObjectPath]string
@@ -99,7 +99,7 @@ func newIWDClient() *iwdClient {
 	c := &iwdClient{
 		passphrases: make(map[dbus.ObjectPath]string),
 		askedPass:   make(map[dbus.ObjectPath]bool),
-		stopCh:      make(chan struct{}),
+		dbusLoop:    newDBusLoop(),
 	}
 
 	conn, err := dbus.SystemBus()
@@ -127,8 +127,29 @@ func newIWDClient() *iwdClient {
 	c.wg.Go(func() {
 		c.run(c.refreshObjects)
 	})
+	// Signals are the fast path; the slow ticker guarantees the cached state
+	// can never freeze on a missed signal or a wedged scan.
+	c.wg.Go(c.refreshLoop)
 
 	return c
+}
+
+// dbusCallTimeout bounds every iwd round trip so a hung daemon can never
+// stall the refresh loops.
+const dbusCallTimeout = 5 * time.Second
+
+// refreshLoop re-reads iwd state on a slow ticker.
+func (c *iwdClient) refreshLoop() {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		case <-ticker.C:
+			c.refreshObjects()
+		}
+	}
 }
 
 func (c *iwdClient) State() WiFiState {
@@ -149,9 +170,8 @@ func (c *iwdClient) SetPowered(on bool) error {
 		return nil
 	}
 
-	err := conn.Object(iwdService, devPath).Call(
-		dbusPropsIface+".Set", 0, iwdDeviceIface, "Powered", dbus.MakeVariant(on),
-	).Err
+	err := iwdCall(conn.Object(iwdService, devPath),
+		dbusPropsIface+".Set", 0, iwdDeviceIface, "Powered", dbus.MakeVariant(on)).Err
 	if err == nil {
 		c.mu.Lock()
 		c.state.Powered = on
@@ -166,6 +186,15 @@ func (c *iwdClient) SetPowered(on bool) error {
 		}
 	}
 	return err
+}
+
+// iwdCall issues a bounded D-Bus method call: godbus Call has no default
+// timeout, and a hung call would freeze the refresh loops and freeze the
+// cached Wi-Fi state forever.
+func iwdCall(obj dbus.BusObject, method string, flags dbus.Flags, args ...any) *dbus.Call {
+	ctx, cancel := context.WithTimeout(context.Background(), dbusCallTimeout)
+	defer cancel()
+	return obj.CallWithContext(ctx, method, flags, args...)
 }
 
 func (c *iwdClient) Scan() error {
@@ -183,28 +212,13 @@ func (c *iwdClient) Scan() error {
 
 	c.mu.Lock()
 	c.lastScan = time.Now()
-	c.scanAt = time.Now()
 	c.mu.Unlock()
 
-	err := conn.Object(iwdService, devPath).Call(iwdStationIface+".Scan", 0).Err
+	err := iwdCall(conn.Object(iwdService, devPath), iwdStationIface+".Scan", 0).Err
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "wifi: scan request failed: %v\n", err)
 	}
 	return err
-}
-
-// RefreshIfScanStale re-syncs cached state when a scan looks wedged: iwd
-// finishes scans within a few seconds, so a longer-lived Scanning flag means
-// the completion signal was missed. The re-read corrects the flag and a
-// follow-up scan repopulates the network list.
-func (c *iwdClient) RefreshIfScanStale() {
-	c.mu.RLock()
-	scanning, at := c.state.Scanning, c.scanAt
-	c.mu.RUnlock()
-	if scanning && !at.IsZero() && time.Since(at) > 10*time.Second {
-		go c.refreshObjects()
-		c.ScanAsync()
-	}
 }
 
 func (c *iwdClient) PrewarmScan() {
@@ -261,7 +275,11 @@ func (c *iwdClient) Connect(net WiFiNetwork, passphrase string) error {
 	delete(c.askedPass, net.Path)
 	c.passMu.Unlock()
 
-	err := conn.Object(iwdService, net.Path).Call(iwdNetworkIface+".Connect", 0).Err
+	// Association can legitimately take tens of seconds (handshake retries,
+	// agent passphrase); bound it so it can still never hang forever.
+	connCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err := conn.Object(iwdService, net.Path).CallWithContext(connCtx, iwdNetworkIface+".Connect", 0).Err
+	cancel()
 
 	c.passMu.Lock()
 	delete(c.passphrases, net.Path)
@@ -323,7 +341,8 @@ func (c *iwdClient) refreshObjects() {
 	}
 
 	var objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant
-	if err := c.conn.Object(iwdService, "/").Call(dbusObjMgrIface+".GetManagedObjects", 0).Store(&objs); err != nil {
+	if err := iwdCall(c.conn.Object(iwdService, "/"), dbusObjMgrIface+".GetManagedObjects", 0).Store(&objs); err != nil {
+		fmt.Fprintf(os.Stderr, "wifi: GetManagedObjects failed: %v\n", err)
 		return
 	}
 
@@ -370,7 +389,7 @@ func (c *iwdClient) refreshObjects() {
 
 	if devPath != "" && powered {
 		var ordered []iwdOrderedNetwork
-		if err := c.conn.Object(iwdService, devPath).Call(iwdStationIface+".GetOrderedNetworks", 0).Store(&ordered); err != nil {
+		if err := iwdCall(c.conn.Object(iwdService, devPath), iwdStationIface+".GetOrderedNetworks", 0).Store(&ordered); err != nil {
 			fmt.Fprintf(os.Stderr, "wifi: GetOrderedNetworks failed: %v\n", err)
 		} else {
 			for _, o := range ordered {

@@ -193,6 +193,7 @@ func drawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
 	opts := &textv2.DrawOptions{}
 	opts.GeoM.Translate(x, y)
 	opts.ColorScale.ScaleWithColor(clr)
+	opts.LineSpacing = o.Size * 1.25
 	switch o.Align {
 	case alignCenter:
 		opts.PrimaryAlign = textv2.AlignCenter
@@ -206,6 +207,68 @@ func drawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
 // text in a boxH tall band starting at y.
 func vcenterY(y, boxH int, size, weight float64) int {
 	return y + (boxH-int(textHeight("Ay", size, weight)))/2
+}
+
+// wrapText splits s into lines that each fit within maxW according to measure.
+// When a line break is added, trailing separator punctuation (:, -, –, —)
+// and spaces at the end of the broken line are stripped.
+func wrapText(s string, maxW float64, measure func(string) float64) []string {
+	if s == "" || maxW <= 0 || measure(s) <= maxW {
+		return []string{s}
+	}
+	words := strings.Fields(s)
+	if len(words) == 0 {
+		return []string{s}
+	}
+
+	var lines []string
+	cur := ""
+	flush := func() {
+		if trimmed := strings.TrimRight(cur, " :-–—"); trimmed != "" {
+			lines = append(lines, trimmed)
+		} else if cur != "" {
+			lines = append(lines, cur)
+		}
+		cur = ""
+	}
+
+	for _, w := range words {
+		candidate := w
+		if cur != "" {
+			candidate = cur + " " + w
+		}
+		if measure(candidate) <= maxW {
+			cur = candidate
+			continue
+		}
+		if cur != "" {
+			flush()
+		}
+		// Single word wider than maxW: split by runes so it still fits.
+		if measure(w) > maxW {
+			part := ""
+			for _, r := range w {
+				next := part + string(r)
+				if part != "" && measure(next) > maxW {
+					cur = part
+					flush()
+					part = string(r)
+				} else {
+					part = next
+				}
+			}
+			cur = part
+		} else {
+			cur = w
+		}
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	if len(lines) == 0 {
+		return []string{s}
+	}
+	return lines
 }
 
 // --- Surfaces ---
@@ -550,14 +613,24 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 				image.Rect(center.X-emblem/2, center.Y-emblem/2-emblem/3, center.X+emblem/2, center.Y+emblem/2-emblem/3),
 				IconOptions{Color: theme.textMuted})
 			if o.Title != "" {
-				drawText(dst, o.Title, float64(center.X), float64(center.Y+emblem/3),
-					TextOptions{Size: (textBody + 1) * 2, Color: theme.text, Align: alignCenter})
+				const titleSize = (textBody + 1) * 2
+				maxW := float64(r.Dx() - 32)
+				lines := wrapText(o.Title, maxW, func(t string) float64 {
+					return textWidth(t, titleSize, weightRegular)
+				})
+				drawText(dst, strings.Join(lines, "\n"), float64(center.X), float64(center.Y+emblem/3),
+					TextOptions{Size: titleSize, Color: theme.text, Align: alignCenter})
 			}
 		} else {
 			drawSurface(dst, r, SurfaceOptions{Radius: radius, Fill: theme.surface, Border: theme.border, BorderW: 1})
 			if o.Title != "" {
-				drawText(dst, o.Title, float64(r.Min.X+r.Dx()/2),
-					float64(vcenterY(r.Min.Y, r.Dy(), textBody, weightRegular)),
+				maxW := float64(r.Dx() - 16)
+				lines := wrapText(o.Title, maxW, func(t string) float64 {
+					return textWidth(t, textBody, weightRegular)
+				})
+				totalH := int(float64(len(lines)-1)*textBody*1.25 + textHeight("Ay", textBody, weightRegular))
+				y := r.Min.Y + (r.Dy()-totalH)/2
+				drawText(dst, strings.Join(lines, "\n"), float64(r.Min.X+r.Dx()/2), float64(y),
 					TextOptions{Size: textBody, Color: theme.textMuted, Align: alignCenter})
 			}
 		}
