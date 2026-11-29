@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,6 +72,13 @@ func NewPlatformService() *PlatformService {
 	ps.wg.Go(ps.pollSysfsLoop)
 	if ps.mixerControl != "" {
 		ps.wg.Go(ps.volumeWorker)
+	}
+
+	if hotkeyLog() {
+		fmt.Fprintf(os.Stderr, "device: mixerControl=%q backlightPath=%q\n", ps.mixerControl, ps.backlightPath)
+		if ps.mixerControl == "" {
+			fmt.Fprintln(os.Stderr, "device: no mixer control found — volume keys will not change audio")
+		}
 	}
 
 	return ps
