@@ -141,8 +141,12 @@ tasks:
     deps: [fetch-cores]
     cmds:
       - test -z "$(gofmt -s -l launcher)" || (echo "Unformatted Go files:" && gofmt -s -l launcher && exit 1)
-      - go vet ./launcher
-      - golangci-lint run ./launcher
+      - GOOS=darwin GOARCH=arm64 go vet ./launcher
+      - GOOS=linux GOARCH=arm64 go vet ./launcher
+      - GOOS=darwin GOARCH=arm64 golangci-lint run ./launcher
+      - GOOS=linux GOARCH=arm64 golangci-lint run ./launcher
+      - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./launcher
+      - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./launcher
       - go test -v ./launcher
       - ./alpine/boards/check-boards.sh
       - ./alpine/boards/check-packages.sh
