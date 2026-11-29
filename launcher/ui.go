@@ -210,8 +210,8 @@ func vcenterY(y, boxH int, size, weight float64) int {
 }
 
 // wrapText splits s into lines that each fit within maxW according to measure.
-// When a line break is added, trailing separator punctuation (:, -, –, —)
-// and spaces at the end of the broken line are stripped.
+// When a line break is added, trailing short words (<= 3 runes) are carried to
+// the next line, and trailing separator punctuation (:, -, –, —) is stripped.
 func wrapText(s string, maxW float64, measure func(string) float64) []string {
 	if s == "" || maxW <= 0 || measure(s) <= maxW {
 		return []string{s}
@@ -222,27 +222,52 @@ func wrapText(s string, maxW float64, measure func(string) float64) []string {
 	}
 
 	var lines []string
-	cur := ""
-	flush := func() {
-		if trimmed := strings.TrimRight(cur, " :-–—"); trimmed != "" {
-			lines = append(lines, trimmed)
-		} else if cur != "" {
-			lines = append(lines, cur)
-		}
-		cur = ""
-	}
+	var cur []string
 
-	for _, w := range words {
+	for i := 0; i < len(words); i++ {
+		w := words[i]
 		candidate := w
-		if cur != "" {
-			candidate = cur + " " + w
+		if len(cur) > 0 {
+			candidate = strings.Join(cur, " ") + " " + w
 		}
 		if measure(candidate) <= maxW {
-			cur = candidate
+			cur = append(cur, w)
 			continue
 		}
-		if cur != "" {
-			flush()
+		if len(cur) > 0 {
+			// Carry trailing short words (<= 3 runes) to the next line and drop
+			// trailing separator tokens so lines don't end on articles/prepositions.
+			var carried []string
+			for len(cur) > 1 {
+				last := cur[len(cur)-1]
+				stripped := strings.TrimRight(last, ":-–—")
+				if stripped == "" {
+					cur = cur[:len(cur)-1]
+					continue
+				}
+				if len([]rune(stripped)) <= 3 {
+					carried = append(carried, last)
+					cur = cur[:len(cur)-1]
+					continue
+				}
+				break
+			}
+			line := strings.TrimRight(strings.Join(cur, " "), " :-–—")
+			if line == "" {
+				line = strings.Join(cur, " ")
+			}
+			lines = append(lines, line)
+			cur = nil
+
+			if len(carried) > 0 {
+				// Re-insert carried words (reversed back to original order) before w.
+				for j, k := 0, len(carried)-1; j < k; j, k = j+1, k-1 {
+					carried[j], carried[k] = carried[k], carried[j]
+				}
+				words = append(words[:i], append(carried, words[i:]...)...)
+				i--
+				continue
+			}
 		}
 		// Single word wider than maxW: split by runes so it still fits.
 		if measure(w) > maxW {
@@ -250,20 +275,25 @@ func wrapText(s string, maxW float64, measure func(string) float64) []string {
 			for _, r := range w {
 				next := part + string(r)
 				if part != "" && measure(next) > maxW {
-					cur = part
-					flush()
+					if trimmed := strings.TrimRight(part, " :-–—"); trimmed != "" {
+						lines = append(lines, trimmed)
+					} else {
+						lines = append(lines, part)
+					}
 					part = string(r)
 				} else {
 					part = next
 				}
 			}
-			cur = part
+			if part != "" {
+				cur = []string{part}
+			}
 		} else {
-			cur = w
+			cur = []string{w}
 		}
 	}
-	if cur != "" {
-		lines = append(lines, cur)
+	if len(cur) > 0 {
+		lines = append(lines, strings.Join(cur, " "))
 	}
 	if len(lines) == 0 {
 		return []string{s}
