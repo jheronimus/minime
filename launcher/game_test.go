@@ -9,7 +9,7 @@ import (
 
 func TestCoreName(t *testing.T) {
 	tests := []struct{ path, want string }{
-		{".cache/cores/genesis_plus_gx_libretro.so", "genesis_plus_gx"},
+		{"/usr/lib/libretro/genesis_plus_gx_libretro.so", "genesis_plus_gx"},
 		{"/usr/lib/libretro/snes9x_libretro.dylib", "snes9x"},
 		{"fceumm_libretro.so", "fceumm"},
 		{"core.so", "core"},
@@ -29,7 +29,7 @@ func TestGambatteCoreOptions(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		coreFile = "gambatte_libretro.dylib"
 	}
-	corePath := filepath.Join("..", ".cache", "cores", coreFile)
+	corePath := filepath.Join("/usr/lib/libretro", coreFile)
 	if _, err := os.Stat(corePath); err != nil {
 		t.Skipf("core not available (%v)", err)
 	}
@@ -138,7 +138,7 @@ func TestGambatteCore(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		coreName = "gambatte_libretro.dylib"
 	}
-	corePath := filepath.Join("..", ".cache", "cores", coreName)
+	corePath := filepath.Join("/usr/lib/libretro", coreName)
 	if _, err := os.Stat(corePath); err != nil {
 		t.Skipf("core not available (%v)", err)
 	}

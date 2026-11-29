@@ -543,7 +543,7 @@ func extractZipToTemp(romPath string) (string, string, error) {
 }
 
 // coreName derives the core identifier used for settings storage from a core
-// library path, e.g. ".cache/cores/genesis_plus_gx_libretro.so" → "genesis_plus_gx".
+// library path, e.g. "/usr/lib/libretro/genesis_plus_gx_libretro.so" → "genesis_plus_gx".
 func coreName(corePath string) string {
 	base := filepath.Base(corePath)
 	base = strings.TrimSuffix(base, filepath.Ext(base))
