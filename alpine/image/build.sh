@@ -174,10 +174,6 @@ else
 	log_stage "no payload zip found; staging base OS configuration"
 fi
 
-if [ -d "${MINIME_ROOT}/roms" ]; then
-	mkdir -p "${STAGE_DIR}/roms"
-	cp -a "${MINIME_ROOT}/roms/." "${STAGE_DIR}/roms/"
-fi
 if [ -d "${MINIME_ROOT}/.cache/cores" ]; then
 	mkdir -p "${STAGE_DIR}/.cache/cores"
 	cp -a "${MINIME_ROOT}/.cache/cores/." "${STAGE_DIR}/.cache/cores/"
@@ -215,9 +211,10 @@ echo 1 >"${STAGE_DIR}/.minime/config/bluetooth/enabled"
 # --- 4. Update package -------------------------------------------------------
 
 PKG_NAME="minime-alpine-${BOARD}-${RELEASE}"
-# OTA packages carry the OS and launcher only. roms/ stays out of the archive:
-# it is demo content for freshly flashed cards, and an update must never
-# deposit files into (or restore entries onto) the user's roms directory.
+# OTA packages carry the OS and launcher only; roms/ is user content transferred
+# onto the card separately. The exclude guards against a payload zip carrying a
+# roms/ tree: an update must never deposit files into (or restore entries onto)
+# the user's roms directory.
 (cd "$STAGE_DIR" && tar --exclude='./roms' -cf - . | zstd -q -9 -T0 >"${OUTPUT_DIR}/${PKG_NAME}.tar.zst")
 cp -f "${OUTPUT_DIR}/${PKG_NAME}.tar.zst" "${OUTPUT_DIR}/minime-alpine-${BOARD}.tar.zst"
 log_stage "update package: ${OUTPUT_DIR}/${PKG_NAME}.tar.zst"
