@@ -20,7 +20,6 @@ type BatteryState struct {
 // SystemState holds a snapshot of detected hardware capabilities.
 type SystemState struct {
 	Battery       BatteryState
-	HDMIConnected bool
 	DisplayWidth  int
 	DisplayHeight int
 	Brightness    int
@@ -136,12 +135,15 @@ func (ps *PlatformService) SetVolume(val int) {
 	ps.mu.Unlock()
 
 	if settings != nil {
-		settings.Update(func(s *Settings) {
+		_ = settings.Update(func(s *Settings) {
 			s.Volume = new(val)
 		})
 	}
 }
 
+// volumeWorker applies coalesced volume levels to the mixer. It reads
+// ps.mixerControl without the mutex: probeAudioMixer sets it once during
+// initialization, before the worker starts, and it is never written again.
 func (ps *PlatformService) volumeWorker() {
 	for {
 		select {
@@ -191,7 +193,7 @@ func (ps *PlatformService) SetBrightness(val int) error {
 	ps.mu.Unlock()
 
 	if settings != nil {
-		settings.Update(func(s *Settings) {
+		_ = settings.Update(func(s *Settings) {
 			s.Brightness = new(val)
 		})
 	}
@@ -273,6 +275,9 @@ func (ps *PlatformService) probeDisplay() {
 	}
 }
 
+// probeBacklight discovers the backlight device. Like the mixer control, the
+// chosen path is fixed during initialization and immutable afterwards, so
+// SetBrightness may read it under the state mutex alone.
 func (ps *PlatformService) probeBacklight() {
 	entries, err := filepath.Glob("/sys/class/backlight/*")
 	if err != nil || len(entries) == 0 {
@@ -392,17 +397,6 @@ func (ps *PlatformService) pollSysfsLoop() {
 		case <-ticker.C:
 			ps.probeBattery()
 
-			hdmiDirs, _ := filepath.Glob("/sys/class/drm/card*-HDMI-*/status")
-			connected := false
-			for _, p := range hdmiDirs {
-				if status, _ := readTrimmed(p); status == "connected" {
-					connected = true
-					break
-				}
-			}
-			ps.mu.Lock()
-			ps.state.HDMIConnected = connected
-			ps.mu.Unlock()
 		}
 	}
 }

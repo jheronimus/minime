@@ -41,7 +41,6 @@ type BluetoothDevice struct {
 	Paired     bool
 	Connected  bool
 	Connecting bool
-	RSSI       int16
 }
 
 // BluetoothState is a consistent snapshot of the Bluetooth subsystem.
@@ -395,7 +394,6 @@ func (c *bluezClient) refreshObjects() {
 			}
 			paired, _ := dev["Paired"].Value().(bool)
 			connected, _ := dev["Connected"].Value().(bool)
-			rssi, _ := dev["RSSI"].Value().(int16)
 
 			devices = append(devices, BluetoothDevice{
 				Path:       path,
@@ -405,25 +403,17 @@ func (c *bluezClient) refreshObjects() {
 				Paired:     paired,
 				Connected:  connected,
 				Connecting: connectingSnapshot[path],
-				RSSI:       rssi,
 			})
 		}
 	}
 
+	// Connected devices first, then paired, then by name.
 	slices.SortFunc(devices, func(a, b BluetoothDevice) int {
-		if a.Connected != b.Connected {
-			if a.Connected {
-				return -1
-			}
-			return 1
-		}
-		if a.Paired != b.Paired {
-			if a.Paired {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(a.Name, b.Name)
+		return cmp.Or(
+			cmp.Compare(boolRank(b.Connected), boolRank(a.Connected)),
+			cmp.Compare(boolRank(b.Paired), boolRank(a.Paired)),
+			cmp.Compare(a.Name, b.Name),
+		)
 	})
 
 	c.mu.Lock()
@@ -433,6 +423,14 @@ func (c *bluezClient) refreshObjects() {
 	c.state.Discovering = discovering
 	c.state.Devices = devices
 	c.mu.Unlock()
+}
+
+// boolRank orders booleans by precedence: true sorts before false.
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // SetPoweredAsync powers the adapter on the backend's worker group, starting

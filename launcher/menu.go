@@ -220,7 +220,7 @@ func (m *Menu) persistWiFiEnabled(on bool) {
 	if m.settings == nil {
 		return
 	}
-	m.settings.Update(func(s *Settings) { s.WiFiEnabled = new(on) })
+	_ = m.settings.Update(func(s *Settings) { s.WiFiEnabled = new(on) })
 }
 
 // persistBluetoothEnabled saves the power-toggle intent; the backend applies it.
@@ -228,7 +228,7 @@ func (m *Menu) persistBluetoothEnabled(on bool) {
 	if m.settings == nil {
 		return
 	}
-	m.settings.Update(func(s *Settings) { s.BluetoothEnabled = new(on) })
+	_ = m.settings.Update(func(s *Settings) { s.BluetoothEnabled = new(on) })
 }
 
 func (m *Menu) pollButtons() (pressed uint32) {
@@ -428,9 +428,12 @@ func (m *Menu) updateAccounts(pressed uint32) MenuAction {
 }
 
 func (m *Menu) saveScreenscraperUser(v string) {
-	m.settings.Update(func(s *Settings) {
+	if err := m.settings.Update(func(s *Settings) {
 		s.ScreenscraperUser = new(v)
-	})
+	}); err != nil {
+		m.setStatus("Save failed: " + err.Error())
+		return
+	}
 	m.setStatus("Saved")
 	if m.scraper != nil {
 		m.scraper.Nudge()
@@ -438,9 +441,12 @@ func (m *Menu) saveScreenscraperUser(v string) {
 }
 
 func (m *Menu) saveScreenscraperPassword(v string) {
-	m.settings.Update(func(s *Settings) {
+	if err := m.settings.Update(func(s *Settings) {
 		s.ScreenscraperPassword = new(v)
-	})
+	}); err != nil {
+		m.setStatus("Save failed: " + err.Error())
+		return
+	}
 	m.setStatus("Saved")
 	if m.scraper != nil {
 		m.scraper.Nudge()
