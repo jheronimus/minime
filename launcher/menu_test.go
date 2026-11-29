@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -372,6 +373,55 @@ func TestMenuAccountsPage(t *testing.T) {
 	}
 	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
 		t.Errorf("cancel must not save, got %v", got)
+	}
+}
+
+func TestMenuUpdateProgressScreen(t *testing.T) {
+	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m.Open(false, "")
+
+	// An update with no download URL fails immediately inside ApplyUpdate, so
+	// the flow returns to the dialog without touching the network or disk.
+	m.mu.Lock()
+	m.pendingUpdate = &UpdateInfo{}
+	m.mu.Unlock()
+	m.page = menuPageUpdateConfirm
+	m.cursor = 0
+
+	// A on "Install & Reboot" switches to the dedicated progress screen.
+	if act := m.updateConfirm(1 << DeviceIDJoypadA); act != MenuActionNone {
+		t.Fatalf("expected MenuActionNone, got %v", act)
+	}
+	if m.page != menuPageUpdateProgress || !m.isBusy() {
+		t.Fatalf("expected progress page with install in flight, page=%v busy=%v", m.page, m.isBusy())
+	}
+
+	// Input is locked on the progress screen: nothing navigates or cancels.
+	if act := m.Update(); act != MenuActionNone {
+		t.Fatalf("progress screen must swallow input, got %v", act)
+	}
+	if m.page != menuPageUpdateProgress {
+		t.Fatalf("progress page changed by input, page=%v", m.page)
+	}
+
+	// The failed install returns to the dialog with the error surfaced.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if m.page == menuPageUpdateConfirm && !m.isBusy() && m.getStatus() != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if m.page != menuPageUpdateConfirm || m.isBusy() {
+		t.Fatalf("expected return to confirm dialog after failure, page=%v busy=%v", m.page, m.isBusy())
+	}
+	if st := m.getStatus(); !strings.Contains(st, "Update failed") {
+		t.Fatalf("expected failure status, got %q", st)
+	}
+
+	// Cancel returns to main and clears the flow.
+	if act := m.updateConfirm(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
+		t.Fatalf("expected back on main, page=%v act=%v", m.page, act)
 	}
 }
 

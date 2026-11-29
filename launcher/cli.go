@@ -35,8 +35,8 @@ func HandleCLI(args []string) (bool, int) {
 	}
 
 	fmt.Printf("[update] new testing build available for %s (%d bytes)\n", info.Board, info.AssetSize)
-	err = ApplyUpdate(ctx, rootDir, info, func(msg string) {
-		fmt.Printf("[update] %s\n", msg)
+	err = ApplyUpdate(ctx, rootDir, info, func(p UpdateProgress) {
+		fmt.Printf("[update] %s\n", p.Message)
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[update] failed: %v\n", err)

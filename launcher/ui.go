@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -882,6 +883,14 @@ func drawProgressBar(dst *ebiten.Image, r image.Rectangle, frac float64) {
 	}
 	fw := max(r.Dy(), int(float64(r.Dx())*frac))
 	drawSurface(dst, image.Rect(r.Min.X, r.Min.Y, r.Min.X+fw, r.Max.Y), SurfaceOptions{Radius: radiusPill, Fill: theme.accent})
+}
+
+// indeterminateBarFrac returns a smoothly oscillating fill fraction for
+// progress bars without a known completion (extraction, syncing).
+func indeterminateBarFrac(now time.Time) float64 {
+	const period = 1600 * time.Millisecond
+	t := float64(now.UnixMilli()%int64(period)) / float64(period)
+	return 0.30 + 0.15*math.Sin(t*2*math.Pi)
 }
 
 // --- Dialogs ---

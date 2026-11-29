@@ -179,12 +179,19 @@ const (
 	updateDownloadTimeout = 10 * time.Minute
 )
 
+// UpdateProgress reports ApplyUpdate state to UI callers.
+type UpdateProgress struct {
+	Phase   string // "download", "extract", "sync"
+	Message string // display-ready status line
+	Percent int    // 0-100 while known, -1 when indeterminate
+}
+
 // ApplyUpdate downloads the testing archive and extracts it onto rootDir.
 // Rebooting afterwards belongs to the caller (platform layer, cli).
-func ApplyUpdate(ctx context.Context, rootDir string, info UpdateInfo, progress func(string)) error {
-	report := func(msg string) {
+func ApplyUpdate(ctx context.Context, rootDir string, info UpdateInfo, progress func(UpdateProgress)) error {
+	report := func(p UpdateProgress) {
 		if progress != nil {
-			progress(msg)
+			progress(p)
 		}
 	}
 
@@ -198,13 +205,13 @@ func ApplyUpdate(ctx context.Context, rootDir string, info UpdateInfo, progress 
 	}
 	archivePath := filepath.Join(updateDir, fmt.Sprintf("minime-alpine-%s.tar.zst", info.Board))
 
-	report("Downloading update...")
+	report(UpdateProgress{Phase: "download", Message: "Downloading update...", Percent: -1})
 	if err := downloadFile(ctx, info.DownloadURL, archivePath, info.AssetSize, report); err != nil {
 		_ = os.Remove(archivePath)
 		return err
 	}
 
-	report("Extracting update...")
+	report(UpdateProgress{Phase: "extract", Message: "Extracting update...", Percent: -1})
 	if err := extractTarZst(archivePath, rootDir); err != nil {
 		return fmt.Errorf("extract update: %w", err)
 	}
@@ -214,7 +221,7 @@ func ApplyUpdate(ctx context.Context, rootDir string, info UpdateInfo, progress 
 	}
 	_ = os.Remove(archivePath)
 
-	report("Syncing filesystems...")
+	report(UpdateProgress{Phase: "sync", Message: "Syncing filesystems...", Percent: -1})
 	_ = exec.Command("sync").Run()
 	return nil
 }
@@ -225,7 +232,7 @@ type progressReader struct {
 	total   int64
 	n       int64
 	lastPct int
-	report  func(string)
+	report  func(UpdateProgress)
 }
 
 func (p *progressReader) Read(buf []byte) (int, error) {
@@ -234,13 +241,13 @@ func (p *progressReader) Read(buf []byte) (int, error) {
 	if p.total > 0 && p.report != nil {
 		if pct := int(p.n * 100 / p.total); pct != p.lastPct && pct%5 == 0 {
 			p.lastPct = pct
-			p.report(fmt.Sprintf("Downloading... %d%%", pct))
+			p.report(UpdateProgress{Phase: "download", Message: fmt.Sprintf("Downloading... %d%%", pct), Percent: pct})
 		}
 	}
 	return n, err
 }
 
-func downloadFile(ctx context.Context, url, dst string, total int64, report func(string)) error {
+func downloadFile(ctx context.Context, url, dst string, total int64, report func(UpdateProgress)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
