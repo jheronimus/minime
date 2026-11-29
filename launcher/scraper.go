@@ -128,7 +128,7 @@ func ssHashROM(path string) (ssROMHash, error) {
 	if err != nil {
 		return ssROMHash{}, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	sha1w, md5w := sha1.New(), md5.New()
 	size, err := io.Copy(io.MultiWriter(sha1w, md5w), f)
