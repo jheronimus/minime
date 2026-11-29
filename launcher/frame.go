@@ -42,6 +42,7 @@ const (
 	fastForwardSpeed    = 4        // TPS multiplier while Menu+L1 is held
 	thumbnailWidth      = 160
 	thumbnailHeight     = 120
+	maxSavestateSize    = 256 << 20 // header sanity ceiling; real cores stay far below
 )
 
 // coreRunner is the slice of the libretro Core binding the frame flow needs.
@@ -93,7 +94,10 @@ type RewindBuffer struct {
 
 	freeSlots chan int
 	queue     chan rewindCapture
+	quit      chan struct{}
+	closeOnce sync.Once
 	stopped   chan struct{}
+	drained   chan struct{} // closed by release when inFlight hits zero
 }
 
 type rewindEntry struct {
@@ -121,6 +125,7 @@ func newRewindBuffer(runner coreRunner, budget int) *RewindBuffer {
 		entries:   make([]rewindEntry, rewindEntryCapacity),
 		freeSlots: make(chan int, rewindPoolSize),
 		queue:     make(chan rewindCapture, rewindPoolSize),
+		quit:      make(chan struct{}),
 		stopped:   make(chan struct{}),
 	}
 	rw.allocate(int(runner.SerializeSize()))
@@ -151,8 +156,21 @@ func (rw *RewindBuffer) allocate(size int) {
 
 func (rw *RewindBuffer) work() {
 	defer close(rw.stopped)
-	for cap := range rw.queue {
-		rw.encode(cap)
+	for {
+		select {
+		case capture := <-rw.queue:
+			rw.encode(capture)
+		case <-rw.quit:
+			// Drain whatever is still queued, then exit.
+			for {
+				select {
+				case capture := <-rw.queue:
+					rw.encode(capture)
+				default:
+					return
+				}
+			}
+		}
 	}
 }
 
@@ -170,7 +188,12 @@ func (rw *RewindBuffer) Capture() {
 		return
 	}
 
-	slot := <-rw.freeSlots // blocks until the worker frees one; bounded by pool depth
+	var slot int
+	select {
+	case slot = <-rw.freeSlots: // blocks until the worker frees one; bounded by pool depth
+	case <-rw.quit:
+		return
+	}
 	rw.mu.Lock()
 	rw.inFlight++
 	rw.mu.Unlock()
@@ -178,31 +201,40 @@ func (rw *RewindBuffer) Capture() {
 		rw.release(slot)
 		return
 	}
-	rw.queue <- rewindCapture{slot: slot, gen: rw.gen.Load()}
+	select {
+	case rw.queue <- rewindCapture{slot: slot, gen: rw.gen.Load()}:
+	case <-rw.quit:
+		rw.release(slot)
+		return
+	}
 }
 
 func (rw *RewindBuffer) release(slot int) {
 	rw.mu.Lock()
 	rw.inFlight--
+	if rw.inFlight == 0 && rw.drained != nil {
+		close(rw.drained)
+		rw.drained = nil
+	}
 	rw.mu.Unlock()
 	rw.freeSlots <- slot
 }
 
 // encode compresses one queued capture and commits it. Captures invalidated
 // by a Reset are discarded instead of committed.
-func (rw *RewindBuffer) encode(cap rewindCapture) {
-	defer rw.release(cap.slot)
+func (rw *RewindBuffer) encode(capture rewindCapture) {
+	defer rw.release(capture.slot)
 
 	// Snapshot the anchor under the lock, then compress lock-free: delta,
 	// scratch and xorRef are worker-private.
 	rw.mu.Lock()
-	keyframe := cap.gen != rw.gen.Load() || !rw.hasPrevEnc || rw.stateSize == 0
+	keyframe := capture.gen != rw.gen.Load() || !rw.hasPrevEnc || rw.stateSize == 0
 	if !keyframe {
 		copy(rw.xorRef, rw.prevEnc)
 	}
 	rw.mu.Unlock()
 
-	src := rw.pool[cap.slot]
+	src := rw.pool[capture.slot]
 	plain := src
 	if !keyframe {
 		xorInto(rw.delta, src, rw.xorRef)
@@ -217,7 +249,7 @@ func (rw *RewindBuffer) encode(cap rewindCapture) {
 
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
-	if cap.gen != rw.gen.Load() {
+	if capture.gen != rw.gen.Load() {
 		return // invalidated by Reset while compressing
 	}
 	if !rw.commitLocked(rw.scratch[:n], keyframe) {
@@ -382,25 +414,28 @@ func (rw *RewindBuffer) Reset() {
 
 // Drain waits until every queued capture has been committed or discarded.
 // Rewind walks call it before their first step so no commit can land mid-walk
-// and break the decode chain.
+// and break the decode chain. Callers are serialized on the emulation
+// goroutine; Drain is not safe to overlap with itself.
 func (rw *RewindBuffer) Drain() {
-	for {
-		rw.mu.Lock()
-		n := rw.inFlight
+	rw.mu.Lock()
+	if rw.inFlight == 0 {
 		rw.mu.Unlock()
-		if n == 0 {
-			return
-		}
-		time.Sleep(500 * time.Microsecond)
+		return
 	}
+	drained := make(chan struct{})
+	rw.drained = drained
+	rw.mu.Unlock()
+	<-drained
 }
 
-// Close stops the worker after draining any queued captures.
+// Close stops the worker after draining any queued captures. The queue is
+// never closed, so a Capture racing Close parks on quit instead of panicking
+// on a send to a closed channel.
 func (rw *RewindBuffer) Close() {
 	if rw.queue == nil {
 		return
 	}
-	close(rw.queue)
+	rw.closeOnce.Do(func() { close(rw.quit) })
 	<-rw.stopped
 }
 
@@ -539,7 +574,13 @@ func readStateFile(path string) ([]byte, error) {
 	if data[4] != stateVersion {
 		return nil, fmt.Errorf("unsupported savestate version %d in %s", data[4], path)
 	}
-	raw := make([]byte, binary.LittleEndian.Uint32(data[8:12]))
+	// Clamp the declared size against a generous ceiling: a corrupt header
+	// must not drive a multi-GB allocation before LZ4 rejects it.
+	rawSize := binary.LittleEndian.Uint32(data[8:12])
+	if rawSize > maxSavestateSize {
+		return nil, fmt.Errorf("savestate declares %d bytes, over the %d byte limit: %s", rawSize, maxSavestateSize, path)
+	}
+	raw := make([]byte, rawSize)
 	if _, err := lz4.UncompressBlock(data[stateHeaderSize:], raw); err != nil {
 		return nil, fmt.Errorf("decompress state %s: %w", path, err)
 	}
