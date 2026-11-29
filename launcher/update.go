@@ -30,7 +30,6 @@ type Manifest struct {
 	Board        string `json:"board"`
 	Release      string `json:"release"`
 	MinimeCommit string `json:"minime_commit"`
-	OS           string `json:"os"`
 	Timestamp    string `json:"timestamp"`
 }
 
