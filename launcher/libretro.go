@@ -718,14 +718,20 @@ func (core *Core) SerializeSize() uint {
 
 // Serialize serializes internal state and returns the state as a byte slice.
 func (core *Core) Serialize(size uint) ([]byte, error) {
-	if size == 0 {
-		return nil, errors.New("retro_serialize failed")
-	}
 	buf := make([]byte, size)
-	if !core.retroSerialize(unsafe.Pointer(&buf[0]), uintptr(size)) {
-		return nil, errors.New("retro_serialize failed")
+	if err := core.SerializeInto(buf); err != nil {
+		return nil, err
 	}
 	return buf, nil
+}
+
+// SerializeInto serializes internal state into buf. The buffer must be at
+// least SerializeSize bytes long.
+func (core *Core) SerializeInto(buf []byte) error {
+	if len(buf) == 0 || !core.retroSerialize(unsafe.Pointer(&buf[0]), uintptr(len(buf))) {
+		return errors.New("retro_serialize failed")
+	}
+	return nil
 }
 
 // Unserialize unserializes internal state from a byte slice.

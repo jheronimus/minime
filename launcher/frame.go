@@ -1,0 +1,870 @@
+// frame.go drives the per-tick frame flow of a running game: fast-forward and
+// rewind holds, savestate slots with thumbnails, and the rewind state buffer.
+//
+// The rewind buffer is a Go port of the NextUI minarch rewind design: captures
+// are spaced a cadence apart, XOR-diffed against the previously encoded state,
+// LZ4-compressed by an asynchronous worker, and committed to a byte ring
+// bounded by a fixed memory budget. Restores pop the newest entry and reverse
+// the delta chain; the encoder is re-anchored to the walk's last decoded state
+// when forward playback resumes, which keeps the remaining history decodeable.
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ebitengine/oto/v3"
+	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/pierrec/lz4/v4"
+)
+
+// Tuning constants follow the proven NextUI/minarch defaults; they are fixed
+// here rather than exposed as settings.
+const (
+	rewindBudgetBytes   = 64 << 20 // 64 MB compressed-state ring
+	rewindCadenceFrames = 16       // capture every N core frames (~267ms at 60fps)
+	rewindPoolSize      = 3        // concurrent serialize slots on the frame thread
+	rewindEntryCapacity = 4096     // metadata ring; bounds rewind depth for tiny cores
+	savestateSlotCount  = 8        // MinUI-compatible slot count
+	fastForwardSpeed    = 4        // TPS multiplier while Menu+L1 is held
+	thumbnailWidth      = 160
+	thumbnailHeight     = 120
+)
+
+// coreRunner is the slice of the libretro Core binding the frame flow needs.
+// *Core implements it; see libretro.go.
+type coreRunner interface {
+	Run()
+	SerializeSize() uint
+	SerializeInto(buf []byte) error
+	Unserialize(data []byte, size uint) error
+}
+
+// RewindBuffer keeps a rolling history of compressed core states for rewind.
+//
+// Captures run on the emulation goroutine: the core serializes into a pool
+// slot and the slot is queued. A worker goroutine XOR-diffs the slot against
+// the encoder anchor, LZ4-compresses the delta, and commits it to a byte ring
+// evicted oldest-first under a fixed budget. Restores pop the newest entry and
+// reverse the delta chain; each delta XORs against the next-newer state, so
+// eviction of old entries never breaks decoding of the newest ones.
+type RewindBuffer struct {
+	runner coreRunner
+
+	// gen invalidates queued captures on Reset; commits re-check it.
+	gen atomic.Uint64
+
+	compressor lz4.Compressor // worker-private
+
+	mu         sync.Mutex
+	buf        []byte // byte ring: entries live at [tail, head)
+	head       int
+	tail       int
+	entries    []rewindEntry
+	entryHead  int
+	entryTail  int
+	entryCount int
+
+	stateSize  int
+	pool       [][]byte // serialize slots handed to the worker
+	prevEnc    []byte   // encoder anchor: last committed state (worker + SyncEncoder)
+	prevDec    []byte   // decode chain reference (walks only)
+	xorRef     []byte   // worker-private copy of prevEnc taken at encode start
+	delta      []byte   // decompressed entry staging
+	scratch    []byte   // compressed output staging
+	hasPrevEnc bool
+	hasPrevDec bool
+	reseed     bool // anchor moved: next walk must seed prevDec from prevEnc
+	inFlight   int  // captures queued or being compressed
+
+	freeSlots chan int
+	queue     chan rewindCapture
+	stopped   chan struct{}
+}
+
+type rewindEntry struct {
+	offset     int
+	size       int
+	isKeyframe bool
+}
+
+// rewindCapture is one queued serialization waiting for the worker.
+type rewindCapture struct {
+	slot int
+	gen  uint64
+}
+
+// NewRewindBuffer builds a rewind buffer for the runner with the default
+// memory budget. The runner must already have a loaded game.
+func NewRewindBuffer(runner coreRunner) *RewindBuffer {
+	return newRewindBuffer(runner, rewindBudgetBytes)
+}
+
+func newRewindBuffer(runner coreRunner, budget int) *RewindBuffer {
+	rw := &RewindBuffer{
+		runner:    runner,
+		buf:       make([]byte, budget),
+		entries:   make([]rewindEntry, rewindEntryCapacity),
+		freeSlots: make(chan int, rewindPoolSize),
+		queue:     make(chan rewindCapture, rewindPoolSize),
+		stopped:   make(chan struct{}),
+	}
+	rw.allocate(int(runner.SerializeSize()))
+	for i := range rewindPoolSize {
+		rw.freeSlots <- i
+	}
+	go rw.work()
+	return rw
+}
+
+// allocate (re)builds every state-sized buffer under the lock. It is called
+// with no captures in flight.
+func (rw *RewindBuffer) allocate(size int) {
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	rw.stateSize = size
+	rw.pool = make([][]byte, rewindPoolSize)
+	for i := range rw.pool {
+		rw.pool[i] = make([]byte, size)
+	}
+	rw.prevEnc = make([]byte, size)
+	rw.prevDec = make([]byte, size)
+	rw.xorRef = make([]byte, size)
+	rw.delta = make([]byte, size)
+	rw.scratch = make([]byte, lz4.CompressBlockBound(size))
+}
+
+func (rw *RewindBuffer) work() {
+	defer close(rw.stopped)
+	for cap := range rw.queue {
+		rw.encode(cap)
+	}
+}
+
+// Capture serializes the current core state into a free pool slot and queues
+// it for compression. Call on the emulation goroutine after core.Run.
+func (rw *RewindBuffer) Capture() {
+	// Cores may report a new size before their first run or mid-session
+	// (e.g. mgba); (re)build the buffers whenever the size drifts.
+	if size := int(rw.runner.SerializeSize()); size != rw.stateSize {
+		rw.Drain()
+		rw.Reset()
+		rw.allocate(size)
+	}
+	if rw.stateSize == 0 {
+		return
+	}
+
+	slot := <-rw.freeSlots // blocks until the worker frees one; bounded by pool depth
+	rw.mu.Lock()
+	rw.inFlight++
+	rw.mu.Unlock()
+	if err := rw.runner.SerializeInto(rw.pool[slot]); err != nil {
+		rw.release(slot)
+		return
+	}
+	rw.queue <- rewindCapture{slot: slot, gen: rw.gen.Load()}
+}
+
+func (rw *RewindBuffer) release(slot int) {
+	rw.mu.Lock()
+	rw.inFlight--
+	rw.mu.Unlock()
+	rw.freeSlots <- slot
+}
+
+// encode compresses one queued capture and commits it. Captures invalidated
+// by a Reset are discarded instead of committed.
+func (rw *RewindBuffer) encode(cap rewindCapture) {
+	defer rw.release(cap.slot)
+
+	// Snapshot the anchor under the lock, then compress lock-free: delta,
+	// scratch and xorRef are worker-private.
+	rw.mu.Lock()
+	keyframe := cap.gen != rw.gen.Load() || !rw.hasPrevEnc || rw.stateSize == 0
+	if !keyframe {
+		copy(rw.xorRef, rw.prevEnc)
+	}
+	rw.mu.Unlock()
+
+	src := rw.pool[cap.slot]
+	plain := src
+	if !keyframe {
+		xorInto(rw.delta, src, rw.xorRef)
+		plain = rw.delta
+	}
+	n, err := rw.compressor.CompressBlock(plain, rw.scratch)
+	if err != nil || n <= 0 {
+		// CompressBlockBound-sized destinations always fit; treat any failure
+		// as a dropped capture.
+		return
+	}
+
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	if cap.gen != rw.gen.Load() {
+		return // invalidated by Reset while compressing
+	}
+	if !rw.commitLocked(rw.scratch[:n], keyframe) {
+		return
+	}
+	if keyframe {
+		copy(rw.prevEnc, src)
+	} else {
+		xorInto(rw.prevEnc, rw.prevEnc, rw.delta) // anchor advances to src
+	}
+	rw.hasPrevEnc = true
+	rw.reseed = true
+}
+
+// commitLocked writes data contiguously at head, evicting oldest entries
+// until it fits. It reports whether the data was committed.
+func (rw *RewindBuffer) commitLocked(data []byte, keyframe bool) bool {
+	size := len(data)
+	if size > len(rw.buf) {
+		return false
+	}
+	for {
+		if rw.entryCount == 0 {
+			rw.head, rw.tail = 0, 0
+			break
+		}
+		if rw.entryCount < len(rw.entries) && rw.freeBytesLocked() > size && rw.head+size <= len(rw.buf) {
+			break
+		}
+		rw.dropOldestLocked()
+	}
+	copy(rw.buf[rw.head:], data)
+	rw.entries[rw.entryHead] = rewindEntry{offset: rw.head, size: size, isKeyframe: keyframe}
+	rw.entryHead = (rw.entryHead + 1) % len(rw.entries)
+	rw.entryCount++
+	rw.head = (rw.head + size) % len(rw.buf)
+	return true
+}
+
+func (rw *RewindBuffer) freeBytesLocked() int {
+	if rw.entryCount == 0 {
+		return len(rw.buf)
+	}
+	if rw.head >= rw.tail {
+		return len(rw.buf) - (rw.head - rw.tail)
+	}
+	return rw.tail - rw.head
+}
+
+func (rw *RewindBuffer) dropOldestLocked() bool {
+	if rw.entryCount == 0 {
+		return false
+	}
+	e := rw.entries[rw.entryTail]
+	rw.entryTail = (rw.entryTail + 1) % len(rw.entries)
+	rw.entryCount--
+	rw.tail = (rw.tail + e.size) % len(rw.buf)
+	if rw.entryCount == 0 {
+		rw.head, rw.tail = 0, 0
+		rw.entryHead, rw.entryTail = 0, 0
+	}
+	return true
+}
+
+// popNewestLocked removes and returns the newest entry.
+func (rw *RewindBuffer) popNewestLocked() (rewindEntry, bool) {
+	if rw.entryCount == 0 {
+		return rewindEntry{}, false
+	}
+	idx := (rw.entryHead - 1 + len(rw.entries)) % len(rw.entries)
+	e := rw.entries[idx]
+	rw.entryHead = idx
+	rw.entryCount--
+	rw.head = (rw.head - e.size + len(rw.buf)) % len(rw.buf)
+	if rw.entryCount == 0 {
+		rw.head, rw.tail = 0, 0
+		rw.entryHead, rw.entryTail = 0, 0
+	}
+	return e, true
+}
+
+// StepBack restores the newest buffered state into the core and reports
+// whether a state was available. Call on the emulation goroutine; follow with
+// core.Run to render the restored frame.
+func (rw *RewindBuffer) StepBack() bool {
+	for {
+		rw.mu.Lock()
+		if rw.reseed && rw.hasPrevEnc {
+			copy(rw.prevDec, rw.prevEnc)
+			rw.hasPrevDec = true
+		}
+		entry, ok := rw.popNewestLocked()
+		if !ok {
+			rw.mu.Unlock()
+			return false
+		}
+		rw.reseed = false
+		n, err := lz4.UncompressBlock(rw.buf[entry.offset:entry.offset+entry.size], rw.delta)
+		rw.mu.Unlock()
+
+		if err != nil || n != rw.stateSize {
+			continue // corrupt entry: drop it and try the next one older
+		}
+		if entry.isKeyframe || !rw.hasPrevDec {
+			// Keyframes are exact states. A delta without a reference is
+			// treated as a full state, matching the reference fallback.
+			copy(rw.prevDec, rw.delta)
+			rw.hasPrevDec = true
+		} else {
+			// state_(N-1) = delta XOR state_N, decoded in place.
+			xorInto(rw.prevDec, rw.prevDec, rw.delta)
+		}
+		if err := rw.runner.Unserialize(rw.prevDec, uint(rw.stateSize)); err != nil {
+			rw.mu.Lock()
+			rw.dropOldestLocked()
+			rw.mu.Unlock()
+			return false
+		}
+		return true
+	}
+}
+
+// SyncEncoder re-anchors the encoder to the last decoded state after a rewind
+// walk. The walk endpoint is exactly the source state of the next unpopped
+// entry, so the remaining history stays decodeable.
+func (rw *RewindBuffer) SyncEncoder() {
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	if rw.hasPrevDec {
+		copy(rw.prevEnc, rw.prevDec)
+		rw.hasPrevEnc = true
+	}
+	rw.reseed = true
+}
+
+// Reset drops all buffered history; the next capture becomes a keyframe.
+func (rw *RewindBuffer) Reset() {
+	rw.gen.Add(1)
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	rw.head, rw.tail = 0, 0
+	rw.entryHead, rw.entryTail, rw.entryCount = 0, 0, 0
+	rw.hasPrevEnc = false
+	rw.hasPrevDec = false
+	rw.reseed = true
+}
+
+// Drain waits until every queued capture has been committed or discarded.
+// Rewind walks call it before their first step so no commit can land mid-walk
+// and break the decode chain.
+func (rw *RewindBuffer) Drain() {
+	for {
+		rw.mu.Lock()
+		n := rw.inFlight
+		rw.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		time.Sleep(500 * time.Microsecond)
+	}
+}
+
+// Close stops the worker after draining any queued captures.
+func (rw *RewindBuffer) Close() {
+	if rw.queue == nil {
+		return
+	}
+	close(rw.queue)
+	<-rw.stopped
+}
+
+// xorInto sets dst[i] = a[i] ^ b[i]; a and b may alias dst.
+func xorInto(dst, a, b []byte) {
+	i := 0
+	for ; i+8 <= len(dst); i += 8 {
+		x := binary.LittleEndian.Uint64(a[i:]) ^ binary.LittleEndian.Uint64(b[i:])
+		binary.LittleEndian.PutUint64(dst[i:], x)
+	}
+	for ; i < len(dst); i++ {
+		dst[i] = a[i] ^ b[i]
+	}
+}
+
+// --- Savestate slots ---
+
+// SavestateSlot describes one savestate slot of a game.
+type SavestateSlot struct {
+	Slot         int
+	Exists       bool
+	HasThumbnail bool
+	ModTime      time.Time
+}
+
+const (
+	stateMagic      = "MNST"
+	stateVersion    = 1
+	stateHeaderSize = 16
+)
+
+// Savestate files are a fixed 16-byte header followed by one LZ4 block:
+// magic "MNST", version byte, 3 reserved bytes, LE u32 raw size, 4 reserved.
+
+func stateFilePath(saveDir, title string, slot int) string {
+	return filepath.Join(saveDir, fmt.Sprintf("%s.st%d", title, slot))
+}
+
+func thumbnailPath(saveDir, title string, slot int) string {
+	return filepath.Join(saveDir, fmt.Sprintf("%s.st%d.png", title, slot))
+}
+
+// FindSavestates scans saveDir for the savestate slots of title. The returned
+// slice always has savestateSlotCount entries, indexed by slot. Entries are
+// parsed by prefix rather than globbed: titles routinely contain glob
+// metacharacters.
+func FindSavestates(saveDir, title string) []SavestateSlot {
+	slots := make([]SavestateSlot, savestateSlotCount)
+	for i := range slots {
+		slots[i].Slot = i
+	}
+	entries, err := os.ReadDir(saveDir)
+	if err != nil {
+		return slots
+	}
+	prefix := title + ".st"
+	for _, e := range entries {
+		name := e.Name()
+		isThumb := strings.HasSuffix(name, ".png")
+		rest := strings.TrimSuffix(name, ".png")
+		if !strings.HasPrefix(rest, prefix) {
+			continue
+		}
+		num := rest[len(prefix):]
+		if num == "" || num[0] < '0' || num[0] > '9' {
+			continue
+		}
+		slot, err := strconv.Atoi(num)
+		if err != nil || slot >= savestateSlotCount {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if isThumb {
+			slots[slot].HasThumbnail = true
+			continue
+		}
+		slots[slot].Exists = true
+		slots[slot].ModTime = info.ModTime()
+	}
+	return slots
+}
+
+// newestSavestate returns the most recently written existing slot, or nil
+// when the game has no savestates.
+func newestSavestate(slots []SavestateSlot) *SavestateSlot {
+	var newest *SavestateSlot
+	for i := range slots {
+		s := &slots[i]
+		if !s.Exists {
+			continue
+		}
+		if newest == nil || s.ModTime.After(newest.ModTime) {
+			newest = s
+		}
+	}
+	return newest
+}
+
+// writeStateFile stores a serialized core state compressed behind the header,
+// written to a temp file and renamed for crash-safe commits.
+func writeStateFile(path string, raw []byte) error {
+	payload := make([]byte, stateHeaderSize+lz4.CompressBlockBound(len(raw)))
+	var c lz4.Compressor
+	n, err := c.CompressBlock(raw, payload[stateHeaderSize:])
+	if err != nil {
+		return fmt.Errorf("compress state: %w", err)
+	}
+	copy(payload[:], stateMagic)
+	payload[4] = stateVersion
+	binary.LittleEndian.PutUint32(payload[8:12], uint32(len(raw)))
+
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, payload[:stateHeaderSize+n], 0644); err != nil {
+		return fmt.Errorf("write state %s: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("commit state %s: %w", path, err)
+	}
+	return nil
+}
+
+// readStateFile loads and decompresses a state file, trusting the stored raw
+// size so cores whose reported serialize size drifts still load.
+func readStateFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read state %s: %w", path, err)
+	}
+	if len(data) < stateHeaderSize || string(data[:4]) != stateMagic {
+		return nil, fmt.Errorf("not a minime savestate: %s", path)
+	}
+	if data[4] != stateVersion {
+		return nil, fmt.Errorf("unsupported savestate version %d in %s", data[4], path)
+	}
+	raw := make([]byte, binary.LittleEndian.Uint32(data[8:12]))
+	if _, err := lz4.UncompressBlock(data[stateHeaderSize:], raw); err != nil {
+		return nil, fmt.Errorf("decompress state %s: %w", path, err)
+	}
+	return raw, nil
+}
+
+// scaleThumbnail downscales a rendered frame into a letterboxed thumbnail
+// canvas with nearest-neighbor sampling.
+func scaleThumbnail(f Frame) *image.RGBA {
+	if f.Width <= 0 || f.Height <= 0 || len(f.RGBA) < f.Width*f.Height*4 {
+		return nil
+	}
+	img := image.NewRGBA(image.Rect(0, 0, thumbnailWidth, thumbnailHeight))
+	draw.Draw(img, img.Bounds(), image.NewUniform(color.RGBA{0, 0, 0, 255}), image.Point{}, draw.Src)
+
+	scale := min(float64(thumbnailWidth)/float64(f.Width), float64(thumbnailHeight)/float64(f.Height))
+	w := max(1, int(float64(f.Width)*scale))
+	h := max(1, int(float64(f.Height)*scale))
+	ox := (thumbnailWidth - w) / 2
+	oy := (thumbnailHeight - h) / 2
+	for y := range h {
+		sy := min(f.Height-1, int(float64(y)/scale))
+		src := f.RGBA[sy*f.Width*4:]
+		for x := range w {
+			sx := min(f.Width-1, int(float64(x)/scale))
+			off := sx * 4
+			img.SetRGBA(ox+x, oy+y, color.RGBA{src[off], src[off+1], src[off+2], 255})
+		}
+	}
+	return img
+}
+
+// writeThumbnail encodes a frame's thumbnail as PNG.
+func writeThumbnail(path string, f Frame) error {
+	img := scaleThumbnail(f)
+	if img == nil {
+		return errors.New("no rendered frame to capture")
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return fmt.Errorf("encode thumbnail: %w", err)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0644); err != nil {
+		return fmt.Errorf("write thumbnail %s: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("commit thumbnail %s: %w", path, err)
+	}
+	return nil
+}
+
+// loadThumbnail decodes a slot's thumbnail PNG.
+func loadThumbnail(path string) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return nil, fmt.Errorf("decode thumbnail %s: %w", path, err)
+	}
+	return img, nil
+}
+
+// --- Frame controller ---
+
+// FrameConfig carries the dependencies of a new FrameController.
+type FrameConfig struct {
+	Core     coreRunner
+	Input    *InputService
+	Audio    *AudioBuffer
+	Player   *oto.Player
+	FPS      float64
+	Title    string
+	SaveDir  string
+	Snapshot func() Frame // latest rendered frame for thumbnails
+}
+
+// FrameController drives the per-tick frame flow for a running game: core
+// runs, fast-forward and rewind holds, and savestate operations. All state is
+// owned by the emulation goroutine except the rewind worker.
+type FrameController struct {
+	core     coreRunner
+	input    *InputService
+	audio    *AudioBuffer
+	player   *oto.Player
+	snapshot func() Frame
+
+	fps     float64
+	title   string
+	saveDir string
+
+	rewind *RewindBuffer
+	tick   int
+
+	ffHold     bool
+	rewindHold bool
+	stepPause  int // ticks remaining before the next rewind step
+}
+
+// NewFrameController builds the frame-flow controller for a running game.
+func NewFrameController(cfg FrameConfig) *FrameController {
+	return &FrameController{
+		core:     cfg.Core,
+		input:    cfg.Input,
+		audio:    cfg.Audio,
+		player:   cfg.Player,
+		snapshot: cfg.Snapshot,
+		fps:      cfg.FPS,
+		title:    cfg.Title,
+		saveDir:  cfg.SaveDir,
+		rewind:   NewRewindBuffer(cfg.Core),
+	}
+}
+
+// SetFPS updates the core refresh rate used to restore TPS after
+// fast-forward.
+func (fc *FrameController) SetFPS(fps float64) {
+	fc.fps = fps
+}
+
+// FastForwarding reports whether the fast-forward hold is engaged. Cores may
+// query it through ENVIRONMENT_GET_FASTFORWARDING.
+func (fc *FrameController) FastForwarding() bool {
+	return fc.ffHold
+}
+
+// Tick advances one emulation frame: it runs the core (or steps rewind back)
+// according to the Menu+L1/R1 holds and captures rewind states at the
+// cadence.
+func (fc *FrameController) Tick() {
+	rewindHeld, ffHeld := holdKeys(fc.rawMask())
+
+	if rewindHeld {
+		fc.enterRewind()
+		fc.stepRewind()
+		return
+	}
+	fc.exitRewind()
+
+	if ffHeld {
+		fc.enterFastForward()
+		fc.runFrame()
+		return
+	}
+	fc.exitFastForward()
+	fc.runFrame()
+}
+
+func (fc *FrameController) rawMask() uint32 {
+	if fc.input == nil {
+		return 0
+	}
+	return fc.input.RawState()
+}
+
+// holdKeys reports the active hold-mode hotkeys: Menu+R1 rewinds, Menu+L1
+// fast-forwards. The holds are mutually exclusive; rewind wins when both are
+// held.
+func holdKeys(mask uint32) (rewindHeld, ffHeld bool) {
+	if mask&(1<<ActionMenu) == 0 {
+		return false, false
+	}
+	rewindHeld = mask&(1<<DeviceIDJoypadR) != 0
+	ffHeld = !rewindHeld && mask&(1<<DeviceIDJoypadL) != 0
+	return rewindHeld, ffHeld
+}
+
+func (fc *FrameController) runFrame() {
+	fc.core.Run()
+	fc.tick++
+	if fc.tick >= rewindCadenceFrames {
+		fc.tick = 0
+		fc.rewind.Capture()
+	}
+}
+
+func (fc *FrameController) enterFastForward() {
+	if fc.ffHold {
+		return
+	}
+	fc.ffHold = true
+	if fc.fps > 0 {
+		ebiten.SetTPS(int(fc.fps * fastForwardSpeed))
+	}
+	fc.pauseAudio()
+}
+
+func (fc *FrameController) exitFastForward() {
+	if !fc.ffHold {
+		return
+	}
+	fc.ffHold = false
+	if fc.fps > 0 {
+		ebiten.SetTPS(int(fc.fps + 0.5))
+	}
+	fc.flushAudio()
+}
+
+func (fc *FrameController) enterRewind() {
+	if fc.rewindHold {
+		return
+	}
+	fc.rewindHold = true
+	// The newest buffered state is already a cadence behind; step immediately.
+	fc.stepPause = rewindCadenceFrames - 1
+	// No commit may land mid-walk or the decode chain would break.
+	fc.rewind.Drain()
+	fc.pauseAudio()
+}
+
+func (fc *FrameController) exitRewind() {
+	if !fc.rewindHold {
+		return
+	}
+	fc.rewindHold = false
+	fc.rewind.SyncEncoder()
+	fc.flushAudio()
+}
+
+// stepRewind steps back one buffered state per playback cadence, holding the
+// current frame between steps so rewind plays at native speed.
+func (fc *FrameController) stepRewind() {
+	fc.stepPause++
+	if fc.stepPause < rewindCadenceFrames {
+		return
+	}
+	fc.stepPause = 0
+	if fc.rewind.StepBack() {
+		fc.core.Run() // render the restored state's frame
+	}
+}
+
+// OnPause clears any active fast-forward or rewind hold. The caller owns TPS
+// and audio playback while paused (menu, suspend).
+func (fc *FrameController) OnPause() {
+	fc.ffHold = false
+	fc.rewindHold = false
+	fc.flushAudio()
+}
+
+// Close stops the rewind capture worker.
+func (fc *FrameController) Close() {
+	if fc.rewind != nil {
+		fc.rewind.Close()
+	}
+}
+
+func (fc *FrameController) pauseAudio() {
+	if fc.player != nil {
+		fc.player.Pause()
+	}
+}
+
+// flushAudio drops buffered samples so stale audio from a hold never plays,
+// then resumes playback.
+func (fc *FrameController) flushAudio() {
+	if fc.player != nil {
+		fc.player.Pause()
+	}
+	if fc.audio != nil {
+		fc.audio.Reset()
+	}
+	if fc.player != nil {
+		fc.player.Play()
+	}
+}
+
+// --- Savestate backend ---
+
+// SaveSavestate serializes the core into the next auto-rotated slot and
+// captures a thumbnail, returning the slot used. Slots iterate forward so the
+// latest save is never overwritten.
+func (fc *FrameController) SaveSavestate() (int, error) {
+	slot := 0
+	if newest := newestSavestate(fc.Slots()); newest != nil {
+		slot = (newest.Slot + 1) % savestateSlotCount
+	}
+	raw := make([]byte, fc.core.SerializeSize())
+	if err := fc.core.SerializeInto(raw); err != nil {
+		return slot, fmt.Errorf("serialize state: %w", err)
+	}
+	if err := writeStateFile(stateFilePath(fc.saveDir, fc.title, slot), raw); err != nil {
+		return slot, err
+	}
+	if fc.snapshot != nil {
+		if err := writeThumbnail(thumbnailPath(fc.saveDir, fc.title, slot), fc.snapshot()); err != nil {
+			return slot, fmt.Errorf("capture thumbnail: %w", err)
+		}
+	}
+	return slot, nil
+}
+
+// LoadSavestate restores a slot into the core and resets the rewind buffer.
+func (fc *FrameController) LoadSavestate(slot int) error {
+	if slot < 0 || slot >= savestateSlotCount {
+		return fmt.Errorf("savestate slot %d out of range", slot)
+	}
+	raw, err := readStateFile(stateFilePath(fc.saveDir, fc.title, slot))
+	if err != nil {
+		return err
+	}
+	if err := fc.core.Unserialize(raw, uint(len(raw))); err != nil {
+		return fmt.Errorf("restore savestate slot %d: %w", slot, err)
+	}
+	fc.rewind.Reset()
+	fc.flushAudio()
+	return nil
+}
+
+// DeleteSavestate removes a slot's state and thumbnail.
+func (fc *FrameController) DeleteSavestate(slot int) error {
+	if slot < 0 || slot >= savestateSlotCount {
+		return fmt.Errorf("savestate slot %d out of range", slot)
+	}
+	for _, path := range []string{
+		stateFilePath(fc.saveDir, fc.title, slot),
+		thumbnailPath(fc.saveDir, fc.title, slot),
+	} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("delete %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// Slots reports the savestate slots of the running game.
+func (fc *FrameController) Slots() []SavestateSlot {
+	return FindSavestates(fc.saveDir, fc.title)
+}
+
+// Thumbnail decodes a slot's thumbnail, if present.
+func (fc *FrameController) Thumbnail(slot int) (image.Image, bool) {
+	if slot < 0 || slot >= savestateSlotCount {
+		return nil, false
+	}
+	img, err := loadThumbnail(thumbnailPath(fc.saveDir, fc.title, slot))
+	if err != nil {
+		return nil, false
+	}
+	return img, true
+}

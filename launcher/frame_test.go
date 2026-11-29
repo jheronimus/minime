@@ -1,0 +1,555 @@
+package main
+
+import (
+	"bytes"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+)
+
+// stubCore is an in-memory coreRunner for frame-flow tests.
+type stubCore struct {
+	state []byte
+	runs  int
+	unser int
+}
+
+func (c *stubCore) Run() { c.runs++ }
+
+func (c *stubCore) SerializeSize() uint { return uint(len(c.state)) }
+
+func (c *stubCore) SerializeInto(buf []byte) error {
+	copy(buf, c.state)
+	return nil
+}
+
+func (c *stubCore) Unserialize(data []byte, size uint) error {
+	copy(c.state, data)
+	c.unser++
+	return nil
+}
+
+// captureInto serializes state into the buffer and waits for the worker to
+// commit it, so tests observe a deterministic ring contents.
+func captureInto(rw *RewindBuffer, state []byte) {
+	core := rw.runner.(*stubCore)
+	core.state = append([]byte(nil), state...)
+	rw.Capture()
+	rw.Drain()
+}
+
+func TestRewindBufferRoundTrip(t *testing.T) {
+	core := &stubCore{state: make([]byte, 4096)}
+	rw := NewRewindBuffer(core)
+	defer rw.Close()
+
+	var states [][]byte
+	for i := range 25 {
+		s := make([]byte, 4096)
+		s[0] = byte(i)
+		s[100+i] = byte(i * 7)
+		states = append(states, s)
+		captureInto(rw, s)
+	}
+
+	// Newest entry encodes S24 as a delta from S23, so walking back yields
+	// S23, S22, ... down to S0 (the keyframe pop re-lands on S0).
+	for want := 23; want >= 0; want-- {
+		if !rw.StepBack() {
+			t.Fatalf("StepBack %d: expected state, buffer empty", want)
+		}
+		if got := core.state[0]; got != byte(want) {
+			t.Fatalf("StepBack %d: restored state tag %d", want, got)
+		}
+	}
+	if !rw.StepBack() {
+		t.Fatal("expected keyframe pop after walking to S0")
+	}
+	if core.state[0] != 0 {
+		t.Fatalf("keyframe pop restored tag %d, want 0", core.state[0])
+	}
+	if rw.StepBack() {
+		t.Fatal("expected buffer exhausted")
+	}
+}
+
+func TestRewindBufferEviction(t *testing.T) {
+	core := &stubCore{}
+	rw := newRewindBuffer(core, 4096)
+	defer rw.Close()
+
+	// fillIncompressible writes a deterministic xorshift pattern: entries
+	// never shrink below ~state size, so the tiny budget forces eviction.
+	fillIncompressible := func(s []byte, seed uint64) {
+		for j := range s {
+			seed ^= seed << 13
+			seed ^= seed >> 7
+			seed ^= seed << 17
+			s[j] = byte(seed)
+		}
+	}
+
+	for i := range 100 {
+		s := make([]byte, 1024)
+		fillIncompressible(s, 0x9E3779B97F4A7C15+uint64(i))
+		s[0] = byte(i)
+		captureInto(rw, s)
+	}
+
+	// Walk back and verify every restored state is strictly older than the
+	// previous one, matching the pushed suffix.
+	prevTag := byte(100)
+	for rw.StepBack() {
+		tag := core.state[0]
+		if tag >= prevTag {
+			t.Fatalf("restored tag %d not older than previous %d", tag, prevTag)
+		}
+		prevTag = tag
+	}
+	if prevTag == 100 {
+		t.Fatal("eviction emptied the whole ring")
+	}
+}
+
+func TestRewindBufferResumeAfterWalk(t *testing.T) {
+	core := &stubCore{state: make([]byte, 4096)}
+	rw := NewRewindBuffer(core)
+	defer rw.Close()
+
+	for i := range 10 {
+		s := make([]byte, 4096)
+		s[0] = byte(i)
+		captureInto(rw, s)
+	}
+
+	// Walk back three entries: E9→S8, E8→S7, E7→S6.
+	for _, want := range []byte{8, 7, 6} {
+		if !rw.StepBack() {
+			t.Fatalf("walk: expected state %d", want)
+		}
+		if core.state[0] != want {
+			t.Fatalf("walk: restored tag %d, want %d", core.state[0], want)
+		}
+	}
+
+	// Forward playback re-anchors the encoder to the walk endpoint (S6);
+	// new captures delta against it and the chain stays decodeable across
+	// the resume boundary, re-joining the untouched older history.
+	rw.SyncEncoder()
+	for i := 10; i <= 12; i++ {
+		s := make([]byte, 4096)
+		s[0] = byte(i)
+		captureInto(rw, s)
+	}
+
+	want := []byte{11, 10, 6, 5, 4, 3, 2, 1, 0}
+	for _, w := range want {
+		if !rw.StepBack() {
+			t.Fatalf("resume walk: expected state %d", w)
+		}
+		if core.state[0] != w {
+			t.Fatalf("resume walk: restored tag %d, want %d", core.state[0], w)
+		}
+	}
+	// The keyframe E0 pop re-lands on S0 before the buffer is exhausted.
+	if !rw.StepBack() {
+		t.Fatal("expected keyframe pop")
+	}
+	if rw.StepBack() {
+		t.Fatal("expected buffer exhausted")
+	}
+}
+
+func TestRewindBufferResetInvalidatesQueued(t *testing.T) {
+	core := &stubCore{state: make([]byte, 4096)}
+	rw := NewRewindBuffer(core)
+	defer rw.Close()
+
+	old := make([]byte, 4096)
+	old[0] = 200
+	core.state = old
+	rw.Capture() // queued, not yet committed
+
+	rw.Reset()
+
+	fresh := make([]byte, 4096)
+	fresh[0] = 42
+	captureInto(rw, fresh)
+
+	if !rw.StepBack() {
+		t.Fatal("expected post-reset state")
+	}
+	if core.state[0] != 42 {
+		t.Fatalf("stale pre-reset capture committed: tag %d", core.state[0])
+	}
+	if rw.StepBack() {
+		t.Fatal("expected buffer exhausted after reset")
+	}
+}
+
+func TestStateFileRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "game.st0")
+	raw := make([]byte, 3000)
+	seed := uint64(0x1234567890ABCDEF)
+	for i := range raw {
+		seed ^= seed << 13
+		seed ^= seed >> 7
+		seed ^= seed << 17
+		raw[i] = byte(seed)
+	}
+	if err := writeStateFile(path, raw); err != nil {
+		t.Fatalf("writeStateFile: %v", err)
+	}
+	got, err := readStateFile(path)
+	if err != nil {
+		t.Fatalf("readStateFile: %v", err)
+	}
+	if string(got) != string(raw) {
+		t.Fatal("round trip mismatch")
+	}
+
+	// Garbage and truncated files must be rejected, not crash.
+	bad := filepath.Join(t.TempDir(), "bad.st0")
+	if err := os.WriteFile(bad, []byte("not a state at all"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readStateFile(bad); err == nil {
+		t.Fatal("expected error for garbage state file")
+	}
+	trunc := filepath.Join(t.TempDir(), "trunc.st0")
+	if err := os.WriteFile(trunc, raw[:8], 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readStateFile(trunc); err == nil {
+		t.Fatal("expected error for truncated state file")
+	}
+}
+
+func TestFindSavestates(t *testing.T) {
+	dir := t.TempDir()
+	title := "[Gambette] (Europe) v1.0" // glob metacharacters must not matter
+	for _, name := range []string{
+		title + ".st2",
+		title + ".st5",
+		title + ".st5.png",
+		title + ".st99",   // out of range
+		title + ".stX",    // not numeric
+		title + ".st.tmp", // interrupted write
+		"other.st1",       // different game
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	slots := FindSavestates(dir, title)
+	if len(slots) != savestateSlotCount {
+		t.Fatalf("expected %d slots, got %d", savestateSlotCount, len(slots))
+	}
+	if !slots[2].Exists || slots[2].HasThumbnail {
+		t.Errorf("slot 2: %+v", slots[2])
+	}
+	if !slots[5].Exists || !slots[5].HasThumbnail {
+		t.Errorf("slot 5: %+v", slots[5])
+	}
+	if slots[0].Exists || slots[7].Exists {
+		t.Error("unexpected occupied slots")
+	}
+
+	newest := newestSavestate(slots)
+	if newest == nil {
+		t.Fatal("expected a newest slot")
+	}
+	// st5 was written last.
+	if err := os.Chtimes(filepath.Join(dir, title+".st2"), time.Now().Add(-time.Minute), time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	slots = FindSavestates(dir, title)
+	if newest := newestSavestate(slots); newest == nil || newest.Slot != 5 {
+		t.Fatalf("expected newest slot 5, got %+v", newest)
+	}
+}
+
+func TestSavestateSlotRotation(t *testing.T) {
+	dir := t.TempDir()
+	core := &stubCore{state: []byte{1, 2, 3, 4}}
+	snapshot := func() Frame {
+		rgba := make([]byte, 4*4*4)
+		for i := 3; i < len(rgba); i += 4 {
+			rgba[i] = 255
+		}
+		return Frame{Width: 4, Height: 4, RGBA: rgba}
+	}
+	fc := NewFrameController(FrameConfig{
+		Core: core, Title: "Rotation Game", SaveDir: dir, Snapshot: snapshot,
+	})
+	defer fc.Close()
+
+	// Pre-existing states: st3 older, st5 newest.
+	old := filepath.Join(dir, "Rotation Game.st3")
+	if err := os.WriteFile(old, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(old, time.Now().Add(-time.Hour), time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStateFile(filepath.Join(dir, "Rotation Game.st5"), core.state); err != nil {
+		t.Fatal(err)
+	}
+
+	slot, err := fc.SaveSavestate()
+	if err != nil {
+		t.Fatalf("SaveSavestate: %v", err)
+	}
+	if slot != 6 {
+		t.Fatalf("expected auto slot 6 after newest st5, got %d", slot)
+	}
+	if _, err := os.Stat(stateFilePath(dir, "Rotation Game", 6)); err != nil {
+		t.Fatalf("state file missing: %v", err)
+	}
+	if _, err := os.Stat(thumbnailPath(dir, "Rotation Game", 6)); err != nil {
+		t.Fatalf("thumbnail missing: %v", err)
+	}
+
+	if slot, _ = fc.SaveSavestate(); slot != 7 {
+		t.Fatalf("expected auto slot 7, got %d", slot)
+	}
+	if slot, _ = fc.SaveSavestate(); slot != 0 {
+		t.Fatalf("expected wrap-around to slot 0, got %d", slot)
+	}
+
+	// Loading restores the exact serialized bytes.
+	if err := fc.LoadSavestate(5); err != nil {
+		t.Fatalf("LoadSavestate: %v", err)
+	}
+	if core.unser == 0 {
+		t.Fatal("expected Unserialize call on load")
+	}
+
+	// Deleting removes both files.
+	if err := fc.DeleteSavestate(6); err != nil {
+		t.Fatalf("DeleteSavestate: %v", err)
+	}
+	if _, err := os.Stat(stateFilePath(dir, "Rotation Game", 6)); !os.IsNotExist(err) {
+		t.Fatal("state file still present after delete")
+	}
+	if _, err := os.Stat(thumbnailPath(dir, "Rotation Game", 6)); !os.IsNotExist(err) {
+		t.Fatal("thumbnail still present after delete")
+	}
+}
+
+func TestScaleThumbnail(t *testing.T) {
+	// 4:3 source fills the 4:3 canvas exactly.
+	frame := Frame{Width: 320, Height: 240, RGBA: make([]byte, 320*240*4)}
+	for i := range frame.RGBA {
+		frame.RGBA[i] = 200
+	}
+	img := scaleThumbnail(frame)
+	if img == nil {
+		t.Fatal("expected thumbnail")
+	}
+	if r, g, b, a := img.At(0, 0).RGBA(); r>>8 != 200 || g>>8 != 200 || b>>8 != 200 || a>>8 != 255 {
+		t.Fatalf("corner pixel should be sampled frame data, got %v", color.RGBAModel.Convert(img.At(0, 0)))
+	}
+
+	// Wider source letterboxes top and bottom.
+	wide := Frame{Width: 400, Height: 240, RGBA: make([]byte, 400*240*4)}
+	for i := range wide.RGBA {
+		wide.RGBA[i] = 200
+	}
+	img = scaleThumbnail(wide)
+	if r, g, b, a := img.At(0, 0).RGBA(); r != 0 || g != 0 || b != 0 || a>>8 != 255 {
+		t.Fatalf("letterbox pixel should be opaque black, got %v", color.RGBAModel.Convert(img.At(0, 0)))
+	}
+	if r, _, _, _ := img.At(0, 12).RGBA(); r>>8 != 200 {
+		t.Fatalf("first content row should sample the frame, got %v", color.RGBAModel.Convert(img.At(0, 12)))
+	}
+
+	if scaleThumbnail(Frame{}) != nil {
+		t.Fatal("empty frame should yield no thumbnail")
+	}
+}
+
+func TestThumbnailEncodeDecode(t *testing.T) {
+	frame := Frame{Width: 8, Height: 8, RGBA: make([]byte, 8*8*4)}
+	for i := range frame.RGBA {
+		frame.RGBA[i] = 90
+	}
+	path := filepath.Join(t.TempDir(), "game.st0.png")
+	if err := writeThumbnail(path, frame); err != nil {
+		t.Fatalf("writeThumbnail: %v", err)
+	}
+	img, err := loadThumbnail(path)
+	if err != nil {
+		t.Fatalf("loadThumbnail: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != thumbnailWidth || b.Dy() != thumbnailHeight {
+		t.Fatalf("thumbnail size %dx%d, want %dx%d", b.Dx(), b.Dy(), thumbnailWidth, thumbnailHeight)
+	}
+
+	// Encoded content must be a valid PNG even when read independently.
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := png.Decode(f); err != nil {
+		t.Fatalf("png.Decode: %v", err)
+	}
+}
+
+func TestHoldKeys(t *testing.T) {
+	if rewind, ff := holdKeys(0); rewind || ff {
+		t.Fatalf("no menu: rewind=%v ff=%v", rewind, ff)
+	}
+	if rewind, ff := holdKeys(1 << ActionMenu); rewind || ff {
+		t.Fatalf("menu only: rewind=%v ff=%v", rewind, ff)
+	}
+	if rewind, ff := holdKeys((1 << ActionMenu) | (1 << DeviceIDJoypadR)); !rewind || ff {
+		t.Fatalf("menu+R1: rewind=%v ff=%v", rewind, ff)
+	}
+	if rewind, ff := holdKeys((1 << ActionMenu) | (1 << DeviceIDJoypadL)); rewind || !ff {
+		t.Fatalf("menu+L1: rewind=%v ff=%v", rewind, ff)
+	}
+	if rewind, ff := holdKeys((1 << ActionMenu) | (1 << DeviceIDJoypadL) | (1 << DeviceIDJoypadR)); !rewind || ff {
+		t.Fatalf("both held: rewind must win, got rewind=%v ff=%v", rewind, ff)
+	}
+}
+
+func TestFrameControllerRewindTick(t *testing.T) {
+	core := &stubCore{state: make([]byte, 256)}
+	fc := NewFrameController(FrameConfig{Core: core, Title: "Tick", SaveDir: t.TempDir()})
+	defer fc.Close()
+
+	// Three cadences of frames: captures land at frames 16 (keyframe, tag 16),
+	// 32 and 48. Each rewind step pops one capture, i.e. rewinds a cadence.
+	for k := 1; k <= 3*rewindCadenceFrames; k++ {
+		core.state = make([]byte, 256)
+		core.state[0] = byte(k)
+		fc.runFrame()
+	}
+	fc.rewind.Drain()
+	core.runs = 0
+
+	// Rewind hold: the first tick steps back immediately, rendering once.
+	fc.enterRewind()
+	fc.stepRewind()
+	if core.runs != 1 {
+		t.Fatalf("expected one render run on first rewind step, got %d", core.runs)
+	}
+	if tag := core.state[0]; tag != 2*rewindCadenceFrames {
+		t.Fatalf("expected rewind to state %d, got %d", 2*rewindCadenceFrames, tag)
+	}
+
+	// Each further step arrives after a full cadence of held ticks; the
+	// frame is held without running the core in between.
+	want := []struct {
+		tick byte
+		runs int
+	}{{tick: rewindCadenceFrames, runs: 2}, {tick: rewindCadenceFrames, runs: 3}}
+	for _, w := range want {
+		for range rewindCadenceFrames - 1 {
+			fc.stepRewind()
+		}
+		if core.runs != w.runs-1 {
+			t.Fatalf("expected %d runs before the step, got %d", w.runs-1, core.runs)
+		}
+		fc.stepRewind()
+		if core.runs != w.runs {
+			t.Fatalf("expected %d runs after the step, got %d", w.runs, core.runs)
+		}
+		if tag := core.state[0]; tag != w.tick {
+			t.Fatalf("expected rewind to state %d, got %d", w.tick, tag)
+		}
+	}
+
+	if fc.rewind.StepBack() {
+		t.Fatal("expected buffer exhausted")
+	}
+
+	// Exiting the hold re-anchors the encoder.
+	fc.exitRewind()
+}
+
+func TestFrameControllerFastForward(t *testing.T) {
+	core := &stubCore{state: make([]byte, 16)}
+	fc := NewFrameController(FrameConfig{Core: core, Title: "FF", SaveDir: t.TempDir()})
+	defer fc.Close()
+
+	if fc.FastForwarding() {
+		t.Fatal("fast-forward must start off")
+	}
+	fc.enterFastForward()
+	if !fc.FastForwarding() {
+		t.Fatal("expected fast-forward engaged")
+	}
+	fc.exitFastForward()
+	if fc.FastForwarding() {
+		t.Fatal("expected fast-forward cleared")
+	}
+}
+
+func TestRewindBufferZeroSizeState(t *testing.T) {
+	core := &stubCore{}
+	rw := NewRewindBuffer(core)
+	defer rw.Close()
+
+	rw.Capture()
+	rw.Drain()
+	if rw.StepBack() {
+		t.Fatal("zero-size states must not be buffered")
+	}
+}
+
+// TestGambatteSavestateRoundTrip exercises savestate save/load against a real
+// core: frames advance via the frame controller, a slot stores the exact
+// serialized state, and loading it re-renders the saved frame.
+func TestGambatteSavestateRoundTrip(t *testing.T) {
+	coreFile := "gambatte_libretro.so"
+	if runtime.GOOS == "darwin" {
+		coreFile = "gambatte_libretro.dylib"
+	}
+	corePath := filepath.Join("..", ".cache", "cores", coreFile)
+	if _, err := os.Stat(corePath); err != nil {
+		t.Skipf("core not available (%v); run 'task fetch-cores'", err)
+	}
+	romPath := filepath.Join("..", "roms", "gb", "compo", "Tobu Tobu Girl (World) (Unl).zip")
+	session, err := NewGameSession(SessionConfig{
+		CorePath:  corePath,
+		ROMPath:   romPath,
+		SystemDir: filepath.Join("..", ".cache", "system"),
+		SaveDir:   t.TempDir(),
+	})
+	if err != nil {
+		t.Skipf("NewGameSession failed: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	for range 10 {
+		session.frame.Tick()
+	}
+	saved := append([]byte(nil), session.latestFrame.RGBA...)
+	slot, err := session.SaveState()
+	if err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+
+	for range 30 {
+		session.frame.Tick()
+	}
+	if bytes.Equal(saved, session.latestFrame.RGBA) {
+		t.Fatal("expected the frame to advance away from the saved state")
+	}
+
+	if err := session.LoadState(slot); err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	session.frame.Tick() // render the restored state's frame
+	if !bytes.Equal(saved, session.latestFrame.RGBA) {
+		t.Fatal("restored frame does not match the saved frame")
+	}
+}
