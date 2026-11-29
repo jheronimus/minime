@@ -656,7 +656,7 @@ func TestGambatteSavestateRoundTrip(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		coreFile = "gambatte_libretro.dylib"
 	}
-	corePath := filepath.Join("..", ".cache", "cores", coreFile)
+	corePath := filepath.Join("/usr/lib/libretro", coreFile)
 	if _, err := os.Stat(corePath); err != nil {
 		t.Skipf("core not available (%v)", err)
 	}
