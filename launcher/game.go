@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unsafe"
 
@@ -296,12 +297,14 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	s.frame = NewFrameController(FrameConfig{
 		Core:     core,
 		Input:    cfg.Input,
-		Audio:    s.audioBuf,
-		Player:   s.audioPlayer,
 		FPS:      s.fps,
 		Title:    title,
 		SaveDir:  cfg.SaveDir,
 		Snapshot: func() Frame { return s.latestFrame },
+		SetTPS:   ebiten.SetTPS,
+
+		SuspendAudio: s.suspendPlayback,
+		RestoreAudio: s.restorePlayback,
 	})
 
 	return s, nil
@@ -340,7 +343,7 @@ func (s *GameSession) Title() string {
 // Pause halts audio playback and switches TPS to 60 for menu navigation.
 func (s *GameSession) Pause() {
 	s.frame.OnPause()
-	s.pauseAudio()
+	s.PauseAudio()
 	ebiten.SetTPS(60)
 }
 
@@ -349,19 +352,45 @@ func (s *GameSession) Resume() {
 	if s.fps > 0 {
 		ebiten.SetTPS(int(s.fps + 0.5))
 	}
-	s.resumeAudio()
+	s.ResumeAudio()
 }
 
-func (s *GameSession) pauseAudio() {
+// PauseAudio halts playback without touching pacing; used around suspend.
+func (s *GameSession) PauseAudio() {
 	if s.audioPlayer != nil {
 		s.audioPlayer.Pause()
 	}
 }
 
-func (s *GameSession) resumeAudio() {
+// ResumeAudio resumes playback; the counterpart of PauseAudio.
+func (s *GameSession) ResumeAudio() {
 	if s.audioPlayer != nil {
 		s.audioPlayer.Play()
 	}
+}
+
+// SetOutputVolume scales the desktop player's volume to the platform mixer
+// level. Handhelds own volume in the ALSA mixer and keep the player at unity
+// gain, so this is a no-op on Linux.
+func (s *GameSession) SetOutputVolume(percent int) {
+	if runtime.GOOS == "linux" || s.audioPlayer == nil {
+		return
+	}
+	s.audioPlayer.SetVolume(float64(percent) / 100.0)
+}
+
+// suspendPlayback pauses the player and drops buffered samples so a held
+// fast-forward/rewind never plays stale sound.
+func (s *GameSession) suspendPlayback() {
+	s.PauseAudio()
+	s.audioBuf.Reset()
+}
+
+// restorePlayback drops buffered samples and resumes normal-speed playback.
+func (s *GameSession) restorePlayback() {
+	s.PauseAudio()
+	s.audioBuf.Reset()
+	s.ResumeAudio()
 }
 
 // Options returns a snapshot of the options the core declared, with current
