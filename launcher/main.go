@@ -212,7 +212,7 @@ func (a *app) pollBluetoothToast() {
 
 func (a *app) Update() error {
 	if a.splash != nil {
-		if a.splash.Update(a.input) {
+		if a.splash.Update() {
 			isShutdown := a.splash.shutdown
 			a.splash.Close()
 			a.splash = nil
@@ -451,28 +451,6 @@ func main() {
 		_ = platform.Close()
 	}()
 
-	wifi := NewWiFiService()
-	if snap := settings.Snapshot(); snap.WiFiEnabled != nil {
-		_ = wifi.SetPowered(*snap.WiFiEnabled)
-	}
-	go wifi.PrewarmScan() // populate state for the launcher status bar without blocking splash
-	defer func() {
-		_ = wifi.Close()
-	}()
-
-	bt := NewBluetoothService()
-	if snap := settings.Snapshot(); snap.BluetoothEnabled != nil {
-		_ = bt.SetPowered(*snap.BluetoothEnabled)
-	}
-	defer func() {
-		_ = bt.Close()
-	}()
-
-	input := NewInputService()
-	defer func() {
-		_ = input.Close()
-	}()
-
 	audio, err := NewAudioService()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to initialize audio service: %v\n", err)
@@ -481,20 +459,71 @@ func main() {
 
 	sfx := NewSoundEffects(audio, settings)
 
-	browser := NewBrowser("roms", input)
-	defer func() {
-		_ = browser.Close()
-	}()
+	isShutdown := slices.Contains(os.Args[1:], "-shutdown") || slices.Contains(os.Args[1:], "--shutdown")
+	if isShutdown {
+		if runPreEbitenSplash(true, sfx, "", nil) {
+			platform.Poweroff()
+			return
+		}
+	}
 
-	scraper := NewScraper(settings, wifi, "roms", browser.InvalidateArt, browser.SetStatus)
-	defer func() {
-		_ = scraper.Close()
-	}()
-	browser.SetScraper(scraper)
+	var (
+		wifi    WiFiBackend
+		bt      BluetoothBackend
+		input   *InputService
+		browser *Browser
+		scraper *Scraper
+		menu    *Menu
+	)
 
-	menu := NewMenu(platform, input, wifi, bt)
-	menu.BindAccounts(settings, scraper)
-	menu.SetSounds(sfx)
+	initServices := func() {
+		wifi = NewWiFiService()
+		if snap := settings.Snapshot(); snap.WiFiEnabled != nil {
+			_ = wifi.SetPowered(*snap.WiFiEnabled)
+		}
+		go wifi.PrewarmScan()
+
+		bt = NewBluetoothService()
+		if snap := settings.Snapshot(); snap.BluetoothEnabled != nil {
+			_ = bt.SetPowered(*snap.BluetoothEnabled)
+		}
+
+		input = NewInputService()
+
+		browser = NewBrowser("roms", input)
+		scraper = NewScraper(settings, wifi, "roms", browser.InvalidateArt, browser.SetStatus)
+		browser.SetScraper(scraper)
+
+		menu = NewMenu(platform, input, wifi, bt)
+		menu.BindAccounts(settings, scraper)
+		menu.SetSounds(sfx)
+	}
+
+	var splash *splashState
+	if isShutdown {
+		initServices()
+		splash = newShutdownSplash(sfx)
+	} else if !runPreEbitenSplash(false, sfx, splashFIFOPath(), initServices) {
+		splash = newBootSplash(sfx, splashFIFOPath())
+	}
+
+	defer func() {
+		if scraper != nil {
+			_ = scraper.Close()
+		}
+		if browser != nil {
+			_ = browser.Close()
+		}
+		if input != nil {
+			_ = input.Close()
+		}
+		if bt != nil {
+			_ = bt.Close()
+		}
+		if wifi != nil {
+			_ = wifi.Close()
+		}
+	}()
 
 	w, h := defaultWidth, defaultHeight
 	st := platform.State()
@@ -506,13 +535,6 @@ func main() {
 	ebiten.SetWindowSize(w, h)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetTPS(60)
-
-	var splash *splashState
-	if slices.Contains(os.Args[1:], "-shutdown") || slices.Contains(os.Args[1:], "--shutdown") {
-		splash = newShutdownSplash(sfx)
-	} else {
-		splash = newBootSplash(sfx, splashFIFOPath())
-	}
 
 	a := &app{
 		platform: platform,
