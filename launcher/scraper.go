@@ -508,9 +508,10 @@ type Scraper struct {
 	pending []ssJob
 	queued  chan struct{}
 
-	lastReq time.Time
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
+	lastReq   time.Time
+	stopCh    chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
 }
 
 // ssJob pairs a game with its attempt count so permanently failing entries
@@ -535,9 +536,9 @@ func NewScraper(settings *SettingsStore, wifi WiFiBackend, romsDir string, onArt
 	return s
 }
 
-// Close stops the worker goroutine.
+// Close stops the worker goroutine. Safe to call twice.
 func (s *Scraper) Close() error {
-	close(s.stopCh)
+	s.closeOnce.Do(func() { close(s.stopCh) })
 	s.wg.Wait()
 	return nil
 }
