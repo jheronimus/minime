@@ -127,8 +127,10 @@ func checkUpdateWithBase(ctx context.Context, rootDir, apiBase string) (UpdateIn
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "minime-updater")
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+	defer cancel()
+	req = req.WithContext(ctx)
+	resp, err := updateHTTP.Do(req)
 	if err != nil {
 		return info, fmt.Errorf("check release: %w", err)
 	}
@@ -168,6 +170,15 @@ func checkUpdateWithBase(ctx context.Context, rootDir, apiBase string) (UpdateIn
 	info.Available = info.UpdatedAt.After(localTime.Add(60 * time.Second))
 	return info, nil
 }
+
+// updateHTTP is the shared client for GitHub release traffic; deadlines come
+// from per-request contexts.
+var updateHTTP = &http.Client{}
+
+const (
+	updateCheckTimeout    = 15 * time.Second
+	updateDownloadTimeout = 10 * time.Minute
+)
 
 // ApplyUpdate downloads the testing archive and extracts it onto rootDir.
 // Rebooting afterwards belongs to the caller (platform layer, cli).
@@ -237,8 +248,10 @@ func downloadFile(ctx context.Context, url, dst string, total int64, report func
 	}
 	req.Header.Set("User-Agent", "minime-updater")
 
-	client := &http.Client{Timeout: 10 * time.Minute}
-	resp, err := client.Do(req)
+	ctx, cancel := context.WithTimeout(ctx, updateDownloadTimeout)
+	defer cancel()
+	req = req.WithContext(ctx)
+	resp, err := updateHTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("download: %w", err)
 	}

@@ -129,15 +129,13 @@ type bluezClient struct {
 	state       BluetoothState
 	connecting  map[dbus.ObjectPath]bool
 
-	stopCh    chan struct{}
-	closeOnce sync.Once
-	wg        sync.WaitGroup
+	dbusLoop
 }
 
 func newBluezClient() *bluezClient {
 	c := &bluezClient{
 		connecting: make(map[dbus.ObjectPath]bool),
-		stopCh:     make(chan struct{}),
+		dbusLoop:   newDBusLoop(),
 	}
 
 	conn, err := dbus.SystemBus()
@@ -166,10 +164,9 @@ func newBluezClient() *bluezClient {
 
 	c.refreshObjects()
 
-	sigCh := make(chan *dbus.Signal, 32)
-	conn.Signal(sigCh)
+	conn.Signal(c.sigCh)
 	c.wg.Go(func() {
-		c.signalLoop(sigCh)
+		c.run(c.refreshObjects)
 	})
 
 	return c
@@ -347,23 +344,6 @@ func (c *bluezClient) RequestConfirmation(dbus.ObjectPath, uint32) *dbus.Error {
 func (c *bluezClient) RequestAuthorization(dbus.ObjectPath) *dbus.Error { return nil }
 func (c *bluezClient) AuthorizeService(dbus.ObjectPath, string) *dbus.Error {
 	return nil
-}
-
-func (c *bluezClient) signalLoop(ch <-chan *dbus.Signal) {
-	for {
-		select {
-		case <-c.stopCh:
-			return
-		case sig, ok := <-ch:
-			if !ok {
-				return
-			}
-			if sig == nil {
-				continue
-			}
-			c.refreshObjects()
-		}
-	}
 }
 
 func (c *bluezClient) refreshObjects() {

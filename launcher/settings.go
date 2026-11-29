@@ -76,9 +76,7 @@ func (s *SettingsStore) Update(fn func(*Settings)) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0644); err != nil {
+	if err := writeFileAtomic(path, append(data, '\n'), 0644); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, path)
 }
