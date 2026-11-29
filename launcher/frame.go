@@ -548,13 +548,24 @@ func writeStateFile(path string, raw []byte) error {
 	payload[4] = stateVersion
 	binary.LittleEndian.PutUint32(payload[8:12], uint32(len(raw)))
 
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, payload[:stateHeaderSize+n], 0644); err != nil {
+	if err := writeFileAtomic(path, payload[:stateHeaderSize+n], 0644); err != nil {
 		return fmt.Errorf("write state %s: %w", path, err)
+	}
+	return nil
+}
+
+// writeFileAtomic writes data to path through a temp file and rename, so a
+// crash never leaves a truncated file behind. Update extraction and the art
+// download keep their own writers: one runs under os.Root confinement, the
+// other streams the response body.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("commit state %s: %w", path, err)
+		return err
 	}
 	return nil
 }
@@ -621,13 +632,8 @@ func writeThumbnail(path string, f Frame) error {
 	if err := png.Encode(&buf, img); err != nil {
 		return fmt.Errorf("encode thumbnail: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0644); err != nil {
+	if err := writeFileAtomic(path, buf.Bytes(), 0644); err != nil {
 		return fmt.Errorf("write thumbnail %s: %w", path, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("commit thumbnail %s: %w", path, err)
 	}
 	return nil
 }
