@@ -268,16 +268,22 @@ func TestWrapText(t *testing.T) {
 			want: []string{"Ghouls 'n Ghosts", "Daimakai Mura"},
 		},
 		{
-			name: "strips trailing colon on wrap",
+			name: "strips trailing colon and carries short words on wrap",
 			in:   "Castlevania: Symphony of the Night",
 			maxW: 150,
-			want: []string{"Castlevania", "Symphony of the", "Night"},
+			want: []string{"Castlevania", "Symphony", "of the Night"},
+		},
+		{
+			name: "carries trailing article and strips preceding dash",
+			in:   "SNK vs. Capcom - The Match of the Millennium",
+			maxW: 220,
+			want: []string{"SNK vs. Capcom", "The Match", "of the Millennium"},
 		},
 		{
 			name: "strips en-dash and em-dash on wrap",
-			in:   "Part One – Part Two — Part Three",
-			maxW: 120,
-			want: []string{"Part One", "Part Two", "Part Three"},
+			in:   "Alpha Beta – Gamma Delta — Epsilon Zeta",
+			maxW: 130,
+			want: []string{"Alpha Beta", "Gamma Delta", "Epsilon Zeta"},
 		},
 		{
 			name: "keeps mid-line punctuation",
