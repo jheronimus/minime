@@ -126,14 +126,28 @@ func TestButtonLabel(t *testing.T) {
 }
 
 func TestUseTheme(t *testing.T) {
-	defer useTheme(dmgTheme) // restore the default palette
+	defer useTheme(lightTheme) // restore the default palette
 
 	// useTheme switches the active palette; every element reads from it.
-	for _, want := range []Theme{darkTheme, lightTheme, dmgTheme} {
+	for _, want := range []Theme{darkTheme, lightTheme} {
 		useTheme(want)
 		if theme.bg != want.bg || theme.surface != want.surface {
 			t.Fatal("useTheme did not switch the active palette")
 		}
+	}
+}
+
+func TestThemeIndexByName(t *testing.T) {
+	// Removed palette names (e.g. "DMG" persisted by older builds) fall back
+	// to the default Light palette.
+	if got := themeIndexByName("Dark"); got != 1 {
+		t.Fatalf("themeIndexByName(Dark) = %d, want 1", got)
+	}
+	if got := themeIndexByName("DMG"); got != 0 {
+		t.Fatalf("themeIndexByName(DMG) = %d, want 0 (fallback)", got)
+	}
+	if got := themeIndexByName(""); got != 0 {
+		t.Fatalf("themeIndexByName(empty) = %d, want 0", got)
 	}
 }
 

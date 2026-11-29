@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"sync"
@@ -84,6 +86,7 @@ type iwdClient struct {
 	devPath  dbus.ObjectPath
 	state    WiFiState
 	lastScan time.Time
+	scanAt   time.Time // when the current scan was issued, drives the wedge watchdog
 
 	passMu      sync.Mutex
 	passphrases map[dbus.ObjectPath]string
@@ -180,9 +183,28 @@ func (c *iwdClient) Scan() error {
 
 	c.mu.Lock()
 	c.lastScan = time.Now()
+	c.scanAt = time.Now()
 	c.mu.Unlock()
 
-	return conn.Object(iwdService, devPath).Call(iwdStationIface+".Scan", 0).Err
+	err := conn.Object(iwdService, devPath).Call(iwdStationIface+".Scan", 0).Err
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "wifi: scan request failed: %v\n", err)
+	}
+	return err
+}
+
+// RefreshIfScanStale re-syncs cached state when a scan looks wedged: iwd
+// finishes scans within a few seconds, so a longer-lived Scanning flag means
+// the completion signal was missed. The re-read corrects the flag and a
+// follow-up scan repopulates the network list.
+func (c *iwdClient) RefreshIfScanStale() {
+	c.mu.RLock()
+	scanning, at := c.state.Scanning, c.scanAt
+	c.mu.RUnlock()
+	if scanning && !at.IsZero() && time.Since(at) > 10*time.Second {
+		go c.refreshObjects()
+		c.ScanAsync()
+	}
 }
 
 func (c *iwdClient) PrewarmScan() {
@@ -336,9 +358,21 @@ func (c *iwdClient) refreshObjects() {
 	var networks []WiFiNetwork
 	var connectedSSID string
 
+	// The connected SSID comes straight from the Network object so the status
+	// icon and menu row are correct at boot, before any scan results exist.
+	if connectedPath != "" {
+		if np := netProps[connectedPath]; np != nil {
+			if name, _ := np["Name"].Value().(string); name != "" {
+				connectedSSID = name
+			}
+		}
+	}
+
 	if devPath != "" && powered {
 		var ordered []iwdOrderedNetwork
-		if err := c.conn.Object(iwdService, devPath).Call(iwdStationIface+".GetOrderedNetworks", 0).Store(&ordered); err == nil {
+		if err := c.conn.Object(iwdService, devPath).Call(iwdStationIface+".GetOrderedNetworks", 0).Store(&ordered); err != nil {
+			fmt.Fprintf(os.Stderr, "wifi: GetOrderedNetworks failed: %v\n", err)
+		} else {
 			for _, o := range ordered {
 				np := netProps[o.Path]
 				ssid, _ := np["Name"].Value().(string)
@@ -348,7 +382,7 @@ func (c *iwdClient) refreshObjects() {
 				if o.Path == connectedPath {
 					conn = true
 				}
-				if conn && ssid != "" {
+				if conn && ssid != "" && connectedSSID == "" {
 					connectedSSID = ssid
 				}
 				if ssid == "" {

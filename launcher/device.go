@@ -39,6 +39,9 @@ type PlatformService struct {
 	closeOnce     sync.Once
 	volCh         chan int
 	wg            sync.WaitGroup
+
+	// batteryWarned logs the gauge/voltage mismatch once.
+	batteryWarned bool
 }
 
 // NewPlatformService initializes hardware trait discovery and background monitoring.
@@ -319,14 +322,20 @@ func (ps *PlatformService) probeBattery() {
 	}
 
 	capacity := -1
+	voltageUV := -1
 	charging := false
 
 	for _, supply := range supplies {
 		typ, _ := readTrimmed(filepath.Join(supply, "type"))
 		if typ == "Battery" {
 			if capStr, err := readTrimmed(filepath.Join(supply, "capacity")); err == nil {
-				if val, err := strconv.Atoi(capStr); err == nil {
+				if val, err := strconv.Atoi(capStr); err == nil && val >= 0 && val <= 100 {
 					capacity = val
+				}
+			}
+			if vStr, err := readTrimmed(filepath.Join(supply, "voltage_now")); err == nil {
+				if val, err := strconv.Atoi(vStr); err == nil && val > 0 {
+					voltageUV = val
 				}
 			}
 			if status, err := readTrimmed(filepath.Join(supply, "status")); err == nil {
@@ -342,10 +351,61 @@ func (ps *PlatformService) probeBattery() {
 		}
 	}
 
+	// The AXP717 gauge (H700 boards) is register-based and reports a stale
+	// capacity when its boot-time OCV sampling never ran. Cross-check against
+	// the cell voltage: a near-empty reading on a healthy cell is a gauge
+	// misread, so derive the percent from the voltage instead. Under load the
+	// voltage sags, which keeps this override conservative; a genuinely empty
+	// battery stays reported as empty.
+	if voltageUV > 0 && capacity >= 0 && capacity <= 5 {
+		if pct := liionPercent(voltageUV); pct > capacity {
+			if !ps.batteryWarned {
+				ps.batteryWarned = true
+				fmt.Fprintf(os.Stderr, "battery: capacity %d%% inconsistent with %.2fV, using voltage estimate %d%%\n",
+					capacity, float64(voltageUV)/1e6, pct)
+			}
+			capacity = pct
+		}
+	} else if capacity < 0 && voltageUV > 0 {
+		capacity = liionPercent(voltageUV)
+	}
+
 	ps.mu.Lock()
 	ps.state.Battery.Percent = capacity
 	ps.state.Battery.Charging = charging
 	ps.mu.Unlock()
+}
+
+// liionPercent maps a single-cell Li-ion voltage to a conservative charge
+// percent (empty ≈ 3.3V, full ≈ 4.2V). The low end is deliberately
+// pessimistic so low-battery shutdown still triggers in time.
+func liionPercent(uv int) int {
+	switch mv := uv / 1000; {
+	case mv >= 4100:
+		return 100
+	case mv >= 4020:
+		return 90
+	case mv >= 3950:
+		return 80
+	case mv >= 3900:
+		return 70
+	case mv >= 3850:
+		return 60
+	case mv >= 3800:
+		return 50
+	case mv >= 3750:
+		return 40
+	case mv >= 3700:
+		return 30
+	case mv >= 3650:
+		return 20
+	case mv >= 3550:
+		return 10
+	case mv >= 3450:
+		return 5
+	default:
+		return 1
+	}
 }
 
 func (ps *PlatformService) probeAudioMixer() {

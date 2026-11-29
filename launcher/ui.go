@@ -51,29 +51,19 @@ type Theme struct {
 }
 
 // Palette from the design doc: DMG-inspired warm neutrals with magenta-pink.
+// Light keeps the warm off-white canvas but uses true-black text — the warm
+// charcoal read as light bleed on real screens.
 var (
-	dmgTheme = Theme{
+	lightTheme = Theme{
 		bg:           color.RGBA{0xED, 0xEB, 0xE4, 0xFF},
 		surface:      color.RGBA{0xFA, 0xF9, 0xF5, 0xFF},
 		surfaceMuted: color.RGBA{0xE8, 0xE5, 0xDB, 0xFF},
 		border:       color.RGBA{0xD8, 0xD5, 0xC9, 0xFF},
-		text:         color.RGBA{0x1E, 0x1E, 0x1C, 0xFF},
-		textMuted:    color.RGBA{0x8C, 0x8A, 0x80, 0xFF},
-		accent:       color.RGBA{0xBA, 0x29, 0x6C, 0xFF},
-		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
-		scrim:        color.RGBA{0x18, 0x16, 0x14, 0x7E},
-		shadow:       color.RGBA{0x1E, 0x1E, 0x1C, 0x30},
-	}
-	lightTheme = Theme{
-		bg:           color.RGBA{0xF5, 0xF6, 0xF8, 0xFF},
-		surface:      color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
-		surfaceMuted: color.RGBA{0xEC, 0xEE, 0xF1, 0xFF},
-		border:       color.RGBA{0xE3, 0xE6, 0xEA, 0xFF},
 		text:         color.RGBA{0x17, 0x18, 0x1C, 0xFF},
 		textMuted:    color.RGBA{0x87, 0x8E, 0x98, 0xFF},
 		accent:       color.RGBA{0xBA, 0x29, 0x6C, 0xFF},
 		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
-		scrim:        color.RGBA{0x10, 0x10, 0x14, 0x7E},
+		scrim:        color.RGBA{0x18, 0x16, 0x14, 0x7E},
 		shadow:       color.RGBA{0x17, 0x18, 0x1C, 0x30},
 	}
 	darkTheme = Theme{
@@ -91,18 +81,18 @@ var (
 )
 
 // theme is the single active palette; screens never hardcode colors.
-var theme = dmgTheme
+var theme = lightTheme
 
 // useTheme switches the active Interface palette.
 func useTheme(t Theme) { theme = t }
 
 // interfaceThemes lists the palettes offered by the Interface row, in cycling
-// order. The first entry is the default.
+// order. The first entry is the default; persisted names from removed
+// palettes fall back to it.
 var interfaceThemes = []struct {
 	name  string // settings + row value
 	theme Theme
 }{
-	{"DMG", dmgTheme},
 	{"Light", lightTheme},
 	{"Dark", darkTheme},
 }
@@ -560,7 +550,7 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 				IconOptions{Color: theme.textMuted})
 			if o.Title != "" {
 				drawText(dst, o.Title, float64(center.X), float64(center.Y+emblem/3),
-					TextOptions{Size: textBody + 1, Color: theme.text, Align: alignCenter})
+					TextOptions{Size: (textBody + 1) * 2, Color: theme.text, Align: alignCenter})
 			}
 		} else {
 			drawSurface(dst, r, SurfaceOptions{Radius: radius, Fill: theme.surface, Border: theme.border, BorderW: 1})
@@ -833,7 +823,7 @@ func drawProgressNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
 	pillW := 14 + iconSize + 10 + barW + 12 + int(textWidth(pct, textSmall, weightRegular)) + 16
 	x, y := noticeOrigin(w, h, pillW, pillH, o.Placement)
 
-	drawSurface(screen, image.Rect(x, y, x+pillW, y+pillH), SurfaceOptions{Radius: radiusPill, Fill: theme.surface, Shadow: true})
+	drawSurface(screen, image.Rect(x, y, x+pillW, y+pillH), SurfaceOptions{Radius: radiusPill, Fill: theme.surface})
 	drawIcon(screen, o.Icon, image.Rect(x+14, y+10, x+14+iconSize, y+30), IconOptions{})
 	bar := image.Rect(x+14+iconSize+10, y+pillH/2-barH/2, x+14+iconSize+10+barW, y+pillH/2+barH/2)
 	drawProgressBar(screen, bar, frac)
@@ -860,7 +850,7 @@ func drawToastNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
 	pillW := margin + leading + textW + 18
 	x, y := noticeOrigin(w, h, pillW, pillH, o.Placement)
 
-	drawSurface(screen, image.Rect(x, y, x+pillW, y+pillH), SurfaceOptions{Radius: radiusPill, Fill: theme.surface, Shadow: true})
+	drawSurface(screen, image.Rect(x, y, x+pillW, y+pillH), SurfaceOptions{Radius: radiusPill, Fill: theme.surface})
 
 	// An empty Icon renders a text-only pill.
 	tx := x + margin
