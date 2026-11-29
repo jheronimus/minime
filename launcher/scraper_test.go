@@ -68,7 +68,7 @@ func TestSSGameInfoQueryParams(t *testing.T) {
 	var query map[string][]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query = r.URL.Query()
-		io.WriteString(w, `{"response":{"jeu":{"medias":[{"type":"ss","parent":"jeu","url":"http://x/1.png","format":"png","region":"wor"}]}}}`)
+		_, _ = io.WriteString(w, `{"response":{"jeu":{"medias":[{"type":"ss","parent":"jeu","url":"http://x/1.png","format":"png","region":"wor"}]}}}`)
 	}))
 	defer srv.Close()
 	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
@@ -209,7 +209,7 @@ func TestSSGameInfoStatuses(t *testing.T) {
 	for _, tc := range cases {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)
-			io.WriteString(w, tc.body)
+			_, _ = io.WriteString(w, tc.body)
 		}))
 		stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
 
@@ -222,7 +222,7 @@ func TestSSGameInfoStatuses(t *testing.T) {
 
 	// Lookup misses can also arrive as 200 + plain text.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, "Erreur : Rom/Iso/Dossier non trouvée !")
+		_, _ = io.WriteString(w, "Erreur : Rom/Iso/Dossier non trouvée !")
 	}))
 	defer srv.Close()
 	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
@@ -264,14 +264,14 @@ func scraperHarness(t *testing.T, romsDir string) (*Scraper, *atomic.Int32, *ato
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api2/jeuInfos.php", func(w http.ResponseWriter, _ *http.Request) {
 		infoHits.Add(1)
-		fmt.Fprintf(w, `{"response":{"jeu":{"medias":[`+
+		_, _ = fmt.Fprintf(w, `{"response":{"jeu":{"medias":[`+
 			`{"type":"ss","parent":"jeu","url":"%s/media/ss.png","format":"png","region":"wor"},`+
 			`{"type":"wheel","parent":"jeu","url":"%s/media/wheel.png","format":"png","region":"us"}]}}}`,
 			srvURL, srvURL)
 	})
 	mux.HandleFunc("/media/", func(w http.ResponseWriter, _ *http.Request) {
 		mediaHits.Add(1)
-		w.Write(pngData)
+		_, _ = w.Write(pngData)
 	})
 	srv := httptest.NewServer(mux)
 	srvURL = srv.URL
@@ -453,7 +453,7 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 	})
 
 	wifi := newStubWiFi(nil)
-	wifi.SetPowered(false) // no ConnectedSSID anymore
+	_ = wifi.SetPowered(false) // no ConnectedSSID anymore
 	s := NewScraper(settings, wifi, romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
@@ -465,7 +465,7 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 	}
 
 	// Coming online lets the pending job through.
-	wifi.SetPowered(true)
+	_ = wifi.SetPowered(true)
 	waitFor(t, 5*time.Second, func() bool {
 		return infoHits.Load() == 1
 	})
