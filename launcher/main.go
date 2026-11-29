@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 	"unsafe"
 
@@ -23,6 +24,8 @@ type app struct {
 	session  *GameSession
 	prompt   *launchPrompt
 	settings *SettingsStore
+	sfx      *SoundEffects
+	splash   *splashState
 	repeater buttonRepeater
 	osd      osd
 	showFPS  bool
@@ -208,6 +211,21 @@ func (a *app) pollBluetoothToast() {
 }
 
 func (a *app) Update() error {
+	if a.splash != nil {
+		if a.splash.Update(a.input) {
+			isShutdown := a.splash.shutdown
+			a.splash.Close()
+			a.splash = nil
+			if isShutdown {
+				if a.platform != nil {
+					a.platform.Poweroff()
+				}
+				return ebiten.Termination
+			}
+		}
+		return nil
+	}
+
 	a.pollGlobalHotkeys()
 	a.pollBluetoothToast()
 
@@ -219,6 +237,9 @@ func (a *app) Update() error {
 			}
 		case MenuActionQuitGame:
 			a.closeSession()
+		case MenuActionPoweroff:
+			a.closeSession()
+			a.splash = newShutdownSplash(a.sfx)
 		}
 		return nil
 	}
@@ -259,9 +280,12 @@ func (a *app) updatePrompt() {
 	switch {
 	case pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0:
 		a.prompt.cursor = 1 - a.prompt.cursor
+		a.sfx.PlayNav()
 	case pressed&(1<<DeviceIDJoypadB) != 0:
+		a.sfx.PlayBack()
 		a.prompt = nil // back to the browser without launching
 	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
+		a.sfx.PlayEnter()
 		req := a.prompt.req
 		slot := -1
 		if a.prompt.cursor == 0 {
@@ -273,6 +297,11 @@ func (a *app) updatePrompt() {
 }
 
 func (a *app) Draw(screen *ebiten.Image) {
+	if a.splash != nil {
+		a.splash.Draw(screen)
+		return
+	}
+
 	// Base screen: the paused/running game, else the launcher carousel.
 	if a.session != nil {
 		a.session.Draw(screen)
@@ -450,6 +479,8 @@ func main() {
 		os.Exit(1)
 	}
 
+	sfx := NewSoundEffects(audio, settings)
+
 	browser := NewBrowser("roms", input)
 	defer func() {
 		_ = browser.Close()
@@ -463,6 +494,7 @@ func main() {
 
 	menu := NewMenu(platform, input, wifi, bt)
 	menu.BindAccounts(settings, scraper)
+	menu.SetSounds(sfx)
 
 	w, h := defaultWidth, defaultHeight
 	st := platform.State()
@@ -475,6 +507,13 @@ func main() {
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetTPS(60)
 
+	var splash *splashState
+	if slices.Contains(os.Args[1:], "-shutdown") || slices.Contains(os.Args[1:], "--shutdown") {
+		splash = newShutdownSplash(sfx)
+	} else {
+		splash = newBootSplash(sfx, splashFIFOPath())
+	}
+
 	a := &app{
 		platform: platform,
 		input:    input,
@@ -482,8 +521,15 @@ func main() {
 		browser:  browser,
 		menu:     menu,
 		settings: settings,
+		sfx:      sfx,
+		splash:   splash,
 	}
-	defer a.closeSession()
+	defer func() {
+		if a.splash != nil {
+			a.splash.Close()
+		}
+		a.closeSession()
+	}()
 
 	if err := ebiten.RunGame(a); err != nil && !errors.Is(err, ebiten.Termination) {
 		fmt.Fprintf(os.Stderr, "launcher error: %v\n", err)

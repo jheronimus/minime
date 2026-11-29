@@ -12,6 +12,7 @@ import (
 func HandleCLI(args []string) (bool, int) {
 	fs := flag.NewFlagSet("minime", flag.ContinueOnError)
 	doUpdate := fs.Bool("update", false, "check and install latest testing release")
+	_ = fs.Bool("shutdown", false, "display shutdown splash and power off")
 	if err := fs.Parse(args); err != nil {
 		return true, 2
 	}
