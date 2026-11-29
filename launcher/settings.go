@@ -14,10 +14,11 @@ import (
 
 // Settings holds persisted user preferences across reboots.
 type Settings struct {
-	WiFiEnabled      *bool `json:"wifi_enabled,omitempty"`
-	BluetoothEnabled *bool `json:"bluetooth_enabled,omitempty"`
-	Volume           *int  `json:"volume,omitempty"`
-	Brightness       *int  `json:"brightness,omitempty"`
+	WiFiEnabled      *bool  `json:"wifi_enabled,omitempty"`
+	BluetoothEnabled *bool  `json:"bluetooth_enabled,omitempty"`
+	Volume           *int   `json:"volume,omitempty"`
+	Brightness       *int   `json:"brightness,omitempty"`
+	InterfaceTheme   string `json:"interface_theme,omitempty"` // ui.go interfaceThemes name
 
 	// CoreOptions maps core name → option key → value override applied to every
 	// game run with that core. Missing keys fall back to the core's default.

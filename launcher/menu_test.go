@@ -106,17 +106,17 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
-	if len(sysItems) != 4 || sysItems[0].id != mainItemWiFi || sysItems[2].id != mainItemUpdate || sysItems[3].id != mainItemAccounts {
+	if len(sysItems) != 5 || sysItems[0].id != mainItemWiFi || sysItems[2].id != mainItemAccounts || sysItems[3].id != mainItemInterface || sysItems[4].id != mainItemUpdate {
 		t.Fatalf("unexpected in-system items: %+v", sysItems)
 	}
 
 	m.Open(true, "Super Mario")
 	gameItems := m.mainItems()
-	if len(gameItems) != 6 || gameItems[0].id != mainItemResume || gameItems[1].id != mainItemSavestates || gameItems[5].id != mainItemQuitGame {
+	if len(gameItems) != 5 || gameItems[0].id != mainItemVideo || gameItems[1].id != mainItemGameSettings || gameItems[4].id != mainItemQuitGame {
 		t.Fatalf("unexpected in-game items: %+v", gameItems)
 	}
 
-	m.cursor = 5
+	m.cursor = 4
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionQuitGame {
 		t.Fatalf("expected MenuActionQuitGame, got %v", act)
 	}
@@ -166,7 +166,7 @@ func TestMenuGameSettingsPage(t *testing.T) {
 		t.Fatalf("expected to stay on main without core options, page=%v act=%v", plain.page, act)
 	}
 
-	m.cursor = 2 // Game Settings
+	m.cursor = 1 // Core Settings
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageGameSettings {
 		t.Fatalf("expected game settings page, page=%v act=%v", m.page, act)
 	}
@@ -313,8 +313,8 @@ func TestMenuAccountsPage(t *testing.T) {
 	m.BindAccounts(settings, scraper)
 	m.Open(false, "")
 
-	// The fourth system-menu entry opens the accounts page.
-	m.cursor = 3
+	// The third system-menu entry opens the accounts page.
+	m.cursor = 2
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageAccounts {
 		t.Fatalf("expected accounts page, got page=%v act=%v", m.page, act)
 	}
@@ -436,57 +436,74 @@ func (s *stubSavestates) DeleteState(slot int) error {
 
 func (s *stubSavestates) Thumbnail(int) (image.Image, bool) { return nil, false }
 
-func TestMenuSavestatesPage(t *testing.T) {
+func TestMenuSavestateStrip(t *testing.T) {
 	backend := &stubSavestates{slots: []SavestateSlot{
 		{Slot: 0, Exists: true, ModTime: time.Now()},
 	}}
 	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.SetSavestates(backend)
-	m.Open(true, "Test")
 
-	// Without a backend bound, selecting the entry must not enter the page.
+	// Without a savestate backend bound, the strip is unreachable: Up keeps
+	// focus on the rows.
 	plain := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	plain.Open(true, "Test")
-	plain.cursor = 1
-	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || plain.page != menuPageMain {
-		t.Fatalf("expected to stay on main without savestates, page=%v act=%v", plain.page, act)
+	plain.cursor = 0
+	plain.updateMain(1 << DeviceIDJoypadUp)
+	if plain.cursor != 0 {
+		t.Fatalf("expected rows focus without a backend, cursor=%d", plain.cursor)
 	}
 
-	m.cursor = 1 // Savestates
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageSavestates {
-		t.Fatalf("expected savestates page, page=%v act=%v", m.page, act)
-	}
+	m.Open(true, "Test")
+	// Opening in-game snapshots the slots for the strip.
 	if len(m.ssSlots) != len(backend.slots) {
 		t.Fatalf("expected %d slots, got %d", len(backend.slots), len(m.ssSlots))
 	}
 
-	// A on Save goes through the backend and refreshes the slot snapshot.
-	m.updateSavestates(1 << DeviceIDJoypadA)
-	if backend.saved != 1 {
-		t.Fatalf("expected one SaveState call, got %d", backend.saved)
+	// Up from the first row focuses the strip; A loads the occupied slot and
+	// closes the menu for resume.
+	m.updateMain(1 << DeviceIDJoypadUp)
+	if m.cursor != -1 {
+		t.Fatalf("expected strip focus, cursor=%d", m.cursor)
 	}
-
-	// Down to the occupied slot 0 and load: the menu closes for resume.
-	m.updateSavestates(1 << DeviceIDJoypadDown)
-	if act := m.updateSavestates(1 << DeviceIDJoypadA); act != MenuActionClose || m.IsOpen() {
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionClose || m.IsOpen() {
 		t.Fatalf("expected MenuActionClose on load, act=%v open=%v", act, m.IsOpen())
 	}
 	if len(backend.loaded) != 1 || backend.loaded[0] != 0 {
 		t.Fatalf("expected LoadState(0), got %v", backend.loaded)
 	}
 
-	// X deletes the highlighted slot.
+	// Left/Right cycle the strip slot; A on an empty slot saves.
 	m.Open(true, "Test")
-	m.cursor = 1
-	m.updateMain(1 << DeviceIDJoypadA)
-	m.updateSavestates(1 << DeviceIDJoypadDown) // move from Save to slot 0
-	m.updateSavestates(1 << DeviceIDJoypadX)
+	m.updateMain(1 << DeviceIDJoypadUp)
+	m.updateMain(1 << DeviceIDJoypadRight)
+	m.updateMain(1 << DeviceIDJoypadRight)
+	if m.ssSlot != 2 {
+		t.Fatalf("expected strip slot 2, got %d", m.ssSlot)
+	}
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone {
+		t.Fatalf("expected save to stay in the menu, act=%v", act)
+	}
+	if backend.saved != 1 {
+		t.Fatalf("expected one SaveState call, got %d", backend.saved)
+	}
+
+	// Y saves into the auto slot as well.
+	m.updateMain(1 << DeviceIDJoypadY)
+	if backend.saved != 2 {
+		t.Fatalf("expected two SaveState calls, got %d", backend.saved)
+	}
+
+	// X deletes the occupied slot.
+	m.updateMain(1 << DeviceIDJoypadLeft)
+	m.updateMain(1 << DeviceIDJoypadLeft)
+	m.updateMain(1 << DeviceIDJoypadX)
 	if len(backend.deleted) != 1 || backend.deleted[0] != 0 {
 		t.Fatalf("expected DeleteState(0), got %v", backend.deleted)
 	}
 
-	// B returns to main.
-	if act := m.updateSavestates(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
-		t.Fatalf("expected back on main page, page=%v act=%v", m.page, act)
+	// Down returns focus to the rows.
+	m.updateMain(1 << DeviceIDJoypadDown)
+	if m.cursor != 0 {
+		t.Fatalf("expected row focus after Down, cursor=%d", m.cursor)
 	}
 }

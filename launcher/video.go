@@ -105,7 +105,6 @@ func (r *FrameRenderer) Draw(screen *ebiten.Image, frame Frame, aspectRatio floa
 	}
 
 	sb := screen.Bounds()
-	sw, sh := float64(sb.Dx()), float64(sb.Dy())
 	cw, ch := float64(r.cachedImage.Bounds().Dx()), float64(r.cachedImage.Bounds().Dy())
 
 	ar := aspectRatio
@@ -113,22 +112,15 @@ func (r *FrameRenderer) Draw(screen *ebiten.Image, frame Frame, aspectRatio floa
 		ar = cw / ch
 	}
 
-	var scaledW, scaledH float64
-	if sw/sh > ar {
-		scaledH = sh
-		scaledW = sh * ar
-	} else {
-		scaledW = sw
-		scaledH = sw / ar
-	}
+	// The aspect override reshapes the effective source size; fitRect finds
+	// the letterboxed box, and the real frame stretches over it.
+	effW := int(ch*ar + 0.5)
+	scale, ox, oy := fitRect(effW, int(ch), sb.Dx(), sb.Dy())
+	boxW, boxH := float64(effW)*scale, ch*scale
 
-	offsetX := (sw - scaledW) / 2
-	offsetY := (sh - scaledH) / 2
-
-	opts := &ebiten.DrawImageOptions{}
-	opts.Filter = ebiten.FilterNearest
-	opts.GeoM.Scale(scaledW/cw, scaledH/ch)
-	opts.GeoM.Translate(offsetX, offsetY)
+	opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
+	opts.GeoM.Scale(boxW/cw, boxH/ch)
+	opts.GeoM.Translate(float64(sb.Min.X)+float64(ox), float64(sb.Min.Y)+float64(oy))
 
 	screen.DrawImage(r.cachedImage, opts)
 }

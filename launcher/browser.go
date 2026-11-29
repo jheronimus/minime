@@ -17,7 +17,6 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 )
 
 // Systems lists all supported system folder names under roms/.
@@ -65,33 +64,6 @@ var validROMExts = map[string]bool{
 
 var discTagRe = regexp.MustCompile(`(?i)\s*[\(\[]dis[ck]\s*\d+[\)\]]`)
 var cueFileRe = regexp.MustCompile(`(?i)^\s*FILE\s+"([^"]+)"`)
-
-// systemNames holds the display name of every supported system.
-var systemNames = map[string]string{
-	"32x":    "Sega 32X",
-	"arcade": "Arcade",
-	"dc":     "Dreamcast",
-	"fc":     "Famicom",
-	"gb":     "Game Boy",
-	"gba":    "Game Boy Advance",
-	"gbc":    "Game Boy Color",
-	"gg":     "Game Gear",
-	"lynx":   "Atari Lynx",
-	"md":     "Mega Drive",
-	"mdcd":   "Mega CD",
-	"n64":    "Nintendo 64",
-	"nds":    "Nintendo DS",
-	"ngp":    "Neo Geo Pocket",
-	"pce":    "PC Engine",
-	"pcecd":  "PC Engine CD",
-	"psp":    "PSP",
-	"psx":    "PlayStation",
-	"sfc":    "Super Nintendo",
-	"sgfx":   "SuperGrafx",
-	"sms":    "Master System",
-	"ss":     "Saturn",
-	"ws":     "WonderSwan",
-}
 
 // GameVersion represents a single ROM/playlist file for a game.
 type GameVersion struct {
@@ -404,6 +376,10 @@ type Browser struct {
 	picking *GameEntry
 	verCur  int
 
+	// Carousel slide animation: cursor position the strip is gliding from.
+	slideFrom  int
+	slideStart time.Time
+
 	repeater buttonRepeater
 
 	// Grid artwork cache, keyed by artKey(game). Slots are decoded off-thread
@@ -575,11 +551,15 @@ func (b *Browser) Update() *LaunchRequest {
 		return nil
 	}
 	if pressed&(1<<DeviceIDJoypadLeft) != 0 && b.cursor > 0 {
+		b.slideFrom = b.cursor
 		b.cursor--
+		b.slideStart = time.Now()
 		b.status = ""
 	}
 	if pressed&(1<<DeviceIDJoypadRight) != 0 && b.cursor < len(b.games)-1 {
+		b.slideFrom = b.cursor
 		b.cursor++
+		b.slideStart = time.Now()
 		b.status = ""
 	}
 
@@ -640,7 +620,7 @@ func (b *Browser) buildLaunch(system, romPath string) *LaunchRequest {
 
 // Draw renders the full-screen game carousel or the version picker.
 func (b *Browser) Draw(screen *ebiten.Image) {
-	screen.Fill(colBg)
+	screen.Fill(theme.bg)
 
 	b.drainArt()
 
@@ -651,73 +631,141 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	h := screen.Bounds().Dy()
 
 	if b.picking != nil {
-		const lineH = 16
-		start, maxRows := scrollWindow(b.verCur, h-48, lineH)
-		ebitenutil.DebugPrintAt(screen, fmt.Sprintf("Select version: %s (%s)", b.picking.Title, b.picking.System), 16, 12)
-		for i := start; i < len(b.picking.Versions) && i-start < maxRows; i++ {
-			prefix := "  "
-			if i == b.verCur {
-				prefix = "> "
-			}
-			ebitenutil.DebugPrintAt(screen, prefix+b.picking.Versions[i].Label, 16, 36+(i-start)*lineH)
-		}
-		ebitenutil.DebugPrintAt(screen, "A: Launch & Save   B: Back", 16, h-20)
+		b.drawVersionPicker(screen, w, h)
 		return
 	}
 
+	// Bottom status line or key hints.
 	if b.status != "" {
-		const maxCols = 72
-		if len(b.status) > maxCols {
-			ebitenutil.DebugPrintAt(screen, b.status[:maxCols], 16, h-32)
-			ebitenutil.DebugPrintAt(screen, b.status[maxCols:], 16, h-16)
-		} else {
-			ebitenutil.DebugPrintAt(screen, b.status, 16, h-20)
+		s := b.status
+		if tw := textWidth(s, textSmall, weightRegular); tw > float64(w-32) {
+			r := []rune(s)
+			s = string(r[:max(1, len(r)*int(w-32)/int(tw))])
 		}
+		drawText(screen, s, 16, float64(h-26), TextOptions{Size: textSmall, Color: theme.textMuted})
 	} else {
-		ebitenutil.DebugPrintAt(screen, "< >: Browse   A: Launch   Select: Pick version", 16, h-20)
+		drawKeyHints(screen, 16, h-32, []KeyHint{
+			{"A", "Launch"},
+			{"MENU", "Settings"},
+		})
 	}
 
 	if len(b.games) == 0 {
-		ebitenutil.DebugPrintAt(screen, "No ROMs found in roms/<system>/", 16, 36)
+		drawText(screen, "No ROMs found in roms/<system>/", 16, 40, TextOptions{Size: textBody, Color: theme.textMuted})
 		return
 	}
 
-	g := b.games[b.cursor]
+	b.drawCarousel(screen, w, h)
+}
+
+// slideDuration is the carousel glide time between cursor positions.
+const slideDuration = 150 * time.Millisecond
+
+// drawCarousel renders the flat horizontal carousel (mockup 01): a full-bleed
+// center card with the adjacent library peeking from the screen edges, each
+// card showing its scraped art under a scrim and title.
+func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
+	const gap = 48
+	cardW := w * 62 / 100
+	cardH := h * 62 / 100
+	cardY := h * 17 / 100
+	unit := cardW + gap
+	cx := (w - cardW) / 2
+
+	// Slide animation: the strip glides from the previous cursor position,
+	// easing out over 150ms.
+	slideUnits := 0.0
+	if !b.slideStart.IsZero() {
+		p := min(1.0, float64(time.Since(b.slideStart))/float64(slideDuration))
+		slideUnits = float64(b.cursor-b.slideFrom) * (1 - (1-p)*(1-p))
+	}
+
 	near := make(map[string]bool, 8)
 	for i := b.cursor - 2; i <= b.cursor+2; i++ {
 		if i >= 0 && i < len(b.games) {
 			near[artKey(b.games[i])] = true
 		}
 	}
-	if i := b.cursor + 1; i < len(b.games) {
-		b.ensureArt(b.games[i], near)
-	}
-	if i := b.cursor - 1; i >= 0 {
-		b.ensureArt(b.games[i], near)
+
+	for off := -1; off <= 1; off++ {
+		i := b.cursor + off
+		if i < 0 || i >= len(b.games) {
+			continue
+		}
+		g := b.games[i]
+		slot := b.ensureArt(g, near)
+		x := cx + off*unit - int(slideUnits*float64(unit))
+		r := image.Rect(x, cardY, x+cardW, cardY+cardH)
+		opts := ThumbnailOptions{
+			Scrim:   true,
+			Title:   g.Title,
+			Focused: off == 0,
+		}
+		if slot.state == artReady && slot.img != nil {
+			opts.Image = slot.img
+			opts.Fit = fitCover
+		} else {
+			opts.Emblem = true
+		}
+		drawThumbnail(screen, r, opts)
 	}
 
-	// Header: system display name over game title (top-left).
-	name := g.System
-	if n, ok := systemNames[g.System]; ok {
-		name = n
+	// Preload the next art in the scroll direction.
+	if i := b.cursor + 2; i < len(b.games) {
+		b.ensureArt(b.games[i], near)
 	}
-	ebitenutil.DebugPrintAt(screen, name, 16, 10)
-	ebitenutil.DebugPrintAt(screen, g.Title, 16, 24)
+	if i := b.cursor - 2; i >= 0 {
+		b.ensureArt(b.games[i], near)
+	}
+}
 
-	// Art tile: aspect-fit into the area between header and footer.
+// drawVersionPicker renders the multi-ROM chooser as a modal list with a
+// game-thumbnail header (mockup 05).
+func (b *Browser) drawVersionPicker(screen *ebiten.Image, w, h int) {
 	const (
-		marginX = 12
-		topPad  = 44
-		botPad  = 40
+		panelW = 420
+		rowH   = 44
 	)
-	availW := w - marginX*2
-	availH := h - topPad - botPad
-	slot := b.ensureArt(g, near)
+	rows := len(b.picking.Versions)
+	_, maxRows := scrollWindow(0, h-200, rowH)
+	visible := min(rows, maxRows)
+	start, _ := scrollWindow(b.verCur, visible*rowH, rowH)
+
+	panelH := 84 + visible*rowH + 12
+	x := (w - panelW) / 2
+	y := (h - panelH) / 2
+	drawModal(screen, image.Rect(x, y, x+panelW, y+panelH))
+
+	// Header: game thumbnail beside the title and version count.
+	slot := b.ensureArt(*b.picking, nil)
+	thumb := image.Rect(x+20, y+16, x+72, y+68)
+	opts := ThumbnailOptions{Filter: ebiten.FilterLinear}
 	if slot.state == artReady && slot.img != nil {
-		drawImageFit(screen, slot.img, marginX, topPad, availW, availH, ebiten.FilterLinear, 2)
+		opts.Image = slot.img
 	} else {
-		drawTextCentered(screen, g.Title, w/2, topPad+availH/2)
+		opts.Emblem = true
 	}
+	drawThumbnail(screen, thumb, opts)
+	drawText(screen, b.picking.Title, float64(x+88), float64(y+18),
+		TextOptions{Size: textTitle, Weight: weightSemiBold})
+	drawText(screen, fmt.Sprintf("%d versions available", rows), float64(x+88), float64(y+22+int(textHeight("Ay", textTitle, weightSemiBold))),
+		TextOptions{Size: textSmall, Color: theme.textMuted})
+	drawSurface(screen, image.Rect(x+20, y+76, x+panelW-20, y+77), SurfaceOptions{Radius: 0, Fill: theme.border})
+
+	ry := y + 84
+	for i := start; i < rows && i-start < visible; i++ {
+		drawRow(screen, image.Rect(x+16, ry, x+panelW-16, ry+rowH-8), RowOptions{
+			Label:    b.picking.Versions[i].Label,
+			Filled:   true,
+			Selected: i == b.verCur,
+		})
+		ry += rowH
+	}
+
+	drawKeyHints(screen, 16, h-32, []KeyHint{
+		{"A", "Launch & Save"},
+		{"B", "Back"},
+	})
 }
 
 // ensureArt returns the artwork slot for a game, queueing a decode job the
