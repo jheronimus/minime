@@ -31,7 +31,7 @@ func TestGambatteCoreOptions(t *testing.T) {
 	}
 	corePath := filepath.Join("..", ".cache", "cores", coreFile)
 	if _, err := os.Stat(corePath); err != nil {
-		t.Skipf("core not available (%v); run 'task fetch-cores'", err)
+		t.Skipf("core not available (%v)", err)
 	}
 	romPath := filepath.Join("..", "roms", "gb", "compo", "Tobu Tobu Girl (World) (Unl).zip")
 	newSession := func(settings *SettingsStore) *GameSession {
@@ -140,7 +140,7 @@ func TestGambatteCore(t *testing.T) {
 	}
 	corePath := filepath.Join("..", ".cache", "cores", coreName)
 	if _, err := os.Stat(corePath); err != nil {
-		t.Skipf("core not available (%v); run 'task fetch-cores'", err)
+		t.Skipf("core not available (%v)", err)
 	}
 	systemDirectory := filepath.Join("..", ".cache", "system")
 	saveDirectory := filepath.Join("..", ".cache", "saves")
