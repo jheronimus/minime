@@ -215,7 +215,10 @@ echo 1 >"${STAGE_DIR}/.minime/config/bluetooth/enabled"
 # --- 4. Update package -------------------------------------------------------
 
 PKG_NAME="minime-alpine-${BOARD}-${RELEASE}"
-(cd "$STAGE_DIR" && tar -cf - . | zstd -q -9 -T0 >"${OUTPUT_DIR}/${PKG_NAME}.tar.zst")
+# OTA packages carry the OS and launcher only. roms/ stays out of the archive:
+# it is demo content for freshly flashed cards, and an update must never
+# deposit files into (or restore entries onto) the user's roms directory.
+(cd "$STAGE_DIR" && tar --exclude='./roms' -cf - . | zstd -q -9 -T0 >"${OUTPUT_DIR}/${PKG_NAME}.tar.zst")
 cp -f "${OUTPUT_DIR}/${PKG_NAME}.tar.zst" "${OUTPUT_DIR}/minime-alpine-${BOARD}.tar.zst"
 log_stage "update package: ${OUTPUT_DIR}/${PKG_NAME}.tar.zst"
 
