@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -38,15 +41,47 @@ func DefaultSettingsPath() string {
 	return filepath.Join(appRoot(), ".minime", "config", "settings.json")
 }
 
-// NewSettingsStore loads settings from path (ignoring missing files).
+// NewSettingsStore loads settings from path, recreating the file with
+// defaults when it is missing, empty, or corrupt: a dead settings file used
+// to silently reset user state on every boot.
 func NewSettingsStore(path string) *SettingsStore {
 	s := &SettingsStore{path: path}
-	if raw, err := os.ReadFile(path); err == nil {
+	raw, err := os.ReadFile(path)
+	switch {
+	case err != nil:
+		if !errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "settings: cannot read %s: %v\n", path, err)
+		}
+		s.recreate()
+	case len(bytes.TrimSpace(raw)) == 0:
+		fmt.Fprintf(os.Stderr, "settings: %s is empty, recreating\n", path)
+		s.recreate()
+	default:
 		if err := json.Unmarshal(raw, &s.data); err != nil {
-			fmt.Fprintf(os.Stderr, "settings: corrupt %s, using defaults: %v\n", path, err)
+			fmt.Fprintf(os.Stderr, "settings: corrupt %s, recreating: %v\n", path, err)
+			// Keep the corrupt bytes aside for diagnosis; the rename replaces
+			// any previous .bad.
+			_ = os.Rename(path, path+".bad")
+			s.recreate()
 		}
 	}
 	return s
+}
+
+// recreate writes a fresh settings file holding the store's current state.
+func (s *SettingsStore) recreate() {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0755); err != nil {
+		fmt.Fprintf(os.Stderr, "settings: create dir for %s: %v\n", s.path, err)
+		return
+	}
+	data, err := json.MarshalIndent(s.data, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "settings: marshal defaults: %v\n", err)
+		return
+	}
+	if err := writeFileAtomic(s.path, append(data, '\n'), 0644); err != nil {
+		fmt.Fprintf(os.Stderr, "settings: create %s: %v\n", s.path, err)
+	}
 }
 
 // Snapshot returns a copy of the current settings that is safe to range over
