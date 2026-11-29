@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ebitengine/oto/v3"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
 )
@@ -21,6 +22,9 @@ import (
 type SoundEffects struct {
 	audio    *AudioService
 	settings *SettingsStore
+
+	mu      sync.Mutex
+	players []*oto.Player
 
 	navPCM      []byte
 	enterPCM    []byte
@@ -57,9 +61,22 @@ func (s *SoundEffects) play(pcm []byte) {
 		return
 	}
 	p := s.audio.NewPlayer(bytes.NewReader(pcm))
-	if p != nil {
-		p.Play()
+	if p == nil {
+		return
 	}
+	p.Play()
+
+	// Retain active oto.Player instances until playback finishes so GC
+	// finalizers cannot close the audio stream mid-jingle.
+	s.mu.Lock()
+	kept := s.players[:0]
+	for _, prev := range s.players {
+		if prev.IsPlaying() {
+			kept = append(kept, prev)
+		}
+	}
+	s.players = append(kept, p)
+	s.mu.Unlock()
 }
 
 // PlayNav plays the faint key/row navigation tick when interface sounds are enabled.
@@ -207,13 +224,12 @@ func splashFIFOPath() string {
 }
 
 // splashState drives both the boot ("minimē") and shutdown ("goodbyē")
-// animations, optional progress pill, and Volume Up/Down VT toggling.
+// animations and optional progress pill.
 type splashState struct {
-	shutdown     bool
-	started      bool
-	start        time.Time
-	consoleShown bool
-	sfx          *SoundEffects
+	shutdown bool
+	started  bool
+	start    time.Time
+	sfx      *SoundEffects
 
 	mu        sync.Mutex
 	hasStatus bool
@@ -299,9 +315,8 @@ func (s *splashState) applyStatusLine(line string) {
 	}
 }
 
-// Update advances the splash animation and handles Volume Up/Down VT toggling.
-// Returns true when the splash sequence is complete.
-func (s *splashState) Update(input *InputService) bool {
+// Update advances the splash animation. Returns true when the sequence is complete.
+func (s *splashState) Update() bool {
 	if !s.started {
 		s.started = true
 		s.start = time.Now()
@@ -313,37 +328,14 @@ func (s *splashState) Update(input *InputService) bool {
 			}
 		}
 	}
-	if input != nil {
-		input.Poll()
-		for {
-			select {
-			case ev := <-input.Events():
-				switch ev {
-				case HotkeyVolumeUp:
-					if !s.consoleShown {
-						s.consoleShown = true
-						switchVT(2)
-					}
-				case HotkeyVolumeDown:
-					if s.consoleShown {
-						s.consoleShown = false
-						switchVT(1)
-					}
-				}
-			default:
-				goto drained
-			}
-		}
-	}
-drained:
 	elapsed := time.Since(s.start).Seconds()
 	if s.shutdown {
-		return elapsed >= 2.95 && !s.consoleShown
+		return elapsed >= 2.95
 	}
 	s.mu.Lock()
 	busy := s.hasStatus
 	s.mu.Unlock()
-	return elapsed >= 2.10 && !busy && !s.consoleShown
+	return elapsed >= 2.10 && !busy
 }
 
 func easeOutCubic(t float64) float64 {
@@ -374,15 +366,6 @@ func withAlpha(c color.RGBA, a float64) color.RGBA {
 func (s *splashState) Draw(screen *ebiten.Image) {
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
 	screen.Fill(theme.bg)
-
-	if s.consoleShown {
-		drawText(screen, "Console output (tty2) — press Vol- to return", float64(w)/2, float64(h)/2-10, TextOptions{
-			Size:  textSmall,
-			Color: theme.textMuted,
-			Align: alignCenter,
-		})
-		return
-	}
 
 	if !s.started {
 		return

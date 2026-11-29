@@ -107,7 +107,7 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
-	if len(sysItems) != 5 || sysItems[0].id != mainItemWiFi || sysItems[2].id != mainItemAccounts || sysItems[3].id != mainItemInterface || sysItems[4].id != mainItemUpdate {
+	if len(sysItems) != 6 || sysItems[0].id != mainItemWiFi || sysItems[2].id != mainItemAccounts || sysItems[3].id != mainItemInterface || sysItems[4].id != mainItemUpdate || sysItems[5].id != mainItemPoweroff {
 		t.Fatalf("unexpected in-system items: %+v", sysItems)
 	}
 
