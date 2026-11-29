@@ -86,9 +86,7 @@ type iwdClient struct {
 	passphrases map[dbus.ObjectPath]string
 	askedPass   map[dbus.ObjectPath]bool
 
-	stopCh    chan struct{}
-	closeOnce sync.Once
-	wg        sync.WaitGroup
+	dbusLoop
 }
 
 func newIWDClient() *iwdClient {
@@ -119,10 +117,9 @@ func newIWDClient() *iwdClient {
 
 	c.refreshObjects()
 
-	sigCh := make(chan *dbus.Signal, 32)
-	conn.Signal(sigCh)
+	conn.Signal(c.sigCh)
 	c.wg.Go(func() {
-		c.signalLoop(sigCh)
+		c.run(c.refreshObjects)
 	})
 
 	return c
@@ -294,23 +291,6 @@ func (c *iwdClient) Release() *dbus.Error { return nil }
 
 // Cancel implements net.connman.iwd.Agent.
 func (c *iwdClient) Cancel(reason string) *dbus.Error { return nil }
-
-func (c *iwdClient) signalLoop(ch <-chan *dbus.Signal) {
-	for {
-		select {
-		case <-c.stopCh:
-			return
-		case sig, ok := <-ch:
-			if !ok {
-				return
-			}
-			if sig == nil {
-				continue
-			}
-			c.refreshObjects()
-		}
-	}
-}
 
 func (c *iwdClient) refreshObjects() {
 	if c.conn == nil {
