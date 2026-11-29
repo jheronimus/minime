@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -67,4 +70,50 @@ func TestSettingsSnapshotConcurrentUpdate(t *testing.T) {
 	writers.Wait()
 	close(stop)
 	readers.Wait()
+}
+
+func TestSettingsRecreate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+
+	// Missing file: recreated with valid JSON on construction.
+	NewSettingsStore(path)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("missing settings file not recreated: %v", err)
+	}
+	if !json.Valid(raw) {
+		t.Fatalf("recreated settings not valid JSON: %q", raw)
+	}
+
+	// Empty file: recreated.
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	NewSettingsStore(path)
+	if raw, _ = os.ReadFile(path); len(bytes.TrimSpace(raw)) == 0 {
+		t.Fatal("empty settings file not recreated")
+	}
+
+	// Corrupt file: recreated, with the bad bytes kept aside for diagnosis.
+	if err := os.WriteFile(path, []byte("{oops"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	NewSettingsStore(path)
+	bad, err := os.ReadFile(path + ".bad")
+	if err != nil || !bytes.Equal(bad, []byte("{oops")) {
+		t.Fatalf("corrupt settings not quarantined: %q err=%v", bad, err)
+	}
+	if raw, _ = os.ReadFile(path); !json.Valid(raw) {
+		t.Fatalf("corrupt settings not recreated: %q", raw)
+	}
+
+	// A valid file is left untouched: no rewrite, no quarantine.
+	valid := []byte("{\n  \"volume\": 33\n}")
+	if err := os.WriteFile(path, valid, 0644); err != nil {
+		t.Fatal(err)
+	}
+	NewSettingsStore(path)
+	if raw, _ = os.ReadFile(path); !bytes.Equal(raw, valid) {
+		t.Fatalf("valid settings file rewritten: %q", raw)
+	}
 }

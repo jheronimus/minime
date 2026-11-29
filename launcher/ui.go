@@ -216,6 +216,72 @@ func drawFPSOverlay(screen *ebiten.Image) {
 	ebitenutil.DebugPrintAt(screen, fmt.Sprintf("FPS: %.1f", ebiten.ActualFPS()), 12, 8)
 }
 
+// --- OSD ---
+
+// osdVisibleFor is how long the indicator stays up after the last update.
+const osdVisibleFor = 1500 * time.Millisecond
+
+// osd is the transient on-screen indicator for hardware controls (volume,
+// brightness): a label and a level bar over the current screen, hidden
+// osdVisibleFor after the last show. The zero value is ready to use and
+// renders nothing.
+type osd struct {
+	label string
+	value int
+	max   int
+	until time.Time
+	now   func() time.Time // nil: time.Now
+}
+
+// show (re)displays the indicator for a control at value/max.
+func (o *osd) show(label string, value, max int) {
+	o.label, o.value, o.max = label, value, max
+	o.until = o.currentTime().Add(osdVisibleFor)
+}
+
+func (o *osd) currentTime() time.Time {
+	if o.now != nil {
+		return o.now()
+	}
+	return time.Now()
+}
+
+// visible reports whether the indicator should currently be on screen.
+func (o *osd) visible() bool {
+	return o.currentTime().Before(o.until)
+}
+
+// draw renders the indicator while visible; call it last so it overlays
+// whatever screen is up.
+func (o *osd) draw(screen *ebiten.Image) {
+	if !o.visible() {
+		return
+	}
+	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
+	panelW := min(320, w-40)
+	const panelH = 48
+	x := (w - panelW) / 2
+	y := h - panelH - 36
+
+	drawPanel(screen, x, y, panelW, panelH, 1, colSurface, colBorder)
+	drawTextCentered(screen, o.label, w/2, y+8)
+
+	const (
+		barH   = 12
+		barPad = 12
+		barY   = 28
+	)
+	barW := panelW - barPad*2
+	vector.FillRect(screen, float32(x+barPad), float32(y+barY), float32(barW), barH, colBorder, false)
+	frac := 0.0
+	if o.max > 0 {
+		frac = max(0, min(1, float64(o.value)/float64(o.max)))
+	}
+	if fillW := int(float64(barW) * frac); fillW > 0 {
+		vector.FillRect(screen, float32(x+barPad), float32(y+barY), float32(fillW), barH, colAccent, false)
+	}
+}
+
 // --- On-screen keyboard ---
 
 // oskEvent tells the host what the keyboard did this poll.
