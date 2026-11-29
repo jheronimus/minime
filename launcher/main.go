@@ -22,6 +22,7 @@ type app struct {
 	browser       *Browser
 	menu          *Menu
 	session       *GameSession
+	settings      *SettingsStore
 	prevMenuHeld  bool
 	prevXHeld     bool
 	menuComboUsed bool
@@ -48,6 +49,7 @@ func (a *app) closeSession() {
 	if a.session == nil {
 		return
 	}
+	a.menu.SetCoreOptions(nil)
 	_ = a.session.Close()
 	a.session = nil
 	ebiten.SetTPS(60)
@@ -152,6 +154,7 @@ func (a *app) Update() error {
 			Platform:  a.platform,
 			Input:     a.input,
 			Audio:     a.audio,
+			Settings:  a.settings,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "launch error: %v\n", err)
@@ -159,6 +162,7 @@ func (a *app) Update() error {
 			return nil
 		}
 		a.session = session
+		a.menu.SetCoreOptions(session)
 	}
 	return nil
 }
@@ -266,6 +270,7 @@ func main() {
 		audio:    audio,
 		browser:  browser,
 		menu:     menu,
+		settings: settings,
 	}
 	defer a.closeSession()
 
