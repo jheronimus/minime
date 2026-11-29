@@ -673,11 +673,12 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 	cx := (w - cardW) / 2
 
 	// Slide animation: the strip glides from the previous cursor position,
-	// easing out over 150ms.
+	// easing out over 150ms. The remaining offset decays from the full
+	// old-position shift to zero, so the strip settles exactly on the cursor.
 	slideUnits := 0.0
 	if !b.slideStart.IsZero() {
 		p := min(1.0, float64(time.Since(b.slideStart))/float64(slideDuration))
-		slideUnits = float64(b.cursor-b.slideFrom) * (1 - (1-p)*(1-p))
+		slideUnits = float64(b.slideFrom-b.cursor) * (1 - p) * (1 - p)
 	}
 
 	near := make(map[string]bool, 8)
