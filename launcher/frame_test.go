@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/pierrec/lz4/v4"
 )
 
 // stubCore is an in-memory coreRunner for frame-flow tests.
@@ -80,17 +82,6 @@ func TestRewindBufferEviction(t *testing.T) {
 	rw := newRewindBuffer(core, 4096)
 	defer rw.Close()
 
-	// fillIncompressible writes a deterministic xorshift pattern: entries
-	// never shrink below ~state size, so the tiny budget forces eviction.
-	fillIncompressible := func(s []byte, seed uint64) {
-		for j := range s {
-			seed ^= seed << 13
-			seed ^= seed >> 7
-			seed ^= seed << 17
-			s[j] = byte(seed)
-		}
-	}
-
 	for i := range 100 {
 		s := make([]byte, 1024)
 		fillIncompressible(s, 0x9E3779B97F4A7C15+uint64(i))
@@ -110,6 +101,159 @@ func TestRewindBufferEviction(t *testing.T) {
 	}
 	if prevTag == 100 {
 		t.Fatal("eviction emptied the whole ring")
+	}
+}
+
+// fillIncompressible writes a deterministic xorshift pattern: entries never
+// shrink below ~state size, so tiny budgets force eviction and wrap straddles.
+func fillIncompressible(s []byte, seed uint64) {
+	for j := range s {
+		seed ^= seed << 13
+		seed ^= seed >> 7
+		seed ^= seed << 17
+		s[j] = byte(seed)
+	}
+}
+
+func TestRewindBufferCommitWrapsRing(t *testing.T) {
+	core := &stubCore{state: make([]byte, 512)}
+	rw := newRewindBuffer(core, 2048)
+	defer rw.Close()
+
+	// compress returns plain as an LZ4 block ready for commitLocked.
+	compress := func(plain []byte) []byte {
+		t.Helper()
+		var c lz4.Compressor
+		out := make([]byte, lz4.CompressBlockBound(len(plain)))
+		n, err := c.CompressBlock(plain, out)
+		if err != nil || n <= 0 {
+			t.Fatalf("CompressBlock: n=%d err=%v", n, err)
+		}
+		return out[:n]
+	}
+
+	// Commit keyframes until one cannot fit contiguously at head, then
+	// commit it anyway: the ring must split it across the end while keeping
+	// the older entries, not wipe them and restart at offset 0.
+	tag := byte(1)
+	for i := 0; ; i++ {
+		if i == 64 {
+			t.Fatal("head never approached the ring end; history is being wiped instead of wrapped")
+		}
+		s := make([]byte, 512)
+		fillIncompressible(s, 0x9E3779B97F4A7C15+uint64(tag))
+		s[0] = tag
+		data := compress(s)
+		rw.mu.Lock()
+		fits := rw.head+len(data) <= len(rw.buf)
+		rw.mu.Unlock()
+		rw.commitLocked(data, true)
+		if !fits {
+			break
+		}
+		tag++
+	}
+
+	rw.mu.Lock()
+	count := rw.entryCount
+	wrapped := 0
+	for i := range rw.entryCount {
+		e := rw.entries[(rw.entryTail+i)%len(rw.entries)]
+		if e.offset+e.size > len(rw.buf) {
+			wrapped++
+		}
+	}
+	rw.mu.Unlock()
+	if wrapped == 0 {
+		t.Fatal("no entry wraps the ring end; wrap path not exercised")
+	}
+	if count < 2 {
+		t.Fatalf("straddle wiped history: %d entries remain", count)
+	}
+
+	// Walking back decodes the straddler itself, then the surviving
+	// keyframes: consecutive tags down to the oldest survivor.
+	steps := 0
+	want := tag
+	for rw.StepBack() {
+		if got := core.state[0]; got != want {
+			t.Fatalf("restored tag %d, want %d", got, want)
+		}
+		want--
+		steps++
+	}
+	if steps < 2 {
+		t.Fatalf("walk restored %d entries; pre-straddle history lost", steps)
+	}
+}
+
+func TestRewindBufferWalkAcrossWrap(t *testing.T) {
+	core := &stubCore{state: make([]byte, 1024)}
+	rw := newRewindBuffer(core, 4096)
+	defer rw.Close()
+
+	tag := byte(0)
+	nextState := func() []byte {
+		s := make([]byte, 1024)
+		fillIncompressible(s, 0x9E3779B97F4A7C15+uint64(tag))
+		s[0] = tag
+		tag++
+		return s
+	}
+
+	// Capture until the next state's compressed block would straddle the
+	// ring end, then commit it and one more: the straddler is a delta whose
+	// split halves must reassemble to decode.
+	for {
+		s := nextState()
+		rw.mu.Lock()
+		head := rw.head
+		rw.mu.Unlock()
+		var c lz4.Compressor
+		out := make([]byte, lz4.CompressBlockBound(len(s)))
+		n, err := c.CompressBlock(s, out)
+		if err != nil || n <= 0 {
+			t.Fatalf("CompressBlock: n=%d err=%v", n, err)
+		}
+		if head+n > len(rw.buf) {
+			captureInto(rw, s) // straddles the ring end
+			break
+		}
+		captureInto(rw, s)
+	}
+	captureInto(rw, nextState()) // newest, delta-chains against the straddler
+
+	rw.mu.Lock()
+	n0 := rw.entryCount
+	wrapped := 0
+	for i := range rw.entryCount {
+		e := rw.entries[(rw.entryTail+i)%len(rw.entries)]
+		if e.offset+e.size > len(rw.buf) {
+			wrapped++
+		}
+	}
+	rw.mu.Unlock()
+	if wrapped == 0 {
+		t.Fatal("no wrapped entry in the final ring; wrap path not exercised")
+	}
+	if n0 < 2 {
+		t.Fatalf("ring holds %d entries; wrap path not exercised", n0)
+	}
+
+	// Every committed entry, wrapped ones included, must decode back to a
+	// strictly older tag.
+	prev := byte(255)
+	steps := 0
+	for rw.StepBack() {
+		got := core.state[0]
+		if got >= prev {
+			t.Fatalf("restored tag %d not older than %d", got, prev)
+		}
+		prev = got
+		steps++
+	}
+	if steps != n0 {
+		t.Fatalf("walk restored %d of %d entries", steps, n0)
 	}
 }
 
