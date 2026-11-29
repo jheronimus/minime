@@ -624,20 +624,26 @@ type FrameController struct {
 	ffHold     bool
 	rewindHold bool
 	stepPause  int // ticks remaining before the next rewind step
+
+	// lastSavedSlot is the slot written by the most recent save this session,
+	// or -1 before the first save. Successive saves rotate from it in memory:
+	// rapid saves must never race the filesystem's mtime resolution.
+	lastSavedSlot int
 }
 
 // NewFrameController builds the frame-flow controller for a running game.
 func NewFrameController(cfg FrameConfig) *FrameController {
 	return &FrameController{
-		core:     cfg.Core,
-		input:    cfg.Input,
-		audio:    cfg.Audio,
-		player:   cfg.Player,
-		snapshot: cfg.Snapshot,
-		fps:      cfg.FPS,
-		title:    cfg.Title,
-		saveDir:  cfg.SaveDir,
-		rewind:   NewRewindBuffer(cfg.Core),
+		core:          cfg.Core,
+		input:         cfg.Input,
+		audio:         cfg.Audio,
+		player:        cfg.Player,
+		snapshot:      cfg.Snapshot,
+		fps:           cfg.FPS,
+		title:         cfg.Title,
+		saveDir:       cfg.SaveDir,
+		rewind:        NewRewindBuffer(cfg.Core),
+		lastSavedSlot: -1,
 	}
 }
 
@@ -798,10 +804,14 @@ func (fc *FrameController) flushAudio() {
 
 // SaveSavestate serializes the core into the next auto-rotated slot and
 // captures a thumbnail, returning the slot used. Slots iterate forward so the
-// latest save is never overwritten.
+// latest save is never overwritten: within a session rotation is tracked in
+// memory, and the first save of a session continues after the newest state
+// already on disk.
 func (fc *FrameController) SaveSavestate() (int, error) {
 	slot := 0
-	if newest := newestSavestate(fc.Slots()); newest != nil {
+	if fc.lastSavedSlot >= 0 {
+		slot = (fc.lastSavedSlot + 1) % savestateSlotCount
+	} else if newest := newestSavestate(fc.Slots()); newest != nil {
 		slot = (newest.Slot + 1) % savestateSlotCount
 	}
 	raw := make([]byte, fc.core.SerializeSize())
@@ -816,6 +826,7 @@ func (fc *FrameController) SaveSavestate() (int, error) {
 			return slot, fmt.Errorf("capture thumbnail: %w", err)
 		}
 	}
+	fc.lastSavedSlot = slot
 	return slot, nil
 }
 
