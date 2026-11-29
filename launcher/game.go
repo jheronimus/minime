@@ -313,7 +313,7 @@ func (s *GameSession) Run() error {
 		_ = s.Close()
 	}()
 
-	w, h := 640, 480
+	w, h := defaultWidth, defaultHeight
 	if s.platform != nil {
 		st := s.platform.State()
 		if st.DisplayWidth > 0 && st.DisplayHeight > 0 {
@@ -444,7 +444,7 @@ func (s *GameSession) Draw(screen *ebiten.Image) {
 // Layout implements ebiten.Game.
 func (s *GameSession) Layout(w, h int) (int, int) {
 	if w <= 0 || h <= 0 {
-		return 640, 480
+		return defaultWidth, defaultHeight
 	}
 	return w, h
 }

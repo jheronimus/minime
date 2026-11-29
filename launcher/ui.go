@@ -22,6 +22,13 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/vector"
 )
 
+// Default window size used when the display cannot be probed (desktop,
+// simulator) and no game session overrides the layout.
+const (
+	defaultWidth  = 640
+	defaultHeight = 480
+)
+
 // Theme palette shared by every screen.
 var (
 	colBg       = color.RGBA{16, 16, 20, 255}

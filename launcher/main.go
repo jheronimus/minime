@@ -296,7 +296,7 @@ func (a *app) Layout(w, h int) (int, int) {
 		return a.session.Layout(w, h)
 	}
 	if w <= 0 || h <= 0 {
-		return 640, 480
+		return defaultWidth, defaultHeight
 	}
 	return w, h
 }
@@ -369,7 +369,7 @@ func main() {
 	menu := NewMenu(platform, input, wifi, bt)
 	menu.BindAccounts(settings, scraper)
 
-	w, h := 640, 480
+	w, h := defaultWidth, defaultHeight
 	st := platform.State()
 	if st.DisplayWidth > 0 && st.DisplayHeight > 0 {
 		w, h = st.DisplayWidth, st.DisplayHeight
