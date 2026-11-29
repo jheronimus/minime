@@ -251,7 +251,14 @@ func main() {
 		_ = browser.Close()
 	}()
 
+	scraper := NewScraper(settings, wifi, "roms", browser.InvalidateArt, browser.SetStatus)
+	defer func() {
+		_ = scraper.Close()
+	}()
+	browser.SetScraper(scraper)
+
 	menu := NewMenu(platform, input, wifi, bt)
+	menu.BindAccounts(settings, scraper)
 
 	w, h := 640, 480
 	st := platform.State()

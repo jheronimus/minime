@@ -105,7 +105,7 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
-	if len(sysItems) != 3 || sysItems[0].id != mainItemWiFi || sysItems[2].id != mainItemUpdate {
+	if len(sysItems) != 4 || sysItems[0].id != mainItemWiFi || sysItems[2].id != mainItemUpdate || sysItems[3].id != mainItemAccounts {
 		t.Fatalf("unexpected in-system items: %+v", sysItems)
 	}
 
@@ -302,5 +302,111 @@ func TestCheckUpdateWithMockServer(t *testing.T) {
 	}
 	if info.Available {
 		t.Fatalf("expected update not to be available")
+	}
+}
+
+func TestMenuAccountsPage(t *testing.T) {
+	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	scraper := &Scraper{queued: make(chan struct{}, 1)}
+	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m.BindAccounts(settings, scraper)
+	m.Open(false, "")
+
+	// The fourth system-menu entry opens the accounts page.
+	m.cursor = 3
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageAccounts {
+		t.Fatalf("expected accounts page, got page=%v act=%v", m.page, act)
+	}
+
+	// Login row opens an unmasked OSK; submitting stores the value.
+	if m.page != menuPageAccounts || m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
+		t.Fatalf("expected OSK from login row, page=%v", m.page)
+	}
+	if m.oskReq.masked {
+		t.Errorf("login prompt must not be masked")
+	}
+	m.oskText = []rune("myuser")
+	m.submitOSK()
+	if m.page != menuPageAccounts {
+		t.Fatalf("expected return to accounts page, got %v", m.page)
+	}
+	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
+		t.Errorf("ScreenscraperUser = %v, want myuser", got)
+	}
+
+	// Password row opens a masked OSK.
+	m.cursor = 1
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
+		t.Fatalf("expected OSK from password row, page=%v", m.page)
+	}
+	if !m.oskReq.masked {
+		t.Errorf("password prompt must be masked")
+	}
+	m.oskText = []rune("secret")
+	m.submitOSK()
+	if got := settings.Snapshot().ScreenscraperPassword; got == nil || *got != "secret" {
+		t.Errorf("ScreenscraperPassword = %v, want secret", got)
+	}
+
+	// Reopening the login prefills the stored value; OK keeps it.
+	m.cursor = 0
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
+		t.Fatalf("expected OSK from login row, page=%v", m.page)
+	}
+	if string(m.oskText) != "myuser" {
+		t.Errorf("login prefill = %q, want myuser", string(m.oskText))
+	}
+	m.submitOSK()
+	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
+		t.Errorf("OK without edits must keep stored login, got %v", got)
+	}
+
+	// X cancels back to the accounts page without saving.
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
+		t.Fatalf("expected OSK, page=%v", m.page)
+	}
+	m.oskText = []rune("changed")
+	if m.updateOSK(1<<DeviceIDJoypadX) != MenuActionNone || m.page != menuPageAccounts {
+		t.Errorf("X must cancel back to accounts page, page=%v", m.page)
+	}
+	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
+		t.Errorf("cancel must not save, got %v", got)
+	}
+}
+
+func TestMenuOSKEmptySubmitRejected(t *testing.T) {
+	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m.BindAccounts(settings, nil)
+	m.Open(false, "")
+	m.page = menuPageAccounts
+	m.cursor = 0
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
+		t.Fatalf("expected OSK, page=%v", m.page)
+	}
+	m.oskText = nil
+	m.submitOSK()
+	if m.page != menuPageOSK {
+		t.Errorf("empty submit must stay on OSK page, got %v", m.page)
+	}
+	if m.getStatus() == "" {
+		t.Errorf("empty submit must surface an error message")
+	}
+}
+
+func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
+	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m.Open(false, "")
+	m.page = menuPageWiFi
+	m.openOSK(m.wifiOSK(WiFiNetwork{SSID: "CoffeeShop"}, ""))
+	if m.page != menuPageOSK || m.oskReq.heading != "Password: CoffeeShop" {
+		t.Fatalf("unexpected OSK state: page=%v heading=%q", m.page, m.oskReq.heading)
+	}
+	if !m.oskReq.masked {
+		t.Errorf("wifi passphrase prompt must be masked")
+	}
+	m.oskText = []rune("hunter2")
+	if m.updateOSK(1<<DeviceIDJoypadX) != MenuActionNone || m.page != menuPageWiFi {
+		t.Errorf("X must return to the wifi page, got %v", m.page)
 	}
 }

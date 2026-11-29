@@ -2,9 +2,15 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/color"
+
+	// Register the artwork formats for image.Decode.
+	_ "image/jpeg"
+	_ "image/png"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,6 +24,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
+	"github.com/hajimehoshi/ebiten/v2/vector"
 )
 
 // Systems lists all supported system folder names under roms/.
@@ -65,6 +72,33 @@ var validROMExts = map[string]bool{
 
 var discTagRe = regexp.MustCompile(`(?i)\s*[\(\[]dis[ck]\s*\d+[\)\]]`)
 var cueFileRe = regexp.MustCompile(`(?i)^\s*FILE\s+"([^"]+)"`)
+
+// systemNames holds the display name of every supported system.
+var systemNames = map[string]string{
+	"32x":    "Sega 32X",
+	"arcade": "Arcade",
+	"dc":     "Dreamcast",
+	"fc":     "Famicom",
+	"gb":     "Game Boy",
+	"gba":    "Game Boy Advance",
+	"gbc":    "Game Boy Color",
+	"gg":     "Game Gear",
+	"lynx":   "Atari Lynx",
+	"md":     "Mega Drive",
+	"mdcd":   "Mega CD",
+	"n64":    "Nintendo 64",
+	"nds":    "Nintendo DS",
+	"ngp":    "Neo Geo Pocket",
+	"pce":    "PC Engine",
+	"pcecd":  "PC Engine CD",
+	"psp":    "PSP",
+	"psx":    "PlayStation",
+	"sfc":    "Super Nintendo",
+	"sgfx":   "SuperGrafx",
+	"sms":    "Master System",
+	"ss":     "Saturn",
+	"ws":     "WonderSwan",
+}
 
 // GameVersion represents a single ROM/playlist file for a game.
 type GameVersion struct {
@@ -340,6 +374,31 @@ func SaveVersion(romsDir, system, title, relPath string) error {
 	return os.WriteFile(versionsFilePath(romsDir, system), data, 0644)
 }
 
+// artState tracks whether a game's artwork tile is pending, decoding, or
+// ready (img is nil when no artwork file exists).
+type artState int
+
+const (
+	artPending artState = iota
+	artLoading
+	artReady
+)
+
+type artSlot struct {
+	state artState
+	img   *ebiten.Image
+}
+
+type artJob struct {
+	key   string
+	paths []string
+}
+
+type artResult struct {
+	key string
+	img image.Image
+}
+
 // Browser manages the ROM list, version picker, and fsnotify filewatch.
 type Browser struct {
 	romsDir string
@@ -352,19 +411,34 @@ type Browser struct {
 	picking *GameEntry
 	verCur  int
 
-	prevMask uint32
-	watcher  *fsnotify.Watcher
-	stopCh   chan struct{}
-	wg       sync.WaitGroup
+	prevMask    uint32
+	repeatDir   uint32
+	repeatStart time.Time
+	repeatLast  time.Time
+
+	// Grid artwork cache, keyed by artKey(game). Slots are decoded off-thread
+	// and uploaded on the main goroutine during Draw.
+	scraper  *Scraper
+	artMu    sync.Mutex
+	art      map[string]*artSlot
+	artJobs  chan artJob
+	artReady chan artResult
+
+	watcher *fsnotify.Watcher
+	stopCh  chan struct{}
+	wg      sync.WaitGroup
 }
 
 // NewBrowser scans romsDir and starts watching for filesystem changes.
 // Watch setup failures are tolerated: the list just won't refresh live.
 func NewBrowser(romsDir string, input *InputService) *Browser {
 	b := &Browser{
-		romsDir: romsDir,
-		input:   input,
-		stopCh:  make(chan struct{}),
+		romsDir:  romsDir,
+		input:    input,
+		art:      make(map[string]*artSlot),
+		artJobs:  make(chan artJob, 8),
+		artReady: make(chan artResult, 8),
+		stopCh:   make(chan struct{}),
 	}
 	b.rescan()
 
@@ -373,8 +447,21 @@ func NewBrowser(romsDir string, input *InputService) *Browser {
 		b.addWatchTree(romsDir)
 		b.wg.Go(b.watchLoop)
 	}
+	b.wg.Go(b.artLoop)
 
 	return b
+}
+
+// SetScraper attaches the background art scraper and enqueues the current
+// library. Rescans made before this call skip scraping.
+func (b *Browser) SetScraper(s *Scraper) {
+	b.mu.Lock()
+	b.scraper = s
+	games := slices.Clone(b.games)
+	b.mu.Unlock()
+	if s != nil {
+		s.Enqueue(games)
+	}
 }
 
 // Close stops the background filewatch goroutine.
@@ -444,13 +531,19 @@ func (b *Browser) watchLoop() {
 func (b *Browser) rescan() {
 	games, err := ScanROMs(b.romsDir)
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if err != nil {
 		b.status = err.Error()
+		b.mu.Unlock()
 		return
 	}
 	b.games = games
 	b.cursor = min(b.cursor, max(0, len(b.games)-1))
+	scraper := b.scraper
+	b.mu.Unlock()
+
+	if scraper != nil {
+		scraper.Enqueue(games)
+	}
 }
 
 // SetStatus sets a brief status/error message shown at the bottom of the browser.
@@ -466,8 +559,7 @@ func (b *Browser) Update() *LaunchRequest {
 	if b.input != nil {
 		mask = b.input.RawState()
 	}
-	pressed := mask &^ b.prevMask
-	b.prevMask = mask
+	pressed := b.pollButtons(mask)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -497,11 +589,11 @@ func (b *Browser) Update() *LaunchRequest {
 	if len(b.games) == 0 {
 		return nil
 	}
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && b.cursor > 0 {
+	if pressed&(1<<DeviceIDJoypadLeft) != 0 && b.cursor > 0 {
 		b.cursor--
 		b.status = ""
 	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 && b.cursor < len(b.games)-1 {
+	if pressed&(1<<DeviceIDJoypadRight) != 0 && b.cursor < len(b.games)-1 {
 		b.cursor++
 		b.status = ""
 	}
@@ -530,6 +622,38 @@ func (b *Browser) Update() *LaunchRequest {
 	return nil
 }
 
+// pollButtons edge-detects button presses and auto-repeats held horizontal
+// directions (250ms delay, 60ms rate) for fast scrolling through the grid.
+func (b *Browser) pollButtons(mask uint32) (pressed uint32) {
+	justPressed := mask & ^b.prevMask
+	b.prevMask = mask
+	pressed = justPressed
+
+	now := time.Now()
+	var dir uint32
+	for _, btn := range []uint32{DeviceIDJoypadLeft, DeviceIDJoypadRight} {
+		if mask&(1<<btn) != 0 {
+			dir = 1 << btn
+			break
+		}
+	}
+	if dir == 0 {
+		b.repeatDir = 0
+		return pressed
+	}
+	if dir != b.repeatDir {
+		b.repeatDir = dir
+		b.repeatStart = now
+		b.repeatLast = now
+		return pressed
+	}
+	if now.Sub(b.repeatStart) >= 250*time.Millisecond && now.Sub(b.repeatLast) >= 60*time.Millisecond {
+		b.repeatLast = now
+		pressed |= dir
+	}
+	return pressed
+}
+
 func (b *Browser) openPicker(g GameEntry) {
 	b.picking = &g // g is a value parameter, safe to retain
 	b.verCur = 0
@@ -555,21 +679,21 @@ func (b *Browser) buildLaunch(system, romPath string) *LaunchRequest {
 	}
 }
 
-// Draw renders the simple text game list or version picker.
+// Draw renders the full-screen game carousel or the version picker.
 func (b *Browser) Draw(screen *ebiten.Image) {
 	screen.Fill(color.RGBA{18, 18, 22, 255})
+
+	b.drainArt()
 
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	const lineH = 16
+	w := screen.Bounds().Dx()
 	h := screen.Bounds().Dy()
-	maxRows := (h - 48) / lineH
-	if maxRows < 1 {
-		maxRows = 1
-	}
 
 	if b.picking != nil {
+		const lineH = 16
+		maxRows := max(1, (h-48)/lineH)
 		ebitenutil.DebugPrintAt(screen, fmt.Sprintf("Select version: %s (%s)", b.picking.Title, b.picking.System), 16, 12)
 		start := max(0, b.verCur-maxRows+1)
 		for i := start; i < len(b.picking.Versions) && i-start < maxRows; i++ {
@@ -583,25 +707,6 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 		return
 	}
 
-	ebitenutil.DebugPrintAt(screen, fmt.Sprintf("Minime (%d games)", len(b.games)), 16, 12)
-	if len(b.games) == 0 {
-		ebitenutil.DebugPrintAt(screen, "No ROMs found in roms/<system>/", 16, 36)
-	} else {
-		start := max(0, b.cursor-maxRows+1)
-		for i := start; i < len(b.games) && i-start < maxRows; i++ {
-			g := b.games[i]
-			prefix := "  "
-			if i == b.cursor {
-				prefix = "> "
-			}
-			suffix := fmt.Sprintf(" [%s]", g.System)
-			if len(g.Versions) > 1 {
-				suffix += fmt.Sprintf(" (%d)", len(g.Versions))
-			}
-			ebitenutil.DebugPrintAt(screen, prefix+g.Title+suffix, 16, 36+(i-start)*lineH)
-		}
-	}
-
 	if b.status != "" {
 		const maxCols = 72
 		if len(b.status) > maxCols {
@@ -611,6 +716,165 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 			ebitenutil.DebugPrintAt(screen, b.status, 16, h-20)
 		}
 	} else {
-		ebitenutil.DebugPrintAt(screen, "A: Launch   Select: Pick version", 16, h-20)
+		ebitenutil.DebugPrintAt(screen, "< >: Browse   A: Launch   Select: Pick version", 16, h-20)
 	}
+
+	if len(b.games) == 0 {
+		ebitenutil.DebugPrintAt(screen, "No ROMs found in roms/<system>/", 16, 36)
+		return
+	}
+
+	g := b.games[b.cursor]
+	near := make(map[string]bool, 8)
+	for i := b.cursor - 2; i <= b.cursor+2; i++ {
+		if i >= 0 && i < len(b.games) {
+			near[artKey(b.games[i])] = true
+		}
+	}
+	if i := b.cursor + 1; i < len(b.games) {
+		b.ensureArt(b.games[i], near)
+	}
+	if i := b.cursor - 1; i >= 0 {
+		b.ensureArt(b.games[i], near)
+	}
+
+	// Header: system display name over game title (top-left).
+	name := g.System
+	if n, ok := systemNames[g.System]; ok {
+		name = n
+	}
+	ebitenutil.DebugPrintAt(screen, name, 16, 10)
+	ebitenutil.DebugPrintAt(screen, g.Title, 16, 24)
+
+	// Art tile: aspect-fit into the area between header and footer.
+	const (
+		marginX = 12
+		topPad  = 44
+		botPad  = 40
+	)
+	slot := b.ensureArt(g, near)
+	if slot.state == artReady && slot.img != nil {
+		sb := slot.img.Bounds()
+		availW := w - marginX*2
+		availH := h - topPad - botPad
+		scale := min(float64(availW)/float64(sb.Dx()), float64(availH)/float64(sb.Dy()))
+
+		opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+		opts.GeoM.Scale(scale, scale)
+		opts.GeoM.Translate(float64(marginX+(availW-int(float64(sb.Dx())*scale))/2), float64(topPad+(availH-int(float64(sb.Dy())*scale))/2))
+		screen.DrawImage(slot.img, opts)
+
+		tileW := int(float64(sb.Dx()) * scale)
+		tileH := int(float64(sb.Dy()) * scale)
+		tileX := marginX + (availW-tileW)/2
+		tileY := topPad + (availH-tileH)/2
+		vector.StrokeRect(screen, float32(tileX), float32(tileY), float32(tileW), float32(tileH), 2, colAccent, false)
+	} else {
+		ebitenutil.DebugPrintAt(screen, g.Title, (w-len(g.Title)*6)/2, topPad+(h-topPad-botPad)/2)
+	}
+}
+
+// ensureArt returns the artwork slot for a game, queueing a decode job the
+// first time it is seen. near holds the keys that must survive eviction; the
+// caller passes it while already holding b.mu for reading.
+func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
+	key := artKey(g)
+	b.artMu.Lock()
+	slot := b.art[key]
+	if slot == nil {
+		slot = &artSlot{}
+		b.art[key] = slot
+		b.evictArtLocked(near)
+		b.artMu.Unlock()
+
+		select {
+		case b.artJobs <- artJob{key: key, paths: ssArtPaths(b.romsDir, g.System, g.Title)}:
+			slot.state = artLoading
+		default:
+		}
+		return slot
+	}
+	b.artMu.Unlock()
+	return slot
+}
+
+// evictArtLocked trims the art cache down to the games near the cursor. Must
+// be called with artMu held.
+func (b *Browser) evictArtLocked(near map[string]bool) {
+	if len(b.art) <= 8 {
+		return
+	}
+	for k := range b.art {
+		if !near[k] {
+			delete(b.art, k)
+		}
+	}
+}
+
+// drainArt consumes finished decode jobs on the main goroutine, uploading
+// decoded images as Ebiten textures.
+func (b *Browser) drainArt() {
+	for {
+		select {
+		case res := <-b.artReady:
+			b.artMu.Lock()
+			slot := b.art[res.key]
+			if slot != nil {
+				slot.state = artReady
+				if res.img != nil {
+					slot.img = ebiten.NewImageFromImage(res.img)
+				}
+			}
+			b.artMu.Unlock()
+		default:
+			return
+		}
+	}
+}
+
+// artLoop decodes artwork files off the main goroutine.
+func (b *Browser) artLoop() {
+	for {
+		select {
+		case <-b.stopCh:
+			return
+		case job := <-b.artJobs:
+			img := decodeArtFile(job.paths)
+			select {
+			case b.artReady <- artResult{key: job.key, img: img}:
+			case <-b.stopCh:
+				return
+			}
+		}
+	}
+}
+
+// decodeArtFile loads the first candidate image that exists and decodes,
+// returning nil when none does.
+func decodeArtFile(paths []string) image.Image {
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		img, _, err := image.Decode(bytes.NewReader(data))
+		if err != nil {
+			continue
+		}
+		return img
+	}
+	return nil
+}
+
+// InvalidateArt drops the cached artwork for a game so the next Draw reloads
+// it from disk. Called by the scraper when new art has landed.
+func (b *Browser) InvalidateArt(system, title string) {
+	b.artMu.Lock()
+	delete(b.art, system+"\x00"+title)
+	b.artMu.Unlock()
+}
+
+// artKey identifies a game in the artwork cache.
+func artKey(g GameEntry) string {
+	return g.System + "\x00" + g.Title
 }
