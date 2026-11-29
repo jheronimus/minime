@@ -5,4 +5,5 @@ docs/
 deploy.cfg
 AGENTS.md
 .agents/
+.zcode/
 
