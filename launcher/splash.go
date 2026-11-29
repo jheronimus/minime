@@ -339,7 +339,7 @@ func (s *splashState) Update(input *InputService) bool {
 drained:
 	elapsed := time.Since(s.start).Seconds()
 	if s.shutdown {
-		return elapsed >= 2.70 && !s.consoleShown
+		return elapsed >= 2.95 && !s.consoleShown
 	}
 	s.mu.Lock()
 	busy := s.hasStatus
@@ -493,29 +493,41 @@ func (s *splashState) drawShutdownLogo(screen *ebiten.Image, w int, yLogo, logoS
 	if t >= 2.00 {
 		fadeOut = max(0.0, 1.0-easeInCubic((t-2.00)/0.55))
 	}
-	if t < 0.25 || fadeOut <= 0 {
-		return
+	if t >= 0.25 && fadeOut > 0 {
+		p1 := easeOutCubic((t - 0.25) / 0.22)
+		a1 := min(1.0, (t-0.25)/0.14) * fadeOut
+		dy1 := (1.0 - p1) * -8
+		drawText(screen, "good", xStart, yLogo+dy1, TextOptions{Size: logoSize, Weight: weightBold, Color: withAlpha(theme.text, a1)})
+
+		if t >= 0.55 {
+			p2 := easeOutCubic((t - 0.55) / 0.26)
+			a2 := min(1.0, (t-0.55)/0.16) * fadeOut
+			dy2 := (1.0 - p2) * -8
+			drawText(screen, "bye", xStart+wGood, yLogo+dy2, TextOptions{Size: logoSize, Weight: weightBold, Color: withAlpha(theme.text, a2)})
+
+			pm := easeOutCubic((t - 0.60) / 0.45)
+			if pm > 0 {
+				barW := max(6.0, (xEEnd-xEStart)*pm)
+				by := int(yLogo + 21 + dy2)
+				drawSurface(screen, image.Rect(int(xEStart), by, int(xEStart+barW), by+7), SurfaceOptions{
+					Radius: 3,
+					Fill:   withAlpha(theme.accent, a2),
+				})
+			}
+		}
 	}
 
-	p1 := easeOutCubic((t - 0.25) / 0.22)
-	a1 := min(1.0, (t-0.25)/0.14) * fadeOut
-	dy1 := (1.0 - p1) * -8
-	drawText(screen, "good", xStart, yLogo+dy1, TextOptions{Size: logoSize, Weight: weightBold, Color: withAlpha(theme.text, a1)})
-
-	if t >= 0.55 {
-		p2 := easeOutCubic((t - 0.55) / 0.26)
-		a2 := min(1.0, (t-0.55)/0.16) * fadeOut
-		dy2 := (1.0 - p2) * -8
-		drawText(screen, "bye", xStart+wGood, yLogo+dy2, TextOptions{Size: logoSize, Weight: weightBold, Color: withAlpha(theme.text, a2)})
-
-		pm := easeOutCubic((t - 0.60) / 0.45)
-		if pm > 0 {
-			barW := max(6.0, (xEEnd-xEStart)*pm)
-			by := int(yLogo + 21 + dy2)
-			drawSurface(screen, image.Rect(int(xEStart), by, int(xEStart+barW), by+7), SurfaceOptions{
-				Radius: 3,
-				Fill:   withAlpha(theme.accent, a2),
-			})
+	// Closing pink dot bookend mirroring the opening dot of minimē.
+	if t >= 2.40 {
+		var dp float64
+		if t < 2.60 {
+			dp = easeOutCubic((t - 2.40) / 0.20)
+		} else {
+			dp = max(0.0, 1.0-easeInCubic((t-2.60)/0.30))
+		}
+		if dp > 0 {
+			r := float32(max(1.0, 5.0*dp))
+			vector.FillCircle(screen, float32(w)/2, float32(yLogo+46), r, withAlpha(theme.accent, dp), true)
 		}
 	}
 }
