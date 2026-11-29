@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -45,11 +46,19 @@ func NewSettingsStore(path string) *SettingsStore {
 	return s
 }
 
-// Snapshot returns a copy of the current settings.
+// Snapshot returns a copy of the current settings that is safe to range over
+// without holding the store lock. CoreOptions' nested maps are cloned because
+// Update mutates them in place.
 func (s *SettingsStore) Snapshot() Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.data
+	c := s.data
+	coreOptions := make(map[string]map[string]string, len(s.data.CoreOptions))
+	for core, overrides := range s.data.CoreOptions {
+		coreOptions[core] = maps.Clone(overrides)
+	}
+	c.CoreOptions = coreOptions
+	return c
 }
 
 // Update mutates settings under the lock and persists them atomically.
