@@ -111,14 +111,9 @@ func ResolveCorePath(system string) (string, error) {
 		ext = ".dylib"
 	}
 	name := base + ext
-	candidates := []string{
-		filepath.Join("/usr/lib/libretro", name),
-		filepath.Join(".cache", "cores", name),
-	}
-	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
-		}
+	p := filepath.Join("/usr/lib/libretro", name)
+	if _, err := os.Stat(p); err == nil {
+		return p, nil
 	}
 	return "", fmt.Errorf("core not found: %s", name)
 }

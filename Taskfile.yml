@@ -15,7 +15,6 @@ tasks:
     desc: Build flashable SD card image (BOARD=h700|rk3566)
     vars:
       BOARD: '{{.BOARD | default .DEFAULT_BOARD}}'
-    deps: [fetch-cores]
     cmds:
       - mkdir -p build
       - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-I /lib/ld-musl-aarch64.so.1" -o build/minime-linux-arm64 ./launcher
@@ -23,7 +22,6 @@ tasks:
 
   simulate:
     desc: Rebuild native binary and launch simulator
-    deps: [fetch-cores]
     cmds:
       - mkdir -p build
       - go build -o build/minime ./launcher
@@ -138,7 +136,6 @@ tasks:
 
   validate:
     desc: Validate Go and shell code (formatting, vet, tests, linters, shellcheck, board checks)
-    deps: [fetch-cores]
     cmds:
       - test -z "$(gofmt -s -l launcher)" || (echo "Unformatted Go files:" && gofmt -s -l launcher && exit 1)
       - GOOS=darwin GOARCH=arm64 go vet ./launcher
@@ -160,20 +157,3 @@ tasks:
           alpine/scripts/post-build.sh \
           alpine/scripts/system-image.sh \
           alpine/image/build.sh
-
-  fetch-cores:
-    internal: true
-    cmds:
-      - mkdir -p .cache/cores
-      - |
-        if [ ! -f .cache/cores/gambatte_libretro.dylib ]; then
-          curl -sSL -o .cache/cores/gambatte_macos.zip https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/gambatte_libretro.dylib.zip
-          unzip -qo .cache/cores/gambatte_macos.zip -d .cache/cores/
-          rm -f .cache/cores/gambatte_macos.zip
-        fi
-      - |
-        if [ ! -f .cache/cores/gambatte_libretro.so ]; then
-          curl -sSL -o .cache/cores/gambatte_linux.zip https://buildbot.libretro.com/nightly/linux/aarch64/latest/gambatte_libretro.so.zip
-          unzip -qo .cache/cores/gambatte_linux.zip -d .cache/cores/
-          rm -f .cache/cores/gambatte_linux.zip
-        fi

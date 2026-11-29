@@ -174,11 +174,6 @@ else
 	log_stage "no payload zip found; staging base OS configuration"
 fi
 
-if [ -d "${MINIME_ROOT}/.cache/cores" ]; then
-	mkdir -p "${STAGE_DIR}/.cache/cores"
-	cp -a "${MINIME_ROOT}/.cache/cores/." "${STAGE_DIR}/.cache/cores/"
-fi
-
 MINIME_COMMIT="$(git -C "$MINIME_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 cat <<JSON >"${STAGE_DIR}/.minime/manifest.json"
 {
@@ -272,7 +267,7 @@ VFAT_MB=$((STAGE_MB + 256))
 dd if=/dev/zero of="${BINARIES_DIR}/userdata.vfat" bs=1M count="${VFAT_MB}" status=none
 mkdosfs -F 32 -s 32 -n minime "${BINARIES_DIR}/userdata.vfat"
 [ -f "${STAGE_DIR}/boot.scr" ] && MTOOLS_SKIP_CHECK=1 mcopy -i "${BINARIES_DIR}/userdata.vfat" "${STAGE_DIR}/boot.scr" ::boot.scr
-for item in .minime .system .cache; do
+for item in .minime .system; do
 	if [ -e "${STAGE_DIR}/${item}" ]; then
 		if MTOOLS_SKIP_CHECK=1 mcopy -i "${BINARIES_DIR}/userdata.vfat" -s "${STAGE_DIR}/${item}" ::; then
 			MTOOLS_SKIP_CHECK=1 mattrib -i "${BINARIES_DIR}/userdata.vfat" +h "::${item}" || true
@@ -285,7 +280,7 @@ for item in "${STAGE_DIR}"/*; do
 	b="$(basename "$item")"
 	[ "$b" = "boot.scr" ] && continue
 	case "$b" in
-	.minime | .system | .cache) continue ;;
+	.minime | .system) continue ;;
 	esac
 	MTOOLS_SKIP_CHECK=1 mcopy -i "${BINARIES_DIR}/userdata.vfat" -s "$item" ::
 done

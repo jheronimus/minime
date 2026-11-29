@@ -658,7 +658,7 @@ func TestGambatteSavestateRoundTrip(t *testing.T) {
 	}
 	corePath := filepath.Join("..", ".cache", "cores", coreFile)
 	if _, err := os.Stat(corePath); err != nil {
-		t.Skipf("core not available (%v); run 'task fetch-cores'", err)
+		t.Skipf("core not available (%v)", err)
 	}
 	romPath := filepath.Join("..", "roms", "gb", "compo", "Tobu Tobu Girl (World) (Unl).zip")
 	session, err := NewGameSession(SessionConfig{
