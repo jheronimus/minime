@@ -111,16 +111,145 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(true, "Super Mario")
 	gameItems := m.mainItems()
-	if len(gameItems) != 4 || gameItems[0].id != mainItemResume || gameItems[3].id != mainItemQuitGame {
+	if len(gameItems) != 5 || gameItems[0].id != mainItemResume || gameItems[1].id != mainItemGameSettings || gameItems[4].id != mainItemQuitGame {
 		t.Fatalf("unexpected in-game items: %+v", gameItems)
 	}
 
-	m.cursor = 3
+	m.cursor = 4
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionQuitGame {
 		t.Fatalf("expected MenuActionQuitGame, got %v", act)
 	}
 	if m.IsOpen() {
 		t.Fatalf("expected menu to close on Quit Game")
+	}
+}
+
+// stubCoreOptions records backend calls for menu page tests.
+type stubCoreOptions struct {
+	options []CoreOption
+	set     []string
+	resets  []string
+}
+
+func (s *stubCoreOptions) Options() []CoreOption { return s.options }
+
+func (s *stubCoreOptions) SetOption(key, value string) {
+	s.set = append(s.set, key+"="+value)
+}
+
+func (s *stubCoreOptions) ResetOption(key string) {
+	s.resets = append(s.resets, key)
+}
+
+func TestMenuGameSettingsPage(t *testing.T) {
+	backend := &stubCoreOptions{options: []CoreOption{
+		{
+			Key: "region", Label: "Region", Default: "auto", Value: "auto",
+			Choices: []CoreOptionChoice{
+				{Value: "auto", Label: "Auto"},
+				{Value: "ntsc-u", Label: "NTSC-U"},
+				{Value: "pal", Label: "PAL"},
+			},
+		},
+		{Key: "locked", Label: "Locked", Default: "on", Value: "on"},
+	}}
+	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m.SetCoreOptions(backend)
+	m.Open(true, "Test")
+
+	// Without a backend bound, selecting the entry must not enter the page.
+	plain := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	plain.Open(true, "Test")
+	plain.cursor = 1
+	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || plain.page != menuPageMain {
+		t.Fatalf("expected to stay on main without core options, page=%v act=%v", plain.page, act)
+	}
+
+	m.cursor = 1 // Game Settings
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageGameSettings {
+		t.Fatalf("expected game settings page, page=%v act=%v", m.page, act)
+	}
+	if len(m.gsItems) != 2 {
+		t.Fatalf("expected 2 options, got %d", len(m.gsItems))
+	}
+
+	// Right cycles region forward: auto -> ntsc-u.
+	m.updateGameSettings(1 << DeviceIDJoypadRight)
+	if len(backend.set) != 1 || backend.set[0] != "region=ntsc-u" {
+		t.Fatalf("expected region=ntsc-u set, got %v", backend.set)
+	}
+
+	// Left cycles backward (stub snapshot refreshed to the applied value): ntsc-u -> auto.
+	m.gsItems[0].Value = "ntsc-u"
+	m.updateGameSettings(1 << DeviceIDJoypadLeft)
+	if len(backend.set) != 2 || backend.set[1] != "region=auto" {
+		t.Fatalf("expected region=auto set, got %v", backend.set)
+	}
+
+	// Down to the choice-less option; Left/Right must not change anything.
+	m.updateGameSettings(1 << DeviceIDJoypadDown)
+	if m.cursor != 1 {
+		t.Fatalf("expected cursor 1, got %d", m.cursor)
+	}
+	m.updateGameSettings(1<<DeviceIDJoypadLeft | 1<<DeviceIDJoypadRight)
+	if len(backend.set) != 2 {
+		t.Fatalf("expected no sets for choice-less option, got %v", backend.set)
+	}
+
+	// X resets the current option.
+	m.updateGameSettings(1 << DeviceIDJoypadX)
+	if len(backend.resets) != 1 || backend.resets[0] != "locked" {
+		t.Fatalf("expected locked reset, got %v", backend.resets)
+	}
+
+	// B returns to main.
+	if act := m.updateGameSettings(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
+		t.Fatalf("expected back on main page, page=%v act=%v", m.page, act)
+	}
+}
+
+func TestCycleChoice(t *testing.T) {
+	choices := []CoreOptionChoice{
+		{Value: "a", Label: "A"},
+		{Value: "b", Label: "B"},
+		{Value: "c", Label: "C"},
+	}
+	tests := []struct {
+		name string
+		cur  string
+		dir  int
+		want string
+	}{
+		{"forward", "a", 1, "b"},
+		{"backward", "b", -1, "a"},
+		{"wrap forward", "c", 1, "a"},
+		{"wrap backward", "a", -1, "c"},
+		{"unmapped forward", "zzz", 1, "a"},
+		{"unmapped backward", "zzz", -1, "c"},
+	}
+	for _, tt := range tests {
+		if got := cycleChoice(choices, tt.cur, tt.dir); got != tt.want {
+			t.Errorf("%s: cycleChoice(%q, %d) = %q, want %q", tt.name, tt.cur, tt.dir, got, tt.want)
+		}
+	}
+	if got := cycleChoice(nil, "x", 1); got != "x" {
+		t.Errorf("cycleChoice(nil) = %q, want x", got)
+	}
+}
+
+func TestCoreOptionsPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s1 := NewSettingsStore(path)
+	s1.Update(func(cfg *Settings) {
+		cfg.CoreOptions = map[string]map[string]string{
+			"genesis_plus_gx": {"region": "pal"},
+		}
+	})
+
+	s2 := NewSettingsStore(path)
+	got := s2.Snapshot().CoreOptions["genesis_plus_gx"]["region"]
+	if got != "pal" {
+		t.Fatalf("expected persisted region=pal, got %q", got)
 	}
 }
 

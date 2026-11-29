@@ -32,6 +32,7 @@ const (
 	menuPageBT
 	menuPageOSK
 	menuPageUpdateConfirm
+	menuPageGameSettings
 )
 
 // Menu is the single context-aware full-screen overlay for both system and in-game settings.
@@ -40,6 +41,9 @@ type Menu struct {
 	input    *InputService
 	wifi     WiFiBackend
 	bt       BluetoothBackend
+
+	// coreOpts exposes the running core's options; nil when no game runs.
+	coreOpts CoreOptionsBackend
 
 	open   bool
 	inGame bool
@@ -69,6 +73,22 @@ type Menu struct {
 	oskRow    int
 	oskCol    int
 	oskLastAt time.Time
+
+	// Game settings page snapshot, refreshed on entry and after each edit
+	gsItems []CoreOption
+}
+
+// CoreOptionsBackend exposes the running core's options to the menu. It is
+// implemented by GameSession and nil while no game is running.
+type CoreOptionsBackend interface {
+	Options() []CoreOption
+	SetOption(key, value string)
+	ResetOption(key string)
+}
+
+// SetCoreOptions binds (or clears) the running core's options backend.
+func (m *Menu) SetCoreOptions(b CoreOptionsBackend) {
+	m.coreOpts = b
 }
 
 // NewMenu constructs the unified menu controller.
@@ -220,6 +240,8 @@ func (m *Menu) Update() MenuAction {
 		return m.updateOSK(pressed)
 	case menuPageUpdateConfirm:
 		return m.updateConfirm(pressed)
+	case menuPageGameSettings:
+		return m.updateGameSettings(pressed)
 	}
 	return MenuActionNone
 }
@@ -228,6 +250,7 @@ type mainItemID int
 
 const (
 	mainItemResume mainItemID = iota
+	mainItemGameSettings
 	mainItemWiFi
 	mainItemBT
 	mainItemUpdate
@@ -276,6 +299,7 @@ func (m *Menu) mainItems() []mainItem {
 	if m.inGame {
 		return []mainItem{
 			{id: mainItemResume, label: "Resume"},
+			{id: mainItemGameSettings, label: "Game Settings"},
 			{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
 			{id: mainItemBT, label: "Bluetooth", value: btVal},
 			{id: mainItemQuitGame, label: "Quit Game"},
@@ -310,6 +334,8 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		case mainItemResume:
 			m.Close()
 			return MenuActionClose
+		case mainItemGameSettings:
+			m.enterGameSettings()
 		case mainItemWiFi:
 			m.enterWiFi()
 		case mainItemBT:
@@ -681,6 +707,91 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 	return MenuActionNone
 }
 
+// enterGameSettings snapshots the running core's options for the settings page.
+func (m *Menu) enterGameSettings() {
+	if m.coreOpts == nil {
+		m.setStatus("No core options")
+		return
+	}
+	items := m.coreOpts.Options()
+	if len(items) == 0 {
+		m.setStatus("No core options")
+		return
+	}
+	m.gsItems = items
+	m.page = menuPageGameSettings
+	m.cursor = 0
+	m.setStatus("")
+}
+
+func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.backToMain()
+		return MenuActionNone
+	}
+	if len(m.gsItems) == 0 {
+		return MenuActionNone
+	}
+	m.cursor = min(m.cursor, len(m.gsItems)-1)
+
+	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
+		m.cursor--
+	}
+	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < len(m.gsItems)-1 {
+		m.cursor++
+	}
+
+	opt := m.gsItems[m.cursor]
+	if pressed&(1<<DeviceIDJoypadX) != 0 {
+		m.coreOpts.ResetOption(opt.Key)
+		m.refreshGameSettings()
+		return MenuActionNone
+	}
+	if pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight|1<<DeviceIDJoypadA) != 0 && len(opt.Choices) > 1 {
+		dir := 1
+		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+			dir = -1
+		}
+		if next := cycleChoice(opt.Choices, opt.Value, dir); next != opt.Value {
+			m.coreOpts.SetOption(opt.Key, next)
+			m.refreshGameSettings()
+		}
+	}
+	return MenuActionNone
+}
+
+// refreshGameSettings re-snapshots the options after an edit, keeping the cursor.
+func (m *Menu) refreshGameSettings() {
+	if m.coreOpts == nil {
+		return
+	}
+	m.gsItems = m.coreOpts.Options()
+	m.cursor = min(m.cursor, max(0, len(m.gsItems)-1))
+}
+
+// cycleChoice returns the choice after (dir 1) or before (dir -1) the current
+// value, wrapping around. A value the core did not declare maps to the first
+// choice (dir 1) or the last one (dir -1).
+func cycleChoice(choices []CoreOptionChoice, cur string, dir int) string {
+	if len(choices) == 0 {
+		return cur
+	}
+	curIdx := -1
+	for i, c := range choices {
+		if c.Value == cur {
+			curIdx = i
+			break
+		}
+	}
+	if curIdx < 0 {
+		if dir < 0 {
+			return choices[len(choices)-1].Value
+		}
+		return choices[0].Value
+	}
+	return choices[(curIdx+dir+len(choices))%len(choices)].Value
+}
+
 // --- Full-Screen MinUI / Allium-Inspired Renderer ---
 
 var (
@@ -714,6 +825,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		headerTitle = "Password: " + m.oskNet.SSID
 	case menuPageUpdateConfirm:
 		headerTitle = "System Update"
+	case menuPageGameSettings:
+		headerTitle = "Game Settings"
 	}
 	ebitenutil.DebugPrintAt(screen, headerTitle, 18, 14)
 	m.drawHeaderStatus(screen, w)
@@ -729,6 +842,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		m.drawOSK(screen, w, h)
 	case menuPageUpdateConfirm:
 		m.drawUpdateConfirm(screen, w, h)
+	case menuPageGameSettings:
+		m.drawGameSettings(screen, w, h)
 	}
 
 	// Footer bar
@@ -741,6 +856,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		footer = "A: Type   B: Del/Back   Y: Layer   X: Cancel   Start: OK"
 	case menuPageUpdateConfirm:
 		footer = "A: Confirm   B: Cancel"
+	case menuPageGameSettings:
+		footer = "L/R: Change   X: Default   B: Back"
 	}
 	if st := m.getStatus(); st != "" {
 		footer = st
@@ -929,4 +1046,35 @@ func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, _ int) {
 	ebitenutil.DebugPrintAt(screen, msg, 20, 64)
 	m.drawRow(screen, w, 100, m.cursor == 0, "Install & Reboot", "")
 	m.drawRow(screen, w, 142, m.cursor == 1, "Cancel", "")
+}
+
+func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
+	if len(m.gsItems) == 0 {
+		ebitenutil.DebugPrintAt(screen, "No core options", 20, 64)
+		return
+	}
+	maxRows := max(1, (h-145)/40)
+	start := max(0, m.cursor-maxRows)
+	for i := start; i < len(m.gsItems) && i-start < maxRows; i++ {
+		opt := m.gsItems[i]
+		value := choiceLabel(opt, opt.Value)
+		if opt.Value != opt.Default {
+			value += " *"
+		}
+		m.drawRow(screen, w, 58+(i-start)*40, m.cursor == i, opt.Label, value)
+	}
+}
+
+// choiceLabel returns the display label of the active value, falling back to
+// the raw value when the core did not declare it as a choice.
+func choiceLabel(opt CoreOption, value string) string {
+	for _, c := range opt.Choices {
+		if c.Value == value {
+			if c.Label != "" {
+				return c.Label
+			}
+			return c.Value
+		}
+	}
+	return value
 }

@@ -13,6 +13,10 @@ type Settings struct {
 	BluetoothEnabled *bool `json:"bluetooth_enabled,omitempty"`
 	Volume           *int  `json:"volume,omitempty"`
 	Brightness       *int  `json:"brightness,omitempty"`
+
+	// CoreOptions maps core name → option key → value override applied to every
+	// game run with that core. Missing keys fall back to the core's default.
+	CoreOptions map[string]map[string]string `json:"core_options,omitempty"`
 }
 
 // SettingsStore loads and atomically persists Settings to disk.
