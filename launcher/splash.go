@@ -163,8 +163,7 @@ func synthJingleNotes(totalDur float64, notes []jingleNote) []byte {
 		for i := i0; i < i1; i++ {
 			nt := float64(i-i0) / float64(max(1, i1-i0))
 			gp := min(1.0, nt/note.glide)
-			ease := 1.0 - math.Pow(1.0-gp, 3)
-			freq := note.f0 + (note.f1-note.f0)*ease
+			freq := note.f0 + (note.f1-note.f0)*easeOutCubic(gp)
 			phase += freq / outputSampleRate
 
 			atk := min(1.0, float64(i-i0)/(0.010*outputSampleRate))
@@ -349,14 +348,16 @@ drained:
 
 func easeOutCubic(t float64) float64 {
 	t = max(0, min(1, t))
-	return 1.0 - math.Pow(1.0-t, 3)
+	u := 1.0 - t
+	return 1.0 - u*u*u
 }
 
 func easeOutBack(t float64) float64 {
 	t = max(0, min(1, t))
 	const c1 = 1.70158
 	const c3 = c1 + 1.0
-	return 1.0 + c3*math.Pow(t-1.0, 3) + c1*math.Pow(t-1.0, 2)
+	u := t - 1.0
+	return 1.0 + c3*u*u*u + c1*u*u
 }
 
 func easeInCubic(t float64) float64 {
