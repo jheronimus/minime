@@ -488,10 +488,63 @@ func TestLibretroNameSanitize(t *testing.T) {
 	if got := libretroSanitize(`A/B: C&D *E? "F" <G>`); got != "A_B_ C_D _E_ _F_ _G_" {
 		t.Errorf("libretroSanitize = %q", got)
 	}
-	names := libretroNames(filepath.Join("roms", "md", "Sonic & Knuckles (World).md"), "Sonic & Knuckles")
+	names := libretroNames("md", filepath.Join("roms", "md", "Sonic & Knuckles (World).md"), "Sonic & Knuckles")
 	want := []string{"Sonic _ Knuckles (World)", "Sonic _ Knuckles"}
 	if !slices.Equal(names, want) {
 		t.Errorf("libretroNames = %q, want %q", names, want)
+	}
+}
+
+func TestArcadeTitlesVendored(t *testing.T) {
+	titles := arcadeTitles()
+	if len(titles) < 5000 {
+		t.Fatalf("arcadeTitles has only %d entries, expected the full FBNeo dat", len(titles))
+	}
+	if got := titles["mslug"]; got != "Metal Slug - Super Vehicle-001" {
+		t.Errorf("mslug = %q", got)
+	}
+	if got := titles["kof97"]; got != "The King of Fighters '97 (NGM-2320)" {
+		t.Errorf("kof97 = %q", got)
+	}
+}
+
+func TestScraperLibretroArcadeResolvesTitle(t *testing.T) {
+	romsDir := t.TempDir()
+	rom := filepath.Join(romsDir, "arcade", "mslug.zip")
+	if err := os.MkdirAll(filepath.Dir(rom), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(rom, []byte("romdata"), 0644); err != nil {
+		t.Fatalf("write rom: %v", err)
+	}
+
+	var gotPath atomic.Value
+	fbneo := url.PathEscape("FBNeo - Arcade Games")
+	pngData := testPNG(t, 4, 4)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/"+fbneo+"/", func(w http.ResponseWriter, r *http.Request) {
+		gotPath.Store(r.URL.EscapedPath())
+		_, _ = w.Write(pngData)
+	})
+	srv := httptest.NewServer(mux)
+	stubLibretroEnv(t, srv.URL)
+	t.Cleanup(srv.Close)
+
+	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	s := NewScraper(settings, newStubWiFi(nil), romsDir, nil, nil)
+	defer func() { _ = s.Close() }()
+
+	// Zip-name games have a bare title; the vendored dat must resolve it.
+	game := GameEntry{Title: "mslug", System: "arcade", Versions: []GameVersion{{Path: rom}}}
+	s.Enqueue([]GameEntry{game})
+
+	waitFor(t, 5*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(romsDir, "arcade", ".info", "media", "mslug.png"))
+		return err == nil
+	})
+	want := "/" + fbneo + "/Named_Titles/" + url.PathEscape("Metal Slug - Super Vehicle-001") + ".png"
+	if p, _ := gotPath.Load().(string); p != want {
+		t.Errorf("requested %q, want %q", p, want)
 	}
 }
 

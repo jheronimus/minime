@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha1"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -78,6 +79,28 @@ var systemLibretroNames = map[string][]string{
 // libretroArtSets is the thumbnail-set fallback order: title screens first
 // (the look the grid mimics), then in-game snapshots, then box art.
 var libretroArtSets = []string{"Named_Titles", "Named_Snaps", "Named_Boxarts"}
+
+// arcadeNamesTxt holds the vendored FinalBurn Neo arcade set names mapped to
+// game titles, one "romname<TAB>title" pair per line. Generated from the
+// libretro/FBNeo dat "FinalBurn Neo (ClrMame Pro XML, Arcade only).dat"
+// (v1.0.0.03) by extracting every <game>/<description> pair; regenerate the
+// same way when the dat is refreshed.
+//
+//go:embed arcade_names.txt
+var arcadeNamesTxt string
+
+// arcadeTitles lazily parses arcadeNamesTxt into a lookup keyed by ROM set
+// name (the zip basename).
+var arcadeTitles = sync.OnceValue(func() map[string]string {
+	m := make(map[string]string, 9000)
+	for line := range strings.SplitSeq(arcadeNamesTxt, "\n") {
+		name, title, ok := strings.Cut(line, "\t")
+		if ok && name != "" && title != "" {
+			m[strings.ToLower(name)] = title
+		}
+	}
+	return m
+})
 
 // ssMissingRetryAfter is how long a "game not found" answer is cached on disk
 // before the entry is retried.
@@ -439,10 +462,17 @@ func ssArtName(base, format string) string {
 
 // libretroNames lists the thumbnail filenames to try for a game: the ROM file
 // name first (libretro names thumbnails after the ROM, region brackets
-// included), then the display title without brackets.
-func libretroNames(romPath, title string) []string {
+// included), then the display title without brackets. Arcade sets resolve
+// through the vendored FBNeo dat first, since thumbnails are titled by game
+// name, not by zip name.
+func libretroNames(system, romPath, title string) []string {
 	base := strings.TrimSuffix(filepath.Base(romPath), filepath.Ext(romPath))
 	var out []string
+	if system == "arcade" && base != "" {
+		if resolved, ok := arcadeTitles()[strings.ToLower(base)]; ok {
+			out = append(out, libretroSanitize(resolved))
+		}
+	}
 	if base != "" {
 		out = append(out, libretroSanitize(base))
 	}
@@ -638,7 +668,7 @@ func (s *Scraper) canScrape() bool {
 // system directory, and saves the first hit as the game's display art.
 func (s *Scraper) scrapeLibretro(g GameEntry) error {
 	systems := systemLibretroNames[g.System]
-	names := libretroNames(g.Versions[0].Path, g.Title)
+	names := libretroNames(g.System, g.Versions[0].Path, g.Title)
 	if len(systems) == 0 || len(names) == 0 {
 		return ErrNotFound
 	}
