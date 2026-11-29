@@ -188,8 +188,7 @@ func (c *bluezClient) State() BluetoothState {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	out := c.state
-	out.Devices = make([]BluetoothDevice, len(c.state.Devices))
-	copy(out.Devices, c.state.Devices)
+	out.Devices = slices.Clone(c.state.Devices)
 	return out
 }
 
@@ -200,8 +199,7 @@ func (c *bluezClient) SetPowered(on bool) error {
 func (c *bluezClient) setPoweredInternal(on, persist bool) error {
 	if persist && c.settings != nil {
 		c.settings.Update(func(s *Settings) {
-			v := on
-			s.BluetoothEnabled = &v
+			s.BluetoothEnabled = new(on)
 		})
 	}
 
@@ -339,13 +337,9 @@ func (c *bluezClient) Disconnect(path dbus.ObjectPath) error {
 
 func (c *bluezClient) DropDevice(path dbus.ObjectPath) {
 	c.mu.Lock()
-	filtered := c.state.Devices[:0]
-	for _, d := range c.state.Devices {
-		if d.Path != path {
-			filtered = append(filtered, d)
-		}
-	}
-	c.state.Devices = filtered
+	c.state.Devices = slices.DeleteFunc(c.state.Devices, func(d BluetoothDevice) bool {
+		return d.Path == path
+	})
 	c.mu.Unlock()
 }
 
@@ -520,16 +514,14 @@ func (s *stubBluetooth) State() BluetoothState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := s.state
-	out.Devices = make([]BluetoothDevice, len(s.state.Devices))
-	copy(out.Devices, s.state.Devices)
+	out.Devices = slices.Clone(s.state.Devices)
 	return out
 }
 
 func (s *stubBluetooth) SetPowered(on bool) error {
 	if s.settings != nil {
 		s.settings.Update(func(cfg *Settings) {
-			v := on
-			cfg.BluetoothEnabled = &v
+			cfg.BluetoothEnabled = new(on)
 		})
 	}
 	s.mu.Lock()
@@ -589,14 +581,10 @@ func (s *stubBluetooth) Disconnect(path dbus.ObjectPath) error {
 
 func (s *stubBluetooth) DropDevice(path dbus.ObjectPath) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	filtered := s.state.Devices[:0]
-	for _, d := range s.state.Devices {
-		if d.Path != path {
-			filtered = append(filtered, d)
-		}
-	}
-	s.state.Devices = filtered
+	s.state.Devices = slices.DeleteFunc(s.state.Devices, func(d BluetoothDevice) bool {
+		return d.Path == path
+	})
+	s.mu.Unlock()
 }
 
 func (s *stubBluetooth) Close() error { return nil }

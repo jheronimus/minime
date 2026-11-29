@@ -114,10 +114,7 @@ func TestBrowserFileWatch(t *testing.T) {
 	}
 	roms := filepath.Join(root, "roms")
 
-	b, err := NewBrowser(roms, nil)
-	if err != nil {
-		t.Fatalf("NewBrowser: %v", err)
-	}
+	b := NewBrowser(roms, nil)
 	defer func() {
 		_ = b.Close()
 	}()

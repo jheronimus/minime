@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
@@ -142,8 +143,7 @@ func (c *iwdClient) State() WiFiState {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	out := c.state
-	out.Networks = make([]WiFiNetwork, len(c.state.Networks))
-	copy(out.Networks, c.state.Networks)
+	out.Networks = slices.Clone(c.state.Networks)
 	return out
 }
 
@@ -154,8 +154,7 @@ func (c *iwdClient) SetPowered(on bool) error {
 func (c *iwdClient) setPoweredInternal(on, persist bool) error {
 	if persist && c.settings != nil {
 		c.settings.Update(func(s *Settings) {
-			v := on
-			s.WiFiEnabled = &v
+			s.WiFiEnabled = new(on)
 		})
 	}
 
@@ -268,13 +267,9 @@ func (c *iwdClient) Connect(net WiFiNetwork, passphrase string) error {
 
 func (c *iwdClient) DropNetwork(path dbus.ObjectPath) {
 	c.mu.Lock()
-	filtered := c.state.Networks[:0]
-	for _, n := range c.state.Networks {
-		if n.Path != path {
-			filtered = append(filtered, n)
-		}
-	}
-	c.state.Networks = filtered
+	c.state.Networks = slices.DeleteFunc(c.state.Networks, func(n WiFiNetwork) bool {
+		return n.Path == path
+	})
 	c.mu.Unlock()
 }
 
@@ -446,16 +441,14 @@ func (s *stubWiFi) State() WiFiState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := s.state
-	out.Networks = make([]WiFiNetwork, len(s.state.Networks))
-	copy(out.Networks, s.state.Networks)
+	out.Networks = slices.Clone(s.state.Networks)
 	return out
 }
 
 func (s *stubWiFi) SetPowered(on bool) error {
 	if s.settings != nil {
 		s.settings.Update(func(cfg *Settings) {
-			v := on
-			cfg.WiFiEnabled = &v
+			cfg.WiFiEnabled = new(on)
 		})
 	}
 	s.mu.Lock()
@@ -494,14 +487,10 @@ func (s *stubWiFi) Connect(net WiFiNetwork, passphrase string) error {
 
 func (s *stubWiFi) DropNetwork(path dbus.ObjectPath) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	filtered := s.state.Networks[:0]
-	for _, n := range s.state.Networks {
-		if n.Path != path {
-			filtered = append(filtered, n)
-		}
-	}
-	s.state.Networks = filtered
+	s.state.Networks = slices.DeleteFunc(s.state.Networks, func(n WiFiNetwork) bool {
+		return n.Path == path
+	})
+	s.mu.Unlock()
 }
 
 func (s *stubWiFi) Close() error { return nil }

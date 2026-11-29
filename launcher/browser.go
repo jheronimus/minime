@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -222,19 +222,17 @@ func ScanROMs(romsDir string) ([]GameEntry, error) {
 	entries := make([]GameEntry, 0, len(groups))
 	for _, entry := range groups {
 		entry.Versions = collapseMultiDisc(entry.Versions)
-		sort.Slice(entry.Versions, func(i, j int) bool {
-			return strings.ToLower(entry.Versions[i].Label) < strings.ToLower(entry.Versions[j].Label)
+		slices.SortFunc(entry.Versions, func(a, b GameVersion) int {
+			return strings.Compare(strings.ToLower(a.Label), strings.ToLower(b.Label))
 		})
 		entries = append(entries, *entry)
 	}
 
-	sort.Slice(entries, func(i, j int) bool {
-		ti := strings.ToLower(entries[i].Title)
-		tj := strings.ToLower(entries[j].Title)
-		if ti != tj {
-			return ti < tj
+	slices.SortFunc(entries, func(a, b GameEntry) int {
+		if c := strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)); c != 0 {
+			return c
 		}
-		return entries[i].System < entries[j].System
+		return strings.Compare(a.System, b.System)
 	})
 
 	return entries, nil
@@ -361,7 +359,8 @@ type Browser struct {
 }
 
 // NewBrowser scans romsDir and starts watching for filesystem changes.
-func NewBrowser(romsDir string, input *InputService) (*Browser, error) {
+// Watch setup failures are tolerated: the list just won't refresh live.
+func NewBrowser(romsDir string, input *InputService) *Browser {
 	b := &Browser{
 		romsDir: romsDir,
 		input:   input,
@@ -369,14 +368,13 @@ func NewBrowser(romsDir string, input *InputService) (*Browser, error) {
 	}
 	b.rescan()
 
-	w, err := fsnotify.NewWatcher()
-	if err == nil {
+	if w, err := fsnotify.NewWatcher(); err == nil {
 		b.watcher = w
 		b.addWatchTree(romsDir)
 		b.wg.Go(b.watchLoop)
 	}
 
-	return b, nil
+	return b
 }
 
 // Close stops the background filewatch goroutine.
@@ -404,14 +402,15 @@ func (b *Browser) addWatchTree(root string) {
 
 func (b *Browser) watchLoop() {
 	var timer *time.Timer
-	var timerC <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 
 	for {
 		select {
 		case <-b.stopCh:
-			if timer != nil {
-				timer.Stop()
-			}
 			return
 		case ev, ok := <-b.watcher.Events:
 			if !ok {
@@ -425,29 +424,19 @@ func (b *Browser) watchLoop() {
 					b.addWatchTree(ev.Name)
 				}
 			}
-			if ev.Has(fsnotify.Create) || ev.Has(fsnotify.Write) || ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
-				if timer == nil {
-					timer = time.NewTimer(300 * time.Millisecond)
-					timerC = timer.C
-				} else {
-					if !timer.Stop() {
-						select {
-						case <-timer.C:
-						default:
-						}
-					}
-					timer.Reset(300 * time.Millisecond)
-				}
+			if !ev.Has(fsnotify.Create) && !ev.Has(fsnotify.Write) && !ev.Has(fsnotify.Remove) && !ev.Has(fsnotify.Rename) {
+				continue
 			}
-		case err, ok := <-b.watcher.Errors:
+			// Debounce bursts of events into a single rescan.
+			if timer == nil {
+				timer = time.AfterFunc(300*time.Millisecond, b.rescan)
+			} else {
+				timer.Reset(300 * time.Millisecond)
+			}
+		case _, ok := <-b.watcher.Errors:
 			if !ok {
 				return
 			}
-			_ = err
-		case <-timerC:
-			timer = nil
-			timerC = nil
-			b.rescan()
 		}
 	}
 }
@@ -461,11 +450,7 @@ func (b *Browser) rescan() {
 		return
 	}
 	b.games = games
-	if b.cursor >= len(b.games) && len(b.games) > 0 {
-		b.cursor = len(b.games) - 1
-	} else if len(b.games) == 0 {
-		b.cursor = 0
-	}
+	b.cursor = min(b.cursor, max(0, len(b.games)-1))
 }
 
 // SetStatus sets a brief status/error message shown at the bottom of the browser.
@@ -546,8 +531,7 @@ func (b *Browser) Update() *LaunchRequest {
 }
 
 func (b *Browser) openPicker(g GameEntry) {
-	copyEntry := g
-	b.picking = &copyEntry
+	b.picking = &g // g is a value parameter, safe to retain
 	b.verCur = 0
 	saved := LoadVersions(b.romsDir, g.System)[g.Title]
 	for i, v := range g.Versions {
@@ -579,7 +563,7 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	defer b.mu.RUnlock()
 
 	const lineH = 16
-	_, h := screen.Bounds().Dx(), screen.Bounds().Dy()
+	h := screen.Bounds().Dy()
 	maxRows := (h - 48) / lineH
 	if maxRows < 1 {
 		maxRows = 1
@@ -587,10 +571,7 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 
 	if b.picking != nil {
 		ebitenutil.DebugPrintAt(screen, fmt.Sprintf("Select version: %s (%s)", b.picking.Title, b.picking.System), 16, 12)
-		start := 0
-		if b.verCur >= maxRows {
-			start = b.verCur - maxRows + 1
-		}
+		start := max(0, b.verCur-maxRows+1)
 		for i := start; i < len(b.picking.Versions) && i-start < maxRows; i++ {
 			prefix := "  "
 			if i == b.verCur {
@@ -606,10 +587,7 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	if len(b.games) == 0 {
 		ebitenutil.DebugPrintAt(screen, "No ROMs found in roms/<system>/", 16, 36)
 	} else {
-		start := 0
-		if b.cursor >= maxRows {
-			start = b.cursor - maxRows + 1
-		}
+		start := max(0, b.cursor-maxRows+1)
 		for i := start; i < len(b.games) && i-start < maxRows; i++ {
 			g := b.games[i]
 			prefix := "  "

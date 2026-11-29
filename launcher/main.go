@@ -44,6 +44,15 @@ func (a *app) toggleMenu() {
 	a.menu.Open(a.session != nil, title)
 }
 
+func (a *app) closeSession() {
+	if a.session == nil {
+		return
+	}
+	_ = a.session.Close()
+	a.session = nil
+	ebiten.SetTPS(60)
+}
+
 func (a *app) pollGlobalHotkeys() {
 	if a.input == nil {
 		return
@@ -93,12 +102,12 @@ func (a *app) pollGlobalHotkeys() {
 				}
 			case HotkeyPowerSuspend:
 				if a.platform != nil {
-					if a.session != nil && a.session.audioPlayer != nil {
-						a.session.audioPlayer.Pause()
+					if a.session != nil {
+						a.session.pauseAudio()
 					}
 					_ = a.platform.Suspend()
-					if a.session != nil && a.session.audioPlayer != nil {
-						a.session.audioPlayer.Play()
+					if a.session != nil {
+						a.session.resumeAudio()
 					}
 				}
 			}
@@ -118,11 +127,7 @@ func (a *app) Update() error {
 				a.session.Resume()
 			}
 		case MenuActionQuitGame:
-			if a.session != nil {
-				_ = a.session.Close()
-				a.session = nil
-				ebiten.SetTPS(60)
-			}
+			a.closeSession()
 		}
 		return nil
 	}
@@ -130,9 +135,7 @@ func (a *app) Update() error {
 	if a.session != nil {
 		err := a.session.Update()
 		if errors.Is(err, ebiten.Termination) {
-			_ = a.session.Close()
-			a.session = nil
-			ebiten.SetTPS(60)
+			a.closeSession()
 			return nil
 		}
 		return err
@@ -185,14 +188,22 @@ func (a *app) Layout(w, h int) (int, int) {
 	return w, h
 }
 
+// appRoot returns the persistent app directory root: /mnt/sdcard on handhelds, "." elsewhere.
+func appRoot() string {
+	if _, err := os.Stat("/mnt/sdcard"); err == nil {
+		return "/mnt/sdcard"
+	}
+	return "."
+}
+
 func main() {
 	if handled, code := HandleCLI(os.Args[1:]); handled {
 		os.Exit(code)
 	}
 
 	if runtime.GOOS == "linux" {
-		if _, err := os.Stat("/mnt/sdcard"); err == nil {
-			_ = os.Chdir("/mnt/sdcard")
+		if root := appRoot(); root != "." {
+			_ = os.Chdir(root)
 		}
 		initMusl()
 	}
@@ -231,11 +242,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	browser, err := NewBrowser("roms", input)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to initialize browser: %v\n", err)
-		os.Exit(1)
-	}
+	browser := NewBrowser("roms", input)
 	defer func() {
 		_ = browser.Close()
 	}()
@@ -260,11 +267,7 @@ func main() {
 		browser:  browser,
 		menu:     menu,
 	}
-	defer func() {
-		if a.session != nil {
-			_ = a.session.Close()
-		}
-	}()
+	defer a.closeSession()
 
 	if err := ebiten.RunGame(a); err != nil && !errors.Is(err, ebiten.Termination) {
 		fmt.Fprintf(os.Stderr, "launcher error: %v\n", err)
@@ -286,6 +289,8 @@ func initMusl() {
 		for _, sym := range []string{"program_invocation_name", "program_invocation_short_name", "__progname", "__progname_full"} {
 			addr, err := purego.Dlsym(libc, sym)
 			if err == nil && addr != 0 {
+				// Route the raw symbol address through a Go pointer slot rather
+				// than converting uintptr to unsafe.Pointer directly (go vet).
 				var p *uintptr
 				*(*uintptr)(unsafe.Pointer(&p)) = addr
 				*p = namePtr

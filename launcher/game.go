@@ -71,31 +71,35 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		entryPath string
 		tempDir   string
 	)
+	// fail releases the core and any extracted ROM on every load error path.
+	fail := func(err error) (*GameSession, error) {
+		core.Deinit()
+		if tempDir != "" {
+			_ = os.RemoveAll(tempDir)
+		}
+		return nil, err
+	}
+
 	if !sysInfo.BlockExtract && strings.EqualFold(filepath.Ext(cfg.ROMPath), ".zip") {
 		entryPath, tempDir, err = extractZipToTemp(cfg.ROMPath)
 		if err != nil {
-			core.Deinit()
-			return nil, fmt.Errorf("extract ROM %s: %w", cfg.ROMPath, err)
+			return fail(fmt.Errorf("extract ROM %s: %w", cfg.ROMPath, err))
 		}
 		if !sysInfo.NeedFullpath {
 			romData, err = os.ReadFile(entryPath)
 			if err != nil {
-				_ = os.RemoveAll(tempDir)
-				core.Deinit()
-				return nil, fmt.Errorf("read extracted ROM %s: %w", entryPath, err)
+				return fail(fmt.Errorf("read extracted ROM %s: %w", entryPath, err))
 			}
 		}
 	} else if sysInfo.NeedFullpath {
 		entryPath, err = filepath.Abs(cfg.ROMPath)
 		if err != nil {
-			core.Deinit()
-			return nil, fmt.Errorf("resolve ROM path %s: %w", cfg.ROMPath, err)
+			return fail(fmt.Errorf("resolve ROM path %s: %w", cfg.ROMPath, err))
 		}
 	} else {
 		romData, entryPath, err = loadROMFile(cfg.ROMPath)
 		if err != nil {
-			core.Deinit()
-			return nil, fmt.Errorf("read ROM %s: %w", cfg.ROMPath, err)
+			return fail(fmt.Errorf("read ROM %s: %w", cfg.ROMPath, err))
 		}
 	}
 
@@ -187,10 +191,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		s.latestFrame = s.videoConv.Convert(data, int(width), int(height), int(pitch), pixelFormat)
 	})
 	core.SetAudioSample(func(left, right int16) {
-		var sample [2]int16
-		sample[0] = left
-		sample[1] = right
-		s.audioBuf.WriteSamples(sample[:])
+		s.audioBuf.WriteSamples([]int16{left, right})
 	})
 	core.SetAudioSampleBatch(func(buf []byte, frames int32) int32 {
 		if len(buf) == 0 || frames <= 0 {
@@ -222,11 +223,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		gi.Data = unsafe.Pointer(&romData[0])
 	}
 	if !core.LoadGame(gi) {
-		core.Deinit()
-		if tempDir != "" {
-			_ = os.RemoveAll(tempDir)
-		}
-		return nil, fmt.Errorf("core failed to load game: %s", entryPath)
+		return fail(fmt.Errorf("core failed to load game: %s", entryPath))
 	}
 
 	av := core.GetSystemAVInfo()
@@ -285,9 +282,7 @@ func (s *GameSession) Title() string {
 
 // Pause halts audio playback and switches TPS to 60 for menu navigation.
 func (s *GameSession) Pause() {
-	if s.audioPlayer != nil {
-		s.audioPlayer.Pause()
-	}
+	s.pauseAudio()
 	ebiten.SetTPS(60)
 }
 
@@ -296,6 +291,16 @@ func (s *GameSession) Resume() {
 	if s.fps > 0 {
 		ebiten.SetTPS(int(s.fps + 0.5))
 	}
+	s.resumeAudio()
+}
+
+func (s *GameSession) pauseAudio() {
+	if s.audioPlayer != nil {
+		s.audioPlayer.Pause()
+	}
+}
+
+func (s *GameSession) resumeAudio() {
 	if s.audioPlayer != nil {
 		s.audioPlayer.Play()
 	}
