@@ -47,12 +47,10 @@ func TestRewindBufferRoundTrip(t *testing.T) {
 	rw := NewRewindBuffer(core)
 	defer rw.Close()
 
-	var states [][]byte
 	for i := range 25 {
 		s := make([]byte, 4096)
 		s[0] = byte(i)
 		s[100+i] = byte(i * 7)
-		states = append(states, s)
 		captureInto(rw, s)
 	}
 
