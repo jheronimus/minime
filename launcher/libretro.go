@@ -86,6 +86,11 @@ type (
 		local *CoreOptionDefinition
 	}
 
+	cCoreOptionDisplay struct {
+		key     *byte
+		visible bool
+	}
+
 	cMemoryDescriptor struct {
 		flags      uint64
 		ptr        unsafe.Pointer
@@ -291,6 +296,58 @@ func (cod *CoreOptionDefinition) Choices() []string {
 // DefaultValue returns the default value of a CoreOptionDefinition as a string.
 func (cod *CoreOptionDefinition) DefaultValue() string {
 	return goString(cod.defaultValue)
+}
+
+// CoreOptionChoice is a Go-owned choice of a core option definition.
+type CoreOptionChoice struct {
+	Value string
+	Label string
+}
+
+// CoreOption is a Go-owned copy of a core option definition, converted at
+// environment-callback time: the CoreOptionDefinition C layout points into
+// core-owned memory that is only guaranteed valid during the callback.
+type CoreOption struct {
+	Key     string
+	Label   string
+	Default string
+	Choices []CoreOptionChoice
+
+	// Value is the current effective value. It is only populated in snapshots;
+	// the session's coreOptions map is the authoritative store.
+	Value string
+}
+
+// coreOptionFromVariable copies a v0 core option into Go-owned memory. The
+// first choice is the default per the v0 variable contract.
+func coreOptionFromVariable(v *Variable) CoreOption {
+	opt := CoreOption{
+		Key:     v.Key(),
+		Label:   v.Desc(),
+		Default: v.DefaultValue(),
+	}
+	for _, c := range v.Choices() {
+		opt.Choices = append(opt.Choices, CoreOptionChoice{Value: c, Label: c})
+	}
+	return opt
+}
+
+// coreOptionFromDefinition copies a v1 core option definition into Go-owned
+// memory, preferring human-readable labels over raw values.
+func coreOptionFromDefinition(d *CoreOptionDefinition) CoreOption {
+	opt := CoreOption{
+		Key:     d.Key(),
+		Label:   d.Desc(),
+		Default: d.DefaultValue(),
+	}
+	for _, v := range d.Values() {
+		label := v.Label()
+		if label == "" {
+			label = v.Value()
+		}
+		opt.Choices = append(opt.Choices, CoreOptionChoice{Value: v.Value(), Label: label})
+	}
+	return opt
 }
 
 // FrameTimeCallback stores the frame time callback itself and the reference time.
@@ -852,6 +909,12 @@ func GetCoreOptionDefinitions(data unsafe.Pointer) []CoreOptionDefinition {
 func GetCoreOptionsIntl(data unsafe.Pointer) []CoreOptionDefinition {
 	intl := (*cCoreOptionsIntl)(data)
 	return GetCoreOptionDefinitions(unsafe.Pointer(intl.us))
+}
+
+// GetCoreOptionDisplay returns the visibility hint in EnvironmentSetCoreOptionsDisplay.
+func GetCoreOptionDisplay(data unsafe.Pointer) (string, bool) {
+	c := (*cCoreOptionDisplay)(data)
+	return goString(c.key), c.visible
 }
 
 // GetMemoryMap returns the list of memory regions in EnvironmentSetMemoryMaps.

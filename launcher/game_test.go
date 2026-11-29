@@ -7,6 +7,132 @@ import (
 	"testing"
 )
 
+func TestCoreName(t *testing.T) {
+	tests := []struct{ path, want string }{
+		{".cache/cores/genesis_plus_gx_libretro.so", "genesis_plus_gx"},
+		{"/usr/lib/libretro/snes9x_libretro.dylib", "snes9x"},
+		{"fceumm_libretro.so", "fceumm"},
+		{"core.so", "core"},
+	}
+	for _, tt := range tests {
+		if got := coreName(tt.path); got != tt.want {
+			t.Errorf("coreName(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+}
+
+// TestGambatteCoreOptions exercises the options lifecycle against a real core:
+// definitions are captured at load, persisted overrides apply through
+// NewGameSession, unknown keys are ignored, and edits persist.
+func TestGambatteCoreOptions(t *testing.T) {
+	coreFile := "gambatte_libretro.so"
+	if runtime.GOOS == "darwin" {
+		coreFile = "gambatte_libretro.dylib"
+	}
+	corePath := filepath.Join("..", ".cache", "cores", coreFile)
+	if _, err := os.Stat(corePath); err != nil {
+		t.Skipf("core not available (%v); run 'task fetch-cores'", err)
+	}
+	romPath := filepath.Join("..", "roms", "gb", "compo", "Tobu Tobu Girl (World) (Unl).zip")
+	newSession := func(settings *SettingsStore) *GameSession {
+		t.Helper()
+		session, err := NewGameSession(SessionConfig{
+			CorePath:  corePath,
+			ROMPath:   romPath,
+			SystemDir: filepath.Join("..", ".cache", "system"),
+			SaveDir:   filepath.Join("..", ".cache", "saves"),
+			Settings:  settings,
+		})
+		if err != nil {
+			t.Skipf("NewGameSession failed: %v", err)
+		}
+		return session
+	}
+
+	// First load discovers what the core actually declares.
+	first := newSession(nil)
+	opts := first.Options()
+	if len(opts) == 0 {
+		_ = first.Close()
+		t.Fatalf("expected gambatte to declare core options, got none")
+	}
+	probe := opts[0]
+	override := "minime-test-override"
+	if len(probe.Choices) > 0 {
+		override = probe.Choices[0].Value
+	}
+	_ = first.Close()
+
+	// Second load applies a persisted override (plus an unknown key that must
+	// be ignored) on top of the captured defaults.
+	settingsPath := filepath.Join(t.TempDir(), "settings.json")
+	settings := NewSettingsStore(settingsPath)
+	settings.Update(func(cfg *Settings) {
+		cfg.CoreOptions = map[string]map[string]string{
+			coreName(corePath): {probe.Key: override, "minime_nonexistent": "x"},
+		}
+	})
+	session := newSession(settings)
+	defer func() {
+		_ = session.Close()
+	}()
+
+	snap := session.Options()
+	var applied *CoreOption
+	for i := range snap {
+		if snap[i].Key == probe.Key {
+			applied = &snap[i]
+			break
+		}
+	}
+	if applied == nil || applied.Value != override {
+		t.Fatalf("expected persisted override %s=%s on load", probe.Key, override)
+	}
+
+	// SetOption applies live and persists; ResetOption restores the default
+	// and clears the stored override.
+	next := override
+	if len(applied.Choices) > 1 {
+		for _, c := range applied.Choices {
+			if c.Value != applied.Value {
+				next = c.Value
+				break
+			}
+		}
+	}
+	session.SetOption(probe.Key, next)
+	live := findOption(session.Options(), probe.Key)
+	if live == nil || live.Value != next {
+		t.Fatalf("expected live value %q on %s", next, probe.Key)
+	}
+	stored := NewSettingsStore(settingsPath).Snapshot().CoreOptions[coreName(corePath)][probe.Key]
+	if stored != next {
+		t.Fatalf("expected persisted value %q, got %q", next, stored)
+	}
+
+	session.ResetOption(probe.Key)
+	after := findOption(session.Options(), probe.Key)
+	if after == nil {
+		t.Fatalf("expected %s present after reset", probe.Key)
+	}
+	if after.Value != after.Default {
+		t.Fatalf("expected default %q restored, got %q", after.Default, after.Value)
+	}
+	if _, ok := NewSettingsStore(settingsPath).Snapshot().CoreOptions[coreName(corePath)][probe.Key]; ok {
+		t.Fatalf("expected override cleared after reset")
+	}
+}
+
+// findOption returns the snapshot entry with the given key, or nil.
+func findOption(opts []CoreOption, key string) *CoreOption {
+	for i := range opts {
+		if opts[i].Key == key {
+			return &opts[i]
+		}
+	}
+	return nil
+}
+
 func TestGambatteCore(t *testing.T) {
 	coreName := "gambatte_libretro.so"
 	if runtime.GOOS == "darwin" {

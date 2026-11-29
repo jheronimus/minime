@@ -29,6 +29,7 @@ type SessionConfig struct {
 	Platform  *PlatformService
 	Input     *InputService
 	Audio     *AudioService
+	Settings  *SettingsStore
 }
 
 // GameSession coordinates execution of an active Libretro core and ROM.
@@ -47,6 +48,18 @@ type GameSession struct {
 	aspectRatio float64
 	latestFrame Frame
 	tempDir     string
+
+	// Core options. coreOptions holds current values and is the single source
+	// of truth served to the core; optionDefs/optionHidden mirror the
+	// definitions the core declared at load. All three live only on the Ebiten
+	// goroutine: env callbacks fire inside NewGameSession/core.Run, which is
+	// never interleaved with menu access.
+	coreOptions    map[string]string
+	optionDefs     []CoreOption
+	optionHidden   map[string]bool
+	optionsChanged bool
+	coreName       string
+	settings       *SettingsStore
 }
 
 func (s *GameSession) applyGeometry(geom GameGeometry) {
@@ -105,16 +118,18 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 
 	title := strings.TrimSuffix(filepath.Base(cfg.ROMPath), filepath.Ext(cfg.ROMPath))
 	s := &GameSession{
-		title:    title,
-		core:     core,
-		platform: cfg.Platform,
-		input:    cfg.Input,
-		audioBuf: NewAudioBuffer(),
-		tempDir:  tempDir,
+		title:       title,
+		core:        core,
+		platform:    cfg.Platform,
+		input:       cfg.Input,
+		audioBuf:    NewAudioBuffer(),
+		tempDir:     tempDir,
+		coreName:    coreName(cfg.CorePath),
+		settings:    cfg.Settings,
+		coreOptions: make(map[string]string),
 	}
 
 	pixelFormat := PixelFormat0RGB1555
-	coreOptions := make(map[string]string)
 
 	core.SetEnvironment(func(cmd uint32, data unsafe.Pointer) bool {
 		if data == nil {
@@ -138,22 +153,34 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			return true
 		case EnvironmentSetVariables:
 			for _, v := range GetVariables(data) {
-				coreOptions[v.Key()] = v.DefaultValue()
+				s.coreOptions[v.Key()] = v.DefaultValue()
+				s.optionDefs = append(s.optionDefs, coreOptionFromVariable(&v))
 			}
 			return true
-		case EnvironmentSetCoreOptions:
-			for _, d := range GetCoreOptionDefinitions(data) {
-				coreOptions[d.Key()] = d.DefaultValue()
+		case EnvironmentSetCoreOptions, EnvironmentSetCoreOptionsIntl:
+			defs := GetCoreOptionDefinitions(data)
+			if cmd == EnvironmentSetCoreOptionsIntl {
+				defs = GetCoreOptionsIntl(data)
+			}
+			for _, d := range defs {
+				s.coreOptions[d.Key()] = d.DefaultValue()
+				s.optionDefs = append(s.optionDefs, coreOptionFromDefinition(&d))
 			}
 			return true
-		case EnvironmentSetCoreOptionsIntl:
-			for _, d := range GetCoreOptionsIntl(data) {
-				coreOptions[d.Key()] = d.DefaultValue()
+		case EnvironmentSetCoreOptionsDisplay:
+			key, visible := GetCoreOptionDisplay(data)
+			if s.optionHidden == nil {
+				s.optionHidden = make(map[string]bool)
+			}
+			if visible {
+				delete(s.optionHidden, key)
+			} else {
+				s.optionHidden[key] = true
 			}
 			return true
 		case EnvironmentGetVariable:
 			v := GetVariable(data)
-			if val, ok := coreOptions[v.Key()]; ok {
+			if val, ok := s.coreOptions[v.Key()]; ok {
 				v.SetValue(val)
 				return true
 			}
@@ -172,7 +199,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			}
 			return true
 		case EnvironmentGetVariableUpdate:
-			SetBool(data, false)
+			SetBool(data, s.optionsChanged)
+			s.optionsChanged = false
 			return true
 		case EnvironmentGetCoreOptionsVersion:
 			SetUint(data, 1)
@@ -224,6 +252,18 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	}
 	if !core.LoadGame(gi) {
 		return fail(fmt.Errorf("core failed to load game: %s", entryPath))
+	}
+
+	// Apply persisted per-core option overrides on top of the captured
+	// defaults; the changed flag makes the core re-read variables through
+	// GetVariable on its first frames.
+	if cfg.Settings != nil {
+		for key, val := range cfg.Settings.Snapshot().CoreOptions[s.coreName] {
+			if _, known := s.coreOptions[key]; known {
+				s.coreOptions[key] = val
+				s.optionsChanged = true
+			}
+		}
 	}
 
 	av := core.GetSystemAVInfo()
@@ -306,6 +346,69 @@ func (s *GameSession) resumeAudio() {
 	}
 }
 
+// Options returns a snapshot of the options the core declared, with current
+// values filled in and options the core hides omitted.
+func (s *GameSession) Options() []CoreOption {
+	if len(s.optionDefs) == 0 {
+		return nil
+	}
+	opts := make([]CoreOption, 0, len(s.optionDefs))
+	for _, def := range s.optionDefs {
+		if s.optionHidden[def.Key] {
+			continue
+		}
+		opt := def
+		opt.Value = s.coreOptions[def.Key]
+		opts = append(opts, opt)
+	}
+	return opts
+}
+
+// SetOption applies an option change to the running core and persists it for
+// this core. Unknown keys are ignored.
+func (s *GameSession) SetOption(key, value string) {
+	if _, known := s.coreOptions[key]; !known {
+		return
+	}
+	s.coreOptions[key] = value
+	s.optionsChanged = true
+	if s.settings != nil {
+		s.settings.Update(func(cfg *Settings) {
+			if cfg.CoreOptions == nil {
+				cfg.CoreOptions = make(map[string]map[string]string)
+			}
+			overrides := cfg.CoreOptions[s.coreName]
+			if overrides == nil {
+				overrides = make(map[string]string)
+				cfg.CoreOptions[s.coreName] = overrides
+			}
+			overrides[key] = value
+		})
+	}
+}
+
+// ResetOption restores an option's default and clears its persisted override.
+// Unknown keys are ignored.
+func (s *GameSession) ResetOption(key string) {
+	if _, known := s.coreOptions[key]; !known {
+		return
+	}
+	for _, def := range s.optionDefs {
+		if def.Key == key {
+			s.coreOptions[key] = def.Default
+			s.optionsChanged = true
+			break
+		}
+	}
+	if s.settings != nil {
+		s.settings.Update(func(cfg *Settings) {
+			if overrides := cfg.CoreOptions[s.coreName]; overrides != nil {
+				delete(overrides, key)
+			}
+		})
+	}
+}
+
 // Update implements ebiten.Game.
 func (s *GameSession) Update() error {
 	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
@@ -358,6 +461,14 @@ func extractZipToTemp(romPath string) (string, string, error) {
 		return "", "", err
 	}
 	return outPath, dir, nil
+}
+
+// coreName derives the core identifier used for settings storage from a core
+// library path, e.g. ".cache/cores/genesis_plus_gx_libretro.so" → "genesis_plus_gx".
+func coreName(corePath string) string {
+	base := filepath.Base(corePath)
+	base = strings.TrimSuffix(base, filepath.Ext(base))
+	return strings.TrimSuffix(base, "_libretro")
 }
 
 // loadROMFile extracts ROM data from zip archives or reads flat binary files.
