@@ -112,8 +112,8 @@ func ResolveCorePath(system string) (string, error) {
 	}
 	name := base + ext
 	candidates := []string{
-		filepath.Join(".cache", "cores", name),
 		filepath.Join("/usr/lib/libretro", name),
+		filepath.Join(".cache", "cores", name),
 	}
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {

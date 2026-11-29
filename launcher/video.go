@@ -124,3 +124,11 @@ func (r *FrameRenderer) Draw(screen *ebiten.Image, frame Frame, aspectRatio floa
 
 	screen.DrawImage(r.cachedImage, opts)
 }
+
+// Close releases the GPU texture backing the cached frame.
+func (r *FrameRenderer) Close() {
+	if r.cachedImage != nil {
+		r.cachedImage.Deallocate()
+		r.cachedImage = nil
+	}
+}
