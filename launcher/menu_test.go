@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"image"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -111,11 +112,11 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(true, "Super Mario")
 	gameItems := m.mainItems()
-	if len(gameItems) != 5 || gameItems[0].id != mainItemResume || gameItems[1].id != mainItemGameSettings || gameItems[4].id != mainItemQuitGame {
+	if len(gameItems) != 6 || gameItems[0].id != mainItemResume || gameItems[1].id != mainItemSavestates || gameItems[5].id != mainItemQuitGame {
 		t.Fatalf("unexpected in-game items: %+v", gameItems)
 	}
 
-	m.cursor = 4
+	m.cursor = 5
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionQuitGame {
 		t.Fatalf("expected MenuActionQuitGame, got %v", act)
 	}
@@ -165,7 +166,7 @@ func TestMenuGameSettingsPage(t *testing.T) {
 		t.Fatalf("expected to stay on main without core options, page=%v act=%v", plain.page, act)
 	}
 
-	m.cursor = 1 // Game Settings
+	m.cursor = 2 // Game Settings
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageGameSettings {
 		t.Fatalf("expected game settings page, page=%v act=%v", m.page, act)
 	}
@@ -408,5 +409,84 @@ func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
 	m.oskText = []rune("hunter2")
 	if m.updateOSK(1<<DeviceIDJoypadX) != MenuActionNone || m.page != menuPageWiFi {
 		t.Errorf("X must return to the wifi page, got %v", m.page)
+	}
+}
+
+// stubSavestates records savestate backend calls for menu page tests.
+type stubSavestates struct {
+	slots   []SavestateSlot
+	saved   int
+	loaded  []int
+	deleted []int
+}
+
+func (s *stubSavestates) SaveState() (int, error) { s.saved++; return 2, nil }
+
+func (s *stubSavestates) Slots() []SavestateSlot { return s.slots }
+
+func (s *stubSavestates) LoadState(slot int) error {
+	s.loaded = append(s.loaded, slot)
+	return nil
+}
+
+func (s *stubSavestates) DeleteState(slot int) error {
+	s.deleted = append(s.deleted, slot)
+	return nil
+}
+
+func (s *stubSavestates) Thumbnail(int) (image.Image, bool) { return nil, false }
+
+func TestMenuSavestatesPage(t *testing.T) {
+	backend := &stubSavestates{slots: []SavestateSlot{
+		{Slot: 0, Exists: true, ModTime: time.Now()},
+	}}
+	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m.SetSavestates(backend)
+	m.Open(true, "Test")
+
+	// Without a backend bound, selecting the entry must not enter the page.
+	plain := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	plain.Open(true, "Test")
+	plain.cursor = 1
+	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || plain.page != menuPageMain {
+		t.Fatalf("expected to stay on main without savestates, page=%v act=%v", plain.page, act)
+	}
+
+	m.cursor = 1 // Savestates
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageSavestates {
+		t.Fatalf("expected savestates page, page=%v act=%v", m.page, act)
+	}
+	if len(m.ssSlots) != len(backend.slots) {
+		t.Fatalf("expected %d slots, got %d", len(backend.slots), len(m.ssSlots))
+	}
+
+	// A on Save goes through the backend and refreshes the slot snapshot.
+	m.updateSavestates(1 << DeviceIDJoypadA)
+	if backend.saved != 1 {
+		t.Fatalf("expected one SaveState call, got %d", backend.saved)
+	}
+
+	// Down to the occupied slot 0 and load: the menu closes for resume.
+	m.updateSavestates(1 << DeviceIDJoypadDown)
+	if act := m.updateSavestates(1 << DeviceIDJoypadA); act != MenuActionClose || m.IsOpen() {
+		t.Fatalf("expected MenuActionClose on load, act=%v open=%v", act, m.IsOpen())
+	}
+	if len(backend.loaded) != 1 || backend.loaded[0] != 0 {
+		t.Fatalf("expected LoadState(0), got %v", backend.loaded)
+	}
+
+	// X deletes the highlighted slot.
+	m.Open(true, "Test")
+	m.cursor = 1
+	m.updateMain(1 << DeviceIDJoypadA)
+	m.updateSavestates(1 << DeviceIDJoypadDown) // move from Save to slot 0
+	m.updateSavestates(1 << DeviceIDJoypadX)
+	if len(backend.deleted) != 1 || backend.deleted[0] != 0 {
+		t.Fatalf("expected DeleteState(0), got %v", backend.deleted)
+	}
+
+	// B returns to main.
+	if act := m.updateSavestates(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
+		t.Fatalf("expected back on main page, page=%v act=%v", m.page, act)
 	}
 }

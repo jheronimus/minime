@@ -85,6 +85,18 @@ func (ab *AudioBuffer) SetRates(rateIn, rateOut int) {
 	ab.histR = [4]float64{}
 }
 
+// Reset discards all buffered samples and resets interpolation history, so
+// audio held during fast-forward or rewind never plays stale sound.
+func (ab *AudioBuffer) Reset() {
+	ab.mutex.Lock()
+	defer ab.mutex.Unlock()
+
+	ab.head, ab.tail, ab.size = 0, 0, 0
+	ab.phase = 0
+	ab.histL = [4]float64{}
+	ab.histR = [4]float64{}
+}
+
 // WriteSamples receives interleaved stereo 16-bit PCM from the emulation core,
 // resamples to outputSampleRate with Dynamic Rate Control, and pushes to the ring buffer.
 func (ab *AudioBuffer) WriteSamples(samples []int16) {
