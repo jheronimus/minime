@@ -87,6 +87,56 @@ func TestMoveCursor(t *testing.T) {
 	}
 }
 
+func TestMoveCursorH(t *testing.T) {
+	const left = 1 << DeviceIDJoypadLeft
+	const right = 1 << DeviceIDJoypadRight
+
+	if got := moveCursorH(1, right, 5); got != 2 {
+		t.Fatalf("moveCursorH right = %d, want 2", got)
+	}
+	if got := moveCursorH(0, left, 5); got != 0 {
+		t.Fatalf("moveCursorH clamped low = %d, want 0", got)
+	}
+	if got := moveCursorH(4, right, 5); got != 4 {
+		t.Fatalf("moveCursorH clamped high = %d, want 4", got)
+	}
+	if got := moveCursorH(0, right, 0); got != 0 {
+		t.Fatalf("moveCursorH on empty list = %d, want 0", got)
+	}
+}
+
+func TestButtonLabel(t *testing.T) {
+	tests := map[uint32]string{
+		DeviceIDJoypadA:      "A",
+		DeviceIDJoypadStart:  "START",
+		DeviceIDJoypadSelect: "SELECT",
+		DeviceIDJoypadL:      "L1",
+		DeviceIDJoypadR2:     "R2",
+		DeviceIDJoypadLeft:   "◀",
+		ActionMenu:           "MENU",
+	}
+	for bit, want := range tests {
+		if got := buttonLabel(bit); got != want {
+			t.Fatalf("buttonLabel(%d) = %q, want %q", bit, got, want)
+		}
+	}
+	if got := buttonLabel(1 << 30); got != "" {
+		t.Fatalf("buttonLabel(unknown) = %q, want empty", got)
+	}
+}
+
+func TestUseTheme(t *testing.T) {
+	defer useTheme(dmgTheme) // restore the default palette
+
+	// useTheme switches the active palette; every element reads from it.
+	for _, want := range []Theme{darkTheme, lightTheme, dmgTheme} {
+		useTheme(want)
+		if theme.bg != want.bg || theme.surface != want.surface {
+			t.Fatal("useTheme did not switch the active palette")
+		}
+	}
+}
+
 func TestScrollWindow(t *testing.T) {
 	start, maxRows := scrollWindow(0, 200, 40)
 	if start != 0 || maxRows != 5 {
@@ -150,7 +200,7 @@ func TestOSDVisibility(t *testing.T) {
 	}
 
 	// show opens a visibility window; it closes after osdVisibleFor.
-	o.show("Volume", 50, 100)
+	o.show(NoticeOptions{Title: "Volume", Value: 50, Max: 100})
 	if !o.visible() {
 		t.Fatal("osd not visible after show")
 	}
@@ -160,11 +210,22 @@ func TestOSDVisibility(t *testing.T) {
 	}
 
 	// Showing again after expiry reopens the window.
-	o.show("Brightness", 7, 10)
+	o.show(NoticeOptions{Title: "Brightness", Value: 7, Max: 10})
 	if !o.visible() {
 		t.Fatal("osd not visible after re-show")
 	}
-	if o.label != "Brightness" || o.value != 7 || o.max != 10 {
-		t.Fatalf("osd fields = %q %d/%d", o.label, o.value, o.max)
+	if o.opts.Title != "Brightness" || o.opts.Value != 7 || o.opts.Max != 10 {
+		t.Fatalf("osd fields = %q %d/%d", o.opts.Title, o.opts.Value, o.opts.Max)
+	}
+
+	// An explicit duration overrides the default window.
+	o.show(NoticeOptions{Title: "State Saved", Duration: 3 * time.Second})
+	now = now.Add(2 * time.Second)
+	if !o.visible() {
+		t.Fatal("osd expired before the explicit duration")
+	}
+	now = now.Add(time.Second)
+	if o.visible() {
+		t.Fatal("osd still visible past the explicit duration")
 	}
 }

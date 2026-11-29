@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
-	"github.com/hajimehoshi/ebiten/v2/vector"
 )
 
 // MenuAction communicates menu lifecycle transitions back to the main app loop.
@@ -33,10 +31,10 @@ const (
 	menuPageUpdateConfirm
 	menuPageGameSettings
 	menuPageAccounts
-	menuPageSavestates
 )
 
-// Menu is the single context-aware full-screen overlay for both system and in-game settings.
+// Menu is the single context-aware overlay for both system and in-game
+// settings: a floating card over the dimmed launcher or paused game frame.
 type Menu struct {
 	platform *PlatformService
 	input    *InputService
@@ -49,9 +47,10 @@ type Menu struct {
 	// savestates exposes the running game's savestate slots; nil when no game runs.
 	savestates SavestatesBackend
 
-	// Savestates page snapshot, refreshed on entry and after each edit
+	// Savestates strip snapshot, refreshed on open and after each edit
 	ssSlots []SavestateSlot
 	ssImgs  map[int]*ebiten.Image
+	ssSlot  int // strip slot cursor
 
 	// accounts powers the Online accounts page; nil until bound.
 	settings *SettingsStore
@@ -61,9 +60,12 @@ type Menu struct {
 	inGame bool
 	title  string
 	page   menuPage
-	cursor int
+	cursor int // -1 focuses the savestate strip, 0.. the rows
 
 	repeater buttonRepeater
+
+	// Transient stub notices drawn over the card.
+	osd osd
 
 	// Wi-Fi adaptive background scan backoff while Wi-Fi page is open
 	scanInterval time.Duration
@@ -154,9 +156,13 @@ func (m *Menu) Open(inGame bool, title string) {
 	m.title = title
 	m.page = menuPageMain
 	m.cursor = 0
+	m.ssSlot = 0
 	m.repeater.reset(m.currentMask())
 	m.setStatus("")
 
+	if inGame {
+		m.refreshSavestates()
+	}
 	if m.wifi != nil {
 		m.wifi.PrewarmScan()
 	}
@@ -261,8 +267,6 @@ func (m *Menu) Update() MenuAction {
 		return m.updateConfirm(pressed)
 	case menuPageGameSettings:
 		return m.updateGameSettings(pressed)
-	case menuPageSavestates:
-		return m.updateSavestates(pressed)
 	case menuPageAccounts:
 		return m.updateAccounts(pressed)
 	}
@@ -272,31 +276,35 @@ func (m *Menu) Update() MenuAction {
 type mainItemID int
 
 const (
-	mainItemResume mainItemID = iota
-	mainItemSavestates
+	mainItemVideo mainItemID = iota
+	mainItemInterface
 	mainItemGameSettings
 	mainItemWiFi
 	mainItemBT
 	mainItemUpdate
-	mainItemQuitGame
 	mainItemAccounts
+	mainItemQuitGame
 )
 
 type mainItem struct {
-	id    mainItemID
-	label string
-	value string
+	id      mainItemID
+	label   string
+	value   string
+	stepper bool
 }
 
+// mainItems builds the card rows for the current context. In-game the rows sit
+// below the save-state strip; B on any page resumes, so there is no Resume row.
 func (m *Menu) mainItems() []mainItem {
 	wifiVal := "Off"
 	if m.wifi != nil {
 		st := m.wifi.State()
-		if !st.Available {
+		switch {
+		case !st.Available:
 			wifiVal = "N/A"
-		} else if st.ConnectedSSID != "" {
-			wifiVal = st.ConnectedSSID
-		} else if st.Powered {
+		case st.ConnectedSSID != "":
+			wifiVal = st.ConnectedSSID + " · Connected"
+		case st.Powered:
 			wifiVal = "On"
 		}
 	}
@@ -321,11 +329,17 @@ func (m *Menu) mainItems() []mainItem {
 		}
 	}
 
+	updateVal := "Check for updates"
+	if m.getPendingUpdate() != nil {
+		updateVal = "Update ready to install"
+	}
+
+	themeVal := interfaceThemes[themeIndexByName(m.settingTheme())].name
+
 	if m.inGame {
 		return []mainItem{
-			{id: mainItemResume, label: "Resume"},
-			{id: mainItemSavestates, label: "Savestates"},
-			{id: mainItemGameSettings, label: "Game Settings"},
+			{id: mainItemVideo, label: "Video Settings"},
+			{id: mainItemGameSettings, label: "Core Settings"},
 			{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
 			{id: mainItemBT, label: "Bluetooth", value: btVal},
 			{id: mainItemQuitGame, label: "Quit Game"},
@@ -334,8 +348,9 @@ func (m *Menu) mainItems() []mainItem {
 	return []mainItem{
 		{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
 		{id: mainItemBT, label: "Bluetooth", value: btVal},
-		{id: mainItemUpdate, label: "Update"},
-		{id: mainItemAccounts, label: "Online accounts", value: m.accountsValue()},
+		{id: mainItemAccounts, label: "Online Accounts", value: m.accountsValue()},
+		{id: mainItemInterface, label: "Interface", value: themeVal, stepper: true},
+		{id: mainItemUpdate, label: "System Update", value: updateVal},
 	}
 }
 
@@ -351,24 +366,90 @@ func (m *Menu) accountsValue() string {
 	return "Not set"
 }
 
+// settingTheme returns the persisted Interface theme name ("" = default).
+func (m *Menu) settingTheme() string {
+	if m.settings == nil {
+		return ""
+	}
+	return m.settings.Snapshot().InterfaceTheme
+}
+
+// cycleInterface switches to the next (dir 1) or previous (dir -1) Interface
+// palette, applying it immediately and persisting the choice.
+func (m *Menu) cycleInterface(dir int) {
+	next := (themeIndexByName(m.settingTheme()) + dir + len(interfaceThemes)) % len(interfaceThemes)
+	t := interfaceThemes[next]
+	useTheme(t.theme)
+	if m.settings != nil {
+		_ = m.settings.Update(func(s *Settings) { s.InterfaceTheme = t.name })
+	}
+}
+
+// showStub raises the "Not implemented yet" toast for a placeholder feature.
+func (m *Menu) showStub(feature string) {
+	m.osd.show(NoticeOptions{
+		Title:     "Not implemented yet",
+		Subtitle:  feature,
+		Placement: noticeBottomCenter,
+	})
+}
+
 func (m *Menu) updateMain(pressed uint32) MenuAction {
 	if m.isBusy() {
 		return MenuActionNone
 	}
 	items := m.mainItems()
-	m.cursor = min(m.cursor, max(0, len(items)-1))
-	m.cursor = moveCursor(m.cursor, pressed, len(items))
+
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		m.Close()
 		return MenuActionClose
 	}
-	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 && len(items) > 0 {
-		switch items[m.cursor].id {
-		case mainItemResume:
-			m.Close()
-			return MenuActionClose
-		case mainItemSavestates:
-			m.enterSavestates()
+
+	if m.inGame && m.cursor < 0 {
+		// Focus is on the save-state strip: left/right picks a slot, A loads
+		// it (or saves into an empty one), X deletes, Y saves.
+		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+			m.ssSlot = (m.ssSlot + savestateSlotCount - 1) % savestateSlotCount
+		}
+		if pressed&(1<<DeviceIDJoypadRight) != 0 {
+			m.ssSlot = (m.ssSlot + 1) % savestateSlotCount
+		}
+		if pressed&(1<<DeviceIDJoypadDown) != 0 {
+			m.cursor = 0
+		}
+		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
+			return m.stripActivate()
+		}
+		if pressed&(1<<DeviceIDJoypadY) != 0 {
+			m.saveState()
+		}
+		if pressed&(1<<DeviceIDJoypadX) != 0 {
+			m.deleteState(m.ssSlot)
+		}
+		return MenuActionNone
+	}
+
+	m.cursor = min(m.cursor, max(0, len(items)-1))
+	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor == 0 && m.inGame && m.savestates != nil {
+		m.cursor = -1 // up from the first row focuses the save-state strip
+		return MenuActionNone
+	}
+	m.cursor = moveCursor(m.cursor, pressed, len(items))
+
+	it := items[m.cursor]
+	switch {
+	case pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 && it.stepper:
+		dir := 1
+		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+			dir = -1
+		}
+		if it.id == mainItemInterface {
+			m.cycleInterface(dir)
+		}
+	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
+		switch it.id {
+		case mainItemVideo:
+			m.showStub("Video Settings")
 		case mainItemGameSettings:
 			m.enterGameSettings()
 		case mainItemWiFi:
@@ -379,12 +460,53 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 			m.startUpdateCheck()
 		case mainItemAccounts:
 			m.enterAccounts()
+		case mainItemInterface:
+			m.cycleInterface(1)
 		case mainItemQuitGame:
 			m.Close()
 			return MenuActionQuitGame
 		}
 	}
 	return MenuActionNone
+}
+
+// stripActivate loads the focused save-state slot when it exists, otherwise
+// saves a new state into the auto slot.
+func (m *Menu) stripActivate() MenuAction {
+	slot := m.ssSlot
+	if slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
+		if err := m.savestates.LoadState(slot); err != nil {
+			m.setStatus("Load failed: " + err.Error())
+			return MenuActionNone
+		}
+		m.Close()
+		return MenuActionClose
+	}
+	m.saveState()
+	return MenuActionNone
+}
+
+// saveState writes a new savestate into the auto slot and refreshes the strip.
+func (m *Menu) saveState() {
+	if saved, err := m.savestates.SaveState(); err != nil {
+		m.setStatus("Save failed: " + err.Error())
+	} else {
+		m.setStatus(fmt.Sprintf("Saved state slot %d", saved+1))
+	}
+	m.refreshSavestates()
+}
+
+// deleteState removes the given savestate slot and refreshes the strip.
+func (m *Menu) deleteState(slot int) {
+	if slot < 0 || slot >= len(m.ssSlots) || !m.ssSlots[slot].Exists {
+		return
+	}
+	if err := m.savestates.DeleteState(slot); err != nil {
+		m.setStatus("Delete failed: " + err.Error())
+	} else {
+		m.setStatus(fmt.Sprintf("Deleted slot %d", slot+1))
+	}
+	m.refreshSavestates()
 }
 
 // --- Online Accounts ---
@@ -463,7 +585,9 @@ func stringDeref(p *string) string {
 
 func (m *Menu) drawAccounts(screen *ebiten.Image, w, h int) {
 	if m.settings == nil {
-		ebitenutil.DebugPrintAt(screen, "Accounts unavailable", 20, 64)
+		content := m.drawCard(screen, w, h, 420, 40)
+		drawText(screen, "Accounts unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
+			TextOptions{Size: textBody, Color: theme.textMuted})
 		return
 	}
 	st := m.settings.Snapshot()
@@ -477,9 +601,11 @@ func (m *Menu) drawAccounts(screen *ebiten.Image, w, h int) {
 		pass = strings.Repeat("*", min(len(p), 20))
 	}
 
-	drawRow(screen, w, 58, m.cursor == 0, "ScreenScraper Login", user)
-	drawRow(screen, w, 100, m.cursor == 1, "ScreenScraper Password", pass)
-	ebitenutil.DebugPrintAt(screen, "Game art is scraped automatically while online.", 20, 160)
+	content := m.drawCard(screen, w, h, 420, 2*pitchRow+44)
+	drawRow(screen, rowRect(content, 0), RowOptions{Label: "ScreenScraper Login", Value: user, Selected: m.cursor == 0, Chevron: true})
+	drawRow(screen, rowRect(content, 1), RowOptions{Label: "ScreenScraper Password", Value: pass, Selected: m.cursor == 1, Chevron: true})
+	drawText(screen, "Game art is scraped automatically while online.", float64(content.Min.X), float64(content.Min.Y+2*pitchRow+6),
+		TextOptions{Size: textSmall, Color: theme.textMuted})
 }
 
 func (m *Menu) enterWiFi() {
@@ -823,60 +949,7 @@ func cycleChoice(choices []CoreOptionChoice, cur string, dir int) string {
 	return choices[(curIdx+dir+len(choices))%len(choices)].Value
 }
 
-// --- Savestates ---
-
-// enterSavestates snapshots the running game's savestate slots.
-func (m *Menu) enterSavestates() {
-	if m.savestates == nil {
-		m.setStatus("No savestates")
-		return
-	}
-	m.page = menuPageSavestates
-	m.cursor = 0
-	m.refreshSavestates()
-	m.setStatus("")
-}
-
-func (m *Menu) updateSavestates(pressed uint32) MenuAction {
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToMain()
-		return MenuActionNone
-	}
-	// Row 0 is Save; rows 1..savestateSlotCount are the slots.
-	total := savestateSlotCount + 1
-	m.cursor = min(m.cursor, total-1)
-	m.cursor = moveCursor(m.cursor, pressed, total)
-
-	slot := m.cursor - 1
-	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
-		if m.cursor == 0 {
-			if saved, err := m.savestates.SaveState(); err != nil {
-				m.setStatus("Save failed: " + err.Error())
-			} else {
-				m.setStatus(fmt.Sprintf("Saved state slot %d", saved+1))
-			}
-			m.refreshSavestates()
-			return MenuActionNone
-		}
-		if slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
-			if err := m.savestates.LoadState(slot); err != nil {
-				m.setStatus("Load failed: " + err.Error())
-				return MenuActionNone
-			}
-			m.Close()
-			return MenuActionClose
-		}
-	}
-	if pressed&(1<<DeviceIDJoypadX) != 0 && slot >= 0 && slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
-		if err := m.savestates.DeleteState(slot); err != nil {
-			m.setStatus("Delete failed: " + err.Error())
-		} else {
-			m.setStatus(fmt.Sprintf("Deleted slot %d", slot+1))
-		}
-		m.refreshSavestates()
-	}
-	return MenuActionNone
-}
+// --- Savestates strip ---
 
 // refreshSavestates re-snapshots the slots and clears cached thumbnails.
 func (m *Menu) refreshSavestates() {
@@ -887,26 +960,10 @@ func (m *Menu) refreshSavestates() {
 	m.ssImgs = make(map[int]*ebiten.Image)
 }
 
-// ssPreviewSlot returns the slot shown in the preview panel: the auto-rotated
-// target slot for the Save row, otherwise the highlighted slot.
-func (m *Menu) ssPreviewSlot() int {
-	if m.cursor > 0 {
-		return m.cursor - 1
-	}
-	if newest := newestSavestate(m.ssSlots); newest != nil {
-		return (newest.Slot + 1) % savestateSlotCount
-	}
-	return 0
-}
-
-// ssPreviewImage decodes and caches the preview slot's thumbnail, returning
-// nil when the slot has none.
-func (m *Menu) ssPreviewImage() *ebiten.Image {
-	if m.savestates == nil {
-		return nil
-	}
-	slot := m.ssPreviewSlot()
-	if slot >= len(m.ssSlots) || !m.ssSlots[slot].HasThumbnail {
+// stateThumb decodes and caches the strip thumbnail of a slot, returning nil
+// when the slot has none.
+func (m *Menu) stateThumb(slot int) *ebiten.Image {
+	if m.savestates == nil || slot >= len(m.ssSlots) || !m.ssSlots[slot].HasThumbnail {
 		return nil
 	}
 	if img, ok := m.ssImgs[slot]; ok {
@@ -920,79 +977,64 @@ func (m *Menu) ssPreviewImage() *ebiten.Image {
 	return img
 }
 
-func (m *Menu) drawSavestates(screen *ebiten.Image, w, h int) {
-	if m.savestates == nil {
-		ebitenutil.DebugPrintAt(screen, "No savestates", 20, 64)
-		return
-	}
+// stateStripHeight is the vertical space the strip occupies inside the card:
+// caption, thumbnails, captions and pagination dots.
+const stateStripHeight = 114
 
-	// Left column: Save plus one row per slot.
-	listW := w * 55 / 100
-	drawRow(screen, listW, 58, m.cursor == 0, "Save State", "auto slot")
-	for i, s := range m.ssSlots {
-		label := fmt.Sprintf("Slot %d", i+1)
-		right := "Empty"
-		if s.Exists {
-			right = s.ModTime.Format("Jan 2 15:04")
+// drawStateStrip renders the save-state thumbnail strip of the pause menu
+// (mockup 03): a three-slot window over the eight slots, with captions and
+// pagination dots. Returns the y where the menu rows resume.
+func (m *Menu) drawStateStrip(screen *ebiten.Image, content image.Rectangle) int {
+	drawText(screen, "Save States", float64(content.Min.X), float64(content.Min.Y+2),
+		TextOptions{Size: textSmall, Weight: weightSemiBold, Color: theme.textMuted})
+
+	const (
+		thumbW = 84
+		thumbH = 56
+		gap    = 8
+	)
+	stripY := content.Min.Y + 22
+	start := max(0, min(m.ssSlot-1, savestateSlotCount-3))
+	for i := range 3 {
+		slot := start + i
+		r := image.Rect(content.Min.X+i*(thumbW+gap), stripY, content.Min.X+i*(thumbW+gap)+thumbW, stripY+thumbH)
+		drawThumbnail(screen, r, ThumbnailOptions{
+			Image:   m.stateThumb(slot),
+			Focused: slot == m.ssSlot,
+			Filter:  ebiten.FilterNearest,
+		})
+		caption := fmt.Sprintf("Slot %d · Empty", slot+1)
+		if slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
+			caption = fmt.Sprintf("Slot %d · %s", slot+1, relativeTime(m.ssSlots[slot].ModTime))
 		}
-		drawRow(screen, listW, 58+(i+1)*40, m.cursor == i+1, label, right)
+		color := theme.textMuted
+		if slot == m.ssSlot {
+			color = theme.accent
+		}
+		drawText(screen, caption, float64(r.Min.X), float64(stripY+thumbH+4), TextOptions{Size: textSmall, Color: color})
 	}
-
-	// Right: MinUI-style preview panel over the selected slot.
-	panelX := listW + 4
-	panelY := 58
-	panelW := w - panelX - 16
-	panelH := min(panelW*3/4, h-52-panelY)
-	drawPanel(screen, panelX, panelY, panelW, panelH, 2, colSurface, colBorder)
-
-	slot := m.ssPreviewSlot()
-	preview := m.ssPreviewImage()
-	if preview != nil {
-		drawImageFit(screen, preview, panelX+6, panelY+6, panelW-12, panelH-12, ebiten.FilterNearest, 0)
-	} else if slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
-		drawTextCentered(screen, "No Preview", panelX+panelW/2, panelY+panelH/2-5)
-	} else {
-		drawTextCentered(screen, "Empty Slot", panelX+panelW/2, panelY+panelH/2-5)
-	}
-
-	// Pagination dots under the preview, MinUI-style.
-	drawPageDots(screen, panelX+panelW/2, panelY+panelH+10, savestateSlotCount, slot)
+	drawPageDots(screen, (content.Min.X+content.Max.X)/2, stripY+thumbH+22, savestateSlotCount, m.ssSlot)
+	return content.Min.Y + stateStripHeight
 }
 
 // --- Full-Screen MinUI / Allium-Inspired Renderer ---
 
-// Draw renders the full-screen menu UI.
+// Draw renders the menu overlay: the dimmed backdrop, the floating card for
+// the current page, contextual key hints and transient notices. The caller
+// draws the underlying launcher or paused game first.
 func (m *Menu) Draw(screen *ebiten.Image) {
 	if !m.open {
 		return
 	}
 
-	screen.Fill(colBg)
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
 
-	// Header bar
-	vector.FillRect(screen, 0, 0, float32(w), 42, colSurface, false)
-	vector.FillRect(screen, 0, 42, float32(w), 1, colBorder, false)
-
-	headerTitle := m.title
-	switch m.page {
-	case menuPageWiFi:
-		headerTitle = "Wi-Fi"
-	case menuPageBT:
-		headerTitle = "Bluetooth"
-	case menuPageOSK:
-		headerTitle = m.oskReq.heading
-	case menuPageUpdateConfirm:
-		headerTitle = "System Update"
-	case menuPageGameSettings:
-		headerTitle = "Game Settings"
-	case menuPageSavestates:
-		headerTitle = "Savestates"
-	case menuPageAccounts:
-		headerTitle = "Online Accounts"
+	if m.page == menuPageUpdateConfirm {
+		// Blocking confirmation: its own centered dialog, no card behind.
+		m.drawUpdateConfirm(screen, w, h)
+		m.osd.draw(screen)
+		return
 	}
-	ebitenutil.DebugPrintAt(screen, headerTitle, 18, 14)
-	m.drawHeaderStatus(screen, w)
 
 	switch m.page {
 	case menuPageMain:
@@ -1003,84 +1045,149 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		m.drawBT(screen, w, h)
 	case menuPageOSK:
 		m.drawOSK(screen, w, h)
-	case menuPageUpdateConfirm:
-		m.drawUpdateConfirm(screen, w, h)
 	case menuPageGameSettings:
 		m.drawGameSettings(screen, w, h)
-	case menuPageSavestates:
-		m.drawSavestates(screen, w, h)
 	case menuPageAccounts:
 		m.drawAccounts(screen, w, h)
 	}
 
-	// Footer bar
-	vector.FillRect(screen, 0, float32(h-34), float32(w), 34, colSurface, false)
-	vector.FillRect(screen, 0, float32(h-35), float32(w), 1, colBorder, false)
-
-	footer := "A: Select   B: Back   Menu: Close"
-	switch m.page {
-	case menuPageOSK:
-		footer = "A: Type   B: Del/Back   Y: Layer   X: Cancel   Start: OK"
-	case menuPageUpdateConfirm:
-		footer = "A: Confirm   B: Cancel"
-	case menuPageGameSettings:
-		footer = "L/R: Change   X: Default   B: Back"
-	case menuPageSavestates:
-		footer = "A: Save/Load   X: Delete   B: Back"
-	case menuPageAccounts:
-		footer = "A: Edit   B: Back"
-	}
+	// Contextual key hints below the card; a transient status message takes
+	// the hints' place while set.
 	if st := m.getStatus(); st != "" {
-		footer = st
+		drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.text})
+	} else {
+		drawKeyHints(screen, 24, h-52, m.footerHints())
 	}
-	ebitenutil.DebugPrintAt(screen, footer, 18, h-24)
+
+	m.osd.draw(screen)
 }
 
-func (m *Menu) drawHeaderStatus(screen *ebiten.Image, w int) {
-	var parts []string
-	if m.wifi != nil {
-		if st := m.wifi.State(); st.ConnectedSSID != "" {
-			parts = append(parts, "WiFi")
-		}
+// cardTitle is the heading drawn on the modal card.
+func (m *Menu) cardTitle() string {
+	switch m.page {
+	case menuPageWiFi:
+		return "Wi-Fi"
+	case menuPageBT:
+		return "Bluetooth"
+	case menuPageOSK:
+		return m.oskReq.heading
+	case menuPageGameSettings:
+		return "Core Settings"
+	case menuPageAccounts:
+		return "Online Accounts"
 	}
-	if m.bt != nil {
-		for _, d := range m.bt.State().Devices {
-			if d.Connected {
-				parts = append(parts, "BT")
-				break
-			}
-		}
+	if m.inGame {
+		return "Paused · " + m.title
 	}
-	if m.platform != nil {
-		bat := m.platform.State().Battery
-		if bat.Percent >= 0 {
-			chg := ""
-			if bat.Charging {
-				chg = "+"
-			}
-			parts = append(parts, fmt.Sprintf("%d%%%s", bat.Percent, chg))
-		}
+	return m.title
+}
+
+// footerHints returns the contextual key hints for the current context.
+func (m *Menu) footerHints() []KeyHint {
+	switch m.page {
+	case menuPageOSK:
+		return []KeyHint{{"A", "Type"}, {"B", "Cancel"}, {"Y", "Layer"}, {"X", "Close"}}
+	case menuPageGameSettings:
+		return []KeyHint{{"◀▶", "Change"}, {"X", "Default"}, {"B", "Back"}}
+	case menuPageAccounts:
+		return []KeyHint{{"A", "Edit"}, {"B", "Back"}}
+	case menuPageWiFi, menuPageBT:
+		return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Toggle"}}
 	}
-	if len(parts) == 0 {
-		return
+	if m.inGame {
+		return []KeyHint{{"A", "Select"}, {"B", "Resume"}, {"◀▶", "Change"}}
 	}
-	drawTextRight(screen, strings.Join(parts, "  "), w-18, 14)
+	return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Change"}}
+}
+
+// cardHeaderH is the title band height of the modal card: heading plus
+// divider. cardBottomPad is the card's lower padding; page contentH values
+// include it.
+const (
+	cardHeaderH   = 56
+	cardBottomPad = 16
+)
+
+// menuCardRect computes the centered modal card for a content height
+// (including the bottom pad).
+func menuCardRect(w, h, cardW, contentH int) image.Rectangle {
+	cardH := min(cardHeaderH+contentH, h-92)
+	x := (w - cardW) / 2
+	y := (h - cardH) / 2
+	return image.Rect(x, y, x+cardW, y+cardH)
+}
+
+// drawCard draws the modal shell — dimmed backdrop, floating panel, heading
+// and divider — and returns the content rect the page renders into.
+func (m *Menu) drawCard(screen *ebiten.Image, w, h int, cardW, contentH int) image.Rectangle {
+	r := menuCardRect(w, h, cardW, contentH)
+	drawModal(screen, r)
+	drawText(screen, m.cardTitle(), float64(r.Min.X+20), float64(r.Min.Y+12),
+		TextOptions{Size: textTitle, Weight: weightSemiBold})
+	drawSurface(screen, image.Rect(r.Min.X+20, r.Min.Y+cardHeaderH-12, r.Max.X-20, r.Min.Y+cardHeaderH-11),
+		SurfaceOptions{Radius: 0, Fill: theme.border})
+	return image.Rect(r.Min.X+20, r.Min.Y+cardHeaderH, r.Max.X-20, r.Max.Y-cardBottomPad)
+}
+
+// pitchRow is the row pitch inside card lists; rows are 40 tall.
+const pitchRow = 46
+
+// rowRect returns the rect of card row i.
+func rowRect(content image.Rectangle, i int) image.Rectangle {
+	return image.Rect(content.Min.X, content.Min.Y+i*pitchRow, content.Max.X, content.Min.Y+i*pitchRow+40)
 }
 
 func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
 	items := m.mainItems()
-	y := 60
+
+	// In-game rows sit on a tighter 40px pitch below the save-state strip so
+	// the whole pause menu fits one card; launcher rows use the roomy 46px.
+	const pitch, rowH = 46, 40
+	if m.inGame {
+		contentH := stateStripHeight + (len(items)-1)*40 + rowH + cardBottomPad
+		content := m.drawCard(screen, w, h, 420, contentH)
+		rowsY := m.drawStateStrip(screen, content)
+		for i, it := range items {
+			drawRow(screen, image.Rect(content.Min.X, rowsY+i*40, content.Max.X, rowsY+i*40+rowH-4), RowOptions{
+				Label:       it.label,
+				Value:       it.value,
+				Stepper:     it.stepper,
+				Selected:    m.cursor == i,
+				Chevron:     it.id != mainItemQuitGame,
+				Destructive: it.id == mainItemQuitGame,
+			})
+		}
+		return
+	}
+
+	content := m.drawCard(screen, w, h, 420, (len(items)-1)*pitch+rowH+cardBottomPad)
 	for i, it := range items {
-		drawRow(screen, w, y+i*42, i == m.cursor, it.label, it.value)
+		drawRow(screen, image.Rect(content.Min.X, content.Min.Y+i*pitch, content.Max.X, content.Min.Y+i*pitch+rowH), RowOptions{
+			Label:       it.label,
+			Value:       it.value,
+			Stepper:     it.stepper,
+			Selected:    m.cursor == i,
+			Chevron:     it.id != mainItemQuitGame,
+			Destructive: it.id == mainItemQuitGame,
+		})
 	}
 }
 
 func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 	if m.wifi == nil {
-		ebitenutil.DebugPrintAt(screen, "Wi-Fi unavailable", 20, 64)
+		content := m.drawCard(screen, w, h, 420, 40)
+		drawText(screen, "Wi-Fi unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
+			TextOptions{Size: textBody, Color: theme.textMuted})
 		return
 	}
 	st := m.wifi.State()
+
+	rows := 1
+	if st.Powered {
+		rows += len(st.Networks)
+	}
+	content := m.drawCard(screen, w, h, 420, rows*pitchRow+cardBottomPad)
+
 	toggleVal := "Off"
 	if st.Powered {
 		toggleVal = "On"
@@ -1088,12 +1195,12 @@ func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 	if st.Scanning {
 		toggleVal = "On (Scanning...)"
 	}
-	drawRow(screen, w, 58, m.cursor == 0, "Wi-Fi", toggleVal)
+	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Wi-Fi", Value: toggleVal, Selected: m.cursor == 0, Chevron: true})
 
 	if !st.Powered {
 		return
 	}
-	start, maxRows := scrollWindow(m.cursor-1, h-145, 40)
+	start, maxRows := scrollWindow(m.cursor-1, content.Dy()-pitchRow, pitchRow)
 	for i := start; i < len(st.Networks) && i-start < maxRows; i++ {
 		n := st.Networks[i]
 		lock := "[*]"
@@ -1109,16 +1216,27 @@ func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 		case n.Known:
 			right = "Saved  " + right
 		}
-		drawRow(screen, w, 106+(i-start)*40, m.cursor == i+1, n.SSID, right)
+		drawRow(screen, rowRect(content, 1+i-start), RowOptions{
+			Label: n.SSID, Value: right, Selected: m.cursor == i+1, Chevron: true,
+		})
 	}
 }
 
 func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 	if m.bt == nil {
-		ebitenutil.DebugPrintAt(screen, "Bluetooth unavailable", 20, 64)
+		content := m.drawCard(screen, w, h, 420, 40)
+		drawText(screen, "Bluetooth unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
+			TextOptions{Size: textBody, Color: theme.textMuted})
 		return
 	}
 	st := m.bt.State()
+
+	rows := 1
+	if st.Powered {
+		rows += len(st.Devices)
+	}
+	content := m.drawCard(screen, w, h, 420, rows*pitchRow+cardBottomPad)
+
 	toggleVal := "Off"
 	if st.Powered {
 		toggleVal = "On"
@@ -1126,12 +1244,12 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 			toggleVal = "On (Scanning...)"
 		}
 	}
-	drawRow(screen, w, 58, m.cursor == 0, "Bluetooth", toggleVal)
+	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Bluetooth", Value: toggleVal, Selected: m.cursor == 0, Chevron: true})
 
 	if !st.Powered {
 		return
 	}
-	start, maxRows := scrollWindow(m.cursor-1, h-145, 40)
+	start, maxRows := scrollWindow(m.cursor-1, content.Dy()-pitchRow, pitchRow)
 	for i := start; i < len(st.Devices) && i-start < maxRows; i++ {
 		d := st.Devices[i]
 		right := d.Kind.String()
@@ -1143,39 +1261,55 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 		case d.Paired:
 			right = d.Kind.String() + " | Paired"
 		}
-		drawRow(screen, w, 106+(i-start)*40, m.cursor == i+1, d.Name, right)
+		drawRow(screen, rowRect(content, 1+i-start), RowOptions{
+			Label: d.Name, Value: right, Selected: m.cursor == i+1, Chevron: true,
+		})
 	}
 }
 
-func (m *Menu) drawOSK(screen *ebiten.Image, w, _ int) {
-	m.kb.draw(screen, w, m.oskReq.masked)
+func (m *Menu) drawOSK(screen *ebiten.Image, w, h int) {
+	// Card sized for the keyboard: field, gap, and four keycap rows.
+	const (
+		oskCardW = 520
+		oskH     = 40 + 14 + 4*42 + 3*8 // field + gap + keycap grid
+	)
+	content := m.drawCard(screen, w, h, oskCardW, oskH+cardBottomPad)
+	m.kb.draw(screen, content, m.oskReq.masked)
 }
 
-func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, _ int) {
+func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, h int) {
 	info := m.getPendingUpdate()
 
 	msg := "A new testing release is available."
 	if info != nil {
 		msg = fmt.Sprintf("Testing build ready for %s (%.1f MB)", info.Board, float64(info.AssetSize)/(1024*1024))
 	}
-	ebitenutil.DebugPrintAt(screen, msg, 20, 64)
-	drawRow(screen, w, 100, m.cursor == 0, "Install & Reboot", "")
-	drawRow(screen, w, 142, m.cursor == 1, "Cancel", "")
+	drawDialog(screen, DialogOptions{
+		Title:    "System Update",
+		Subtitle: msg,
+		Actions:  []string{"Install & Reboot", "Cancel"},
+		Selected: m.cursor,
+	})
 }
 
 func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
 	if len(m.gsItems) == 0 {
-		ebitenutil.DebugPrintAt(screen, "No core options", 20, 64)
+		content := m.drawCard(screen, w, h, 420, 40)
+		drawText(screen, "No core options", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
+			TextOptions{Size: textBody, Color: theme.textMuted})
 		return
 	}
-	start, maxRows := scrollWindow(m.cursor, h-145, 40)
+	content := m.drawCard(screen, w, h, 420, min(len(m.gsItems), 6)*pitchRow+cardBottomPad)
+	start, maxRows := scrollWindow(m.cursor, content.Dy(), pitchRow)
 	for i := start; i < len(m.gsItems) && i-start < maxRows; i++ {
 		opt := m.gsItems[i]
 		value := choiceLabel(opt, opt.Value)
 		if opt.Value != opt.Default {
 			value += " *"
 		}
-		drawRow(screen, w, 58+(i-start)*40, m.cursor == i, opt.Label, value)
+		drawRow(screen, image.Rect(content.Min.X, content.Min.Y+(i-start)*pitchRow, content.Max.X, content.Min.Y+(i-start)*pitchRow+40), RowOptions{
+			Label: opt.Label, Value: value, Selected: m.cursor == i,
+		})
 	}
 }
 

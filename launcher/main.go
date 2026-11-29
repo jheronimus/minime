@@ -3,9 +3,11 @@ package main
 import (
 	"errors"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -24,15 +26,19 @@ type app struct {
 	repeater buttonRepeater
 	osd      osd
 	showFPS  bool
+
+	// Bluetooth toast: last observed count of connected devices.
+	btConnected int
 }
 
-// launchPrompt is the Onion-style Continue / Start over chooser shown when a
-// game with existing savestates is launched.
+// launchPrompt is the resume / start-over prompt shown when a game with an
+// existing savestate is launched (mockup 06).
 type launchPrompt struct {
 	req    *LaunchRequest
 	title  string
-	slot   int // savestate slot Continue restores
-	cursor int // 0 = Continue, 1 = Start over
+	slot   int       // savestate slot Resume restores
+	saved  time.Time // when that slot was written
+	cursor int       // 0 = Resume, 1 = Start Over
 
 	thumb *ebiten.Image
 }
@@ -45,7 +51,7 @@ func newLaunchPrompt(req *LaunchRequest, saveDir string) *launchPrompt {
 	if newest == nil {
 		return nil
 	}
-	p := &launchPrompt{req: req, title: title, slot: newest.Slot}
+	p := &launchPrompt{req: req, title: title, slot: newest.Slot, saved: newest.ModTime}
 	if img, err := decodeImageFile(thumbnailPath(saveDir, title, newest.Slot)); err == nil {
 		p.thumb = ebiten.NewImageFromImage(img)
 	}
@@ -134,7 +140,13 @@ func (a *app) pollGlobalHotkeys() {
 				if a.platform != nil {
 					a.platform.AdjustVolume(ev == HotkeyVolumeUp)
 					hotkeyDebug("volume -> %d", a.platform.Volume())
-					a.osd.show("Volume", a.platform.Volume(), 100)
+					a.osd.show(NoticeOptions{
+						Icon:      IconVolume,
+						Title:     "Volume",
+						Value:     a.platform.Volume(),
+						Max:       100,
+						Placement: noticeTopLeft,
+					})
 					if a.session != nil {
 						a.session.SetOutputVolume(a.platform.Volume())
 					}
@@ -143,13 +155,13 @@ func (a *app) pollGlobalHotkeys() {
 				if a.platform != nil {
 					a.platform.AdjustBrightness(true)
 					hotkeyDebug("brightness -> %d", a.platform.Brightness())
-					a.osd.show("Brightness", a.platform.Brightness(), a.platform.State().MaxBrightness)
+					a.osd.show(a.brightnessNotice())
 				}
 			case HotkeyBrightnessDown:
 				if a.platform != nil {
 					a.platform.AdjustBrightness(false)
 					hotkeyDebug("brightness -> %d", a.platform.Brightness())
-					a.osd.show("Brightness", a.platform.Brightness(), a.platform.State().MaxBrightness)
+					a.osd.show(a.brightnessNotice())
 				}
 			case HotkeyPowerSuspend:
 				if a.platform != nil {
@@ -168,8 +180,36 @@ func (a *app) pollGlobalHotkeys() {
 	}
 }
 
+// pollBluetoothToast raises the "Bluetooth Connected" toast (mockup 04,
+// system) when a device newly connects. bt.State() is a cached snapshot, so
+// the per-tick poll is cheap.
+func (a *app) pollBluetoothToast() {
+	if a.menu == nil || a.menu.bt == nil {
+		return
+	}
+	connected := 0
+	var subtitle string
+	for _, d := range a.menu.bt.State().Devices {
+		if d.Connected {
+			connected++
+			subtitle = fmt.Sprintf("%s · %s", d.Name, d.Kind.String())
+		}
+	}
+	if connected > a.btConnected {
+		a.osd.show(NoticeOptions{
+			Icon:      IconBluetooth,
+			Tint:      noticeNeutral,
+			Title:     "Bluetooth Connected",
+			Subtitle:  subtitle,
+			Placement: noticeTopLeft,
+		})
+	}
+	a.btConnected = connected
+}
+
 func (a *app) Update() error {
 	a.pollGlobalHotkeys()
+	a.pollBluetoothToast()
 
 	if a.menu != nil && a.menu.IsOpen() {
 		switch a.menu.Update() {
@@ -208,7 +248,7 @@ func (a *app) Update() error {
 	return nil
 }
 
-// updatePrompt routes the Continue / Start over chooser input.
+// updatePrompt routes the Resume / Start Over chooser input.
 func (a *app) updatePrompt() {
 	var mask uint32
 	if a.input != nil {
@@ -217,7 +257,7 @@ func (a *app) updatePrompt() {
 	pressed := a.repeater.poll(mask) // edge-only: no auto-repeat dirs
 
 	switch {
-	case pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0:
+	case pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0:
 		a.prompt.cursor = 1 - a.prompt.cursor
 	case pressed&(1<<DeviceIDJoypadB) != 0:
 		a.prompt = nil // back to the browser without launching
@@ -233,52 +273,109 @@ func (a *app) updatePrompt() {
 }
 
 func (a *app) Draw(screen *ebiten.Image) {
-	switch {
-	case a.menu != nil && a.menu.IsOpen():
-		a.menu.Draw(screen)
-	case a.session != nil:
+	// Base screen: the paused/running game, else the launcher carousel.
+	if a.session != nil {
 		a.session.Draw(screen)
-	case a.prompt != nil:
-		a.drawPrompt(screen)
-	default:
+	} else {
 		a.browser.Draw(screen)
 	}
+
+	// Overlays: resume prompt and menu float over the dimmed base.
+	if a.prompt != nil {
+		a.drawPrompt(screen)
+	}
+	if a.menu != nil && a.menu.IsOpen() {
+		a.menu.Draw(screen)
+	}
+
+	// Launcher chrome: status bar on every launcher-context screen.
+	if a.session == nil {
+		a.drawLauncherChrome(screen)
+	}
+
 	if a.showFPS {
 		drawFPSOverlay(screen)
 	}
 	a.osd.draw(screen)
 }
 
-// drawPrompt renders the Onion-style Continue / Start over chooser.
+// drawLauncherChrome renders the launcher status bar (mockup 01): Wi-Fi,
+// Bluetooth, battery and clock at the top-right. Gameplay frames don't show
+// launcher chrome.
+func (a *app) drawLauncherChrome(screen *ebiten.Image) {
+	var s StatusBar
+	if a.menu != nil {
+		if a.menu.wifi != nil {
+			s.WiFi = a.menu.wifi.State().ConnectedSSID != ""
+		}
+		if a.menu.bt != nil {
+			for _, d := range a.menu.bt.State().Devices {
+				if d.Connected {
+					s.Bluetooth = true
+					break
+				}
+			}
+		}
+	}
+	if a.platform != nil {
+		bat := a.platform.State().Battery
+		s.Battery = bat.Percent
+		s.Charging = bat.Charging
+	}
+	s.Time = time.Now().Format("15:04")
+	drawStatusBar(screen, screen.Bounds().Dx(), s)
+}
+
+// brightnessNotice builds the brightness OSD pill at the current level.
+func (a *app) brightnessNotice() NoticeOptions {
+	return NoticeOptions{
+		Icon:      IconSun,
+		Title:     "Brightness",
+		Value:     a.platform.Brightness(),
+		Max:       a.platform.State().MaxBrightness,
+		Placement: noticeTopRight,
+	}
+}
+
+// drawPrompt renders the resume prompt (mockup 06): the saved frame with its
+// badge above the Resume / Start Over actions.
 func (a *app) drawPrompt(screen *ebiten.Image) {
 	p := a.prompt
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
-	screen.Fill(colBg)
 
-	drawTextCentered(screen, p.title, w/2, 24)
+	const (
+		cardW  = 360
+		thumbH = 190
+		pitch  = 44
+	)
+	cardH := 20 + thumbH + 16 + 2*pitch + 20
+	x := (w - cardW) / 2
+	y := (h - cardH) / 2
+	drawModal(screen, image.Rect(x, y, x+cardW, y+cardH))
 
-	cardW, cardH := w*2/5, h/2
-	gap := w / 10
-	y := h/2 - cardH/2
-	for i := range 2 {
-		x := w/2 - cardW - gap/2 + i*(cardW+gap)
-		border := colBorder
-		if p.cursor == i {
-			border = colAccent
-		}
-		drawPanel(screen, x, y, cardW, cardH, 3, colSurface, border)
+	drawThumbnail(screen, image.Rect(x+20, y+20, x+cardW-20, y+20+thumbH), ThumbnailOptions{
+		Image:   p.thumb,
+		Emblem:  p.thumb == nil,
+		Title:   p.title,
+		Badge:   fmt.Sprintf("Saved %s · Slot %d", relativeTime(p.saved), p.slot+1),
+		Scrim:   true,
+		Focused: true,
+		Filter:  ebiten.FilterNearest,
+	})
 
-		if i == 0 {
-			if p.thumb != nil {
-				drawImageFit(screen, p.thumb, x+8, y+8, cardW-16, cardH-16, ebiten.FilterNearest, 0)
-			}
-			drawTextCentered(screen, "Continue", x+cardW/2, y+cardH+14)
-		} else {
-			drawTextCentered(screen, "Start over", x+cardW/2, y+cardH+14)
-		}
+	ay := y + 20 + thumbH + 16
+	for i, label := range []string{"Resume", "Start Over"} {
+		drawRow(screen, image.Rect(x+20, ay, x+cardW-20, ay+40), RowOptions{
+			Label:    label,
+			Centered: true,
+			Large:    true,
+			Filled:   true,
+			Selected: p.cursor == i,
+		})
+		ay += pitch
 	}
 
-	drawTextCentered(screen, "B: Back   A: Go", w/2, h-30)
+	drawKeyHints(screen, 24, h-52, []KeyHint{{"A", "Confirm"}, {"B", "Cancel"}})
 }
 
 func (a *app) Layout(w, h int) (int, int) {
@@ -317,6 +414,7 @@ func main() {
 	}
 
 	settings := NewSettingsStore(DefaultSettingsPath())
+	useTheme(interfaceThemes[themeIndexByName(settings.Snapshot().InterfaceTheme)].theme)
 
 	platform := NewPlatformService()
 	platform.BindSettings(settings)
