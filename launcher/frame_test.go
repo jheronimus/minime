@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image/color"
 	"image/png"
 	"os"
@@ -694,4 +695,38 @@ func TestGambatteSavestateRoundTrip(t *testing.T) {
 	if !bytes.Equal(saved, session.latestFrame.RGBA) {
 		t.Fatal("restored frame does not match the saved frame")
 	}
+}
+
+func TestReadStateFileRejectsHugeSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "game.st0")
+	payload := make([]byte, stateHeaderSize+16)
+	copy(payload, stateMagic)
+	payload[4] = stateVersion
+	binary.LittleEndian.PutUint32(payload[8:12], 0xFFFFFFFF) // ~4 GB
+	if err := os.WriteFile(path, payload, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readStateFile(path); err == nil {
+		t.Fatal("corrupt savestate with huge declared size accepted")
+	}
+}
+
+func TestRewindBufferAfterClose(t *testing.T) {
+	core := &stubCore{state: make([]byte, 4096)}
+	rw := NewRewindBuffer(core)
+	rw.Close()
+
+	// A Capture racing Close must return instead of panicking or blocking
+	// forever, and a second Close must not panic.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rw.Capture()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Capture blocked forever after Close")
+	}
+	rw.Close()
 }
