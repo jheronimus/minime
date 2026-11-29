@@ -22,6 +22,7 @@ type app struct {
 	prompt   *launchPrompt
 	settings *SettingsStore
 	repeater buttonRepeater
+	osd      osd
 	showFPS  bool
 }
 
@@ -133,6 +134,7 @@ func (a *app) pollGlobalHotkeys() {
 				if a.platform != nil {
 					a.platform.AdjustVolume(ev == HotkeyVolumeUp)
 					hotkeyDebug("volume -> %d", a.platform.Volume())
+					a.osd.show("Volume", a.platform.Volume(), 100)
 					if a.session != nil {
 						a.session.SetOutputVolume(a.platform.Volume())
 					}
@@ -141,11 +143,13 @@ func (a *app) pollGlobalHotkeys() {
 				if a.platform != nil {
 					a.platform.AdjustBrightness(true)
 					hotkeyDebug("brightness -> %d", a.platform.Brightness())
+					a.osd.show("Brightness", a.platform.Brightness(), a.platform.State().MaxBrightness)
 				}
 			case HotkeyBrightnessDown:
 				if a.platform != nil {
 					a.platform.AdjustBrightness(false)
 					hotkeyDebug("brightness -> %d", a.platform.Brightness())
+					a.osd.show("Brightness", a.platform.Brightness(), a.platform.State().MaxBrightness)
 				}
 			case HotkeyPowerSuspend:
 				if a.platform != nil {
@@ -242,6 +246,7 @@ func (a *app) Draw(screen *ebiten.Image) {
 	if a.showFPS {
 		drawFPSOverlay(screen)
 	}
+	a.osd.draw(screen)
 }
 
 // drawPrompt renders the Onion-style Continue / Start over chooser.

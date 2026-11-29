@@ -139,3 +139,32 @@ func TestDecodeFirstImage(t *testing.T) {
 		t.Fatal("missing file returned an image")
 	}
 }
+
+func TestOSDVisibility(t *testing.T) {
+	now := time.Unix(0, 0)
+	o := osd{now: func() time.Time { return now }}
+
+	// The zero value renders nothing.
+	if o.visible() {
+		t.Fatal("zero-value osd visible")
+	}
+
+	// show opens a visibility window; it closes after osdVisibleFor.
+	o.show("Volume", 50, 100)
+	if !o.visible() {
+		t.Fatal("osd not visible after show")
+	}
+	now = now.Add(osdVisibleFor)
+	if o.visible() {
+		t.Fatal("osd still visible past the window")
+	}
+
+	// Showing again after expiry reopens the window.
+	o.show("Brightness", 7, 10)
+	if !o.visible() {
+		t.Fatal("osd not visible after re-show")
+	}
+	if o.label != "Brightness" || o.value != 7 || o.max != 10 {
+		t.Fatalf("osd fields = %q %d/%d", o.label, o.value, o.max)
+	}
+}
