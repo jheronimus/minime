@@ -8,7 +8,7 @@ import (
 
 func TestSettingsSnapshotIsDeepCopy(t *testing.T) {
 	store := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	store.Update(func(s *Settings) {
+	_ = store.Update(func(s *Settings) {
 		s.CoreOptions = map[string]map[string]string{
 			"gambatte": {"mode": "ON"},
 		}
@@ -24,7 +24,7 @@ func TestSettingsSnapshotIsDeepCopy(t *testing.T) {
 	// Store writes mutate the inner map in place (SetOption-style), so a
 	// snapshot taken beforehand must stay untouched.
 	snap = store.Snapshot()
-	store.Update(func(s *Settings) {
+	_ = store.Update(func(s *Settings) {
 		s.CoreOptions["gambatte"]["mode"] = "changed"
 	})
 	if got := snap.CoreOptions["gambatte"]["mode"]; got != "ON" {
@@ -37,7 +37,7 @@ func TestSettingsSnapshotIsDeepCopy(t *testing.T) {
 // the shared-map hazard if Snapshot ever stops cloning.
 func TestSettingsSnapshotConcurrentUpdate(t *testing.T) {
 	store := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	store.Update(func(s *Settings) {
+	_ = store.Update(func(s *Settings) {
 		s.CoreOptions = map[string]map[string]string{"core": {}}
 	})
 
@@ -58,7 +58,7 @@ func TestSettingsSnapshotConcurrentUpdate(t *testing.T) {
 		writers.Go(func() {
 			key := string(rune('a' + i))
 			for range 200 {
-				store.Update(func(s *Settings) {
+				_ = store.Update(func(s *Settings) {
 					s.CoreOptions["core"][key] = "v"
 				})
 			}

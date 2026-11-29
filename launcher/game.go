@@ -420,7 +420,7 @@ func (s *GameSession) SetOption(key, value string) {
 	s.coreOptions[key] = value
 	s.optionsChanged = true
 	if s.settings != nil {
-		s.settings.Update(func(cfg *Settings) {
+		_ = s.settings.Update(func(cfg *Settings) {
 			if cfg.CoreOptions == nil {
 				cfg.CoreOptions = make(map[string]map[string]string)
 			}
@@ -448,7 +448,7 @@ func (s *GameSession) ResetOption(key string) {
 		}
 	}
 	if s.settings != nil {
-		s.settings.Update(func(cfg *Settings) {
+		_ = s.settings.Update(func(cfg *Settings) {
 			if overrides := cfg.CoreOptions[s.coreName]; overrides != nil {
 				delete(overrides, key)
 			}

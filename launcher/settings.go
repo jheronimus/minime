@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -41,7 +42,9 @@ func DefaultSettingsPath() string {
 func NewSettingsStore(path string) *SettingsStore {
 	s := &SettingsStore{path: path}
 	if raw, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(raw, &s.data)
+		if err := json.Unmarshal(raw, &s.data); err != nil {
+			fmt.Fprintf(os.Stderr, "settings: corrupt %s, using defaults: %v\n", path, err)
+		}
 	}
 	return s
 }
@@ -62,21 +65,27 @@ func (s *SettingsStore) Snapshot() Settings {
 }
 
 // Update mutates settings under the lock and persists them atomically.
-func (s *SettingsStore) Update(fn func(*Settings)) {
+// The error is returned so callers can surface lost saves; ignoring it means
+// user settings silently vanish.
+func (s *SettingsStore) Update(fn func(*Settings)) error {
 	s.mu.Lock()
 	fn(&s.data)
 	data, err := json.MarshalIndent(s.data, "", "  ")
 	path := s.path
 	s.mu.Unlock()
-	if err != nil || path == "" {
-		return
+	if err != nil {
+		return fmt.Errorf("marshal settings: %w", err)
+	}
+	if path == "" {
+		return nil
 	}
 
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return
+		return fmt.Errorf("create settings dir: %w", err)
 	}
 	if err := writeFileAtomic(path, append(data, '\n'), 0644); err != nil {
-		return
+		return fmt.Errorf("write settings: %w", err)
 	}
+	return nil
 }

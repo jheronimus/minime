@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"runtime"
 	"slices"
 	"sync"
@@ -33,6 +32,10 @@ type WiFiState struct {
 	ConnectingPath dbus.ObjectPath
 	Networks       []WiFiNetwork
 }
+
+// ErrPassphraseRequired is returned by Connect when a secured network needs a
+// passphrase the caller did not provide.
+var ErrPassphraseRequired = errors.New("passphrase required")
 
 // WiFiBackend abstracts iwd for Linux D-Bus and desktop/test simulation.
 type WiFiBackend interface {
@@ -433,7 +436,7 @@ func (s *stubWiFi) PrewarmScan() {}
 
 func (s *stubWiFi) Connect(net WiFiNetwork, passphrase string) error {
 	if net.Type != "open" && !net.Known && passphrase == "" {
-		return fmt.Errorf("passphrase required")
+		return ErrPassphraseRequired
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
