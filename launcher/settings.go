@@ -17,6 +17,11 @@ type Settings struct {
 	// CoreOptions maps core name → option key → value override applied to every
 	// game run with that core. Missing keys fall back to the core's default.
 	CoreOptions map[string]map[string]string `json:"core_options,omitempty"`
+
+	// ScreenScraper account used by the background art scraper. A nil pointer
+	// means the account was never configured.
+	ScreenscraperUser     *string `json:"screenscraper_user,omitempty"`
+	ScreenscraperPassword *string `json:"screenscraper_password,omitempty"`
 }
 
 // SettingsStore loads and atomically persists Settings to disk.

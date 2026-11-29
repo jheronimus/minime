@@ -33,6 +33,7 @@ const (
 	menuPageOSK
 	menuPageUpdateConfirm
 	menuPageGameSettings
+	menuPageAccounts
 )
 
 // Menu is the single context-aware full-screen overlay for both system and in-game settings.
@@ -44,6 +45,10 @@ type Menu struct {
 
 	// coreOpts exposes the running core's options; nil when no game runs.
 	coreOpts CoreOptionsBackend
+
+	// accounts powers the Online accounts page; nil until bound.
+	settings *SettingsStore
+	scraper  *Scraper
 
 	open   bool
 	inGame bool
@@ -67,7 +72,7 @@ type Menu struct {
 	pendingUpdate *UpdateInfo
 
 	// Virtual keyboard state
-	oskNet    WiFiNetwork
+	oskReq    oskRequest
 	oskText   []rune
 	oskLayer  int // 0=lower, 1=upper, 2=symbols
 	oskRow    int
@@ -89,6 +94,23 @@ type CoreOptionsBackend interface {
 // SetCoreOptions binds (or clears) the running core's options backend.
 func (m *Menu) SetCoreOptions(b CoreOptionsBackend) {
 	m.coreOpts = b
+}
+
+// BindAccounts connects the Online accounts page to persistent settings and
+// the background art scraper. Optional; the page is inert until bound.
+func (m *Menu) BindAccounts(settings *SettingsStore, scraper *Scraper) {
+	m.settings = settings
+	m.scraper = scraper
+}
+
+// oskRequest describes one prompt shown on the on-screen keyboard page.
+type oskRequest struct {
+	heading string   // shown in the header bar
+	initial string   // prefilled text; OK without edits keeps it
+	masked  bool     // hide typed characters (passwords)
+	status  string   // status message shown on entry
+	back    menuPage // page returned to on cancel
+	submit  func(value string)
 }
 
 // NewMenu constructs the unified menu controller.
@@ -157,12 +179,6 @@ func (m *Menu) isBusy() bool {
 func (m *Menu) backToMain() {
 	m.page = menuPageMain
 	m.cursor = 0
-	m.setStatus("")
-}
-
-// backToWiFi returns from the OSK to the Wi-Fi page, keeping the cursor on the network.
-func (m *Menu) backToWiFi() {
-	m.page = menuPageWiFi
 	m.setStatus("")
 }
 
@@ -242,6 +258,8 @@ func (m *Menu) Update() MenuAction {
 		return m.updateConfirm(pressed)
 	case menuPageGameSettings:
 		return m.updateGameSettings(pressed)
+	case menuPageAccounts:
+		return m.updateAccounts(pressed)
 	}
 	return MenuActionNone
 }
@@ -255,6 +273,7 @@ const (
 	mainItemBT
 	mainItemUpdate
 	mainItemQuitGame
+	mainItemAccounts
 )
 
 type mainItem struct {
@@ -309,7 +328,20 @@ func (m *Menu) mainItems() []mainItem {
 		{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
 		{id: mainItemBT, label: "Bluetooth", value: btVal},
 		{id: mainItemUpdate, label: "Update"},
+		{id: mainItemAccounts, label: "Online accounts", value: m.accountsValue()},
 	}
+}
+
+// accountsValue summarizes the stored ScreenScraper account for the main menu.
+func (m *Menu) accountsValue() string {
+	if m.settings == nil {
+		return "N/A"
+	}
+	st := m.settings.Snapshot()
+	if st.ScreenscraperUser != nil && *st.ScreenscraperUser != "" {
+		return *st.ScreenscraperUser
+	}
+	return "Not set"
 }
 
 func (m *Menu) updateMain(pressed uint32) MenuAction {
@@ -342,12 +374,108 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 			m.enterBT()
 		case mainItemUpdate:
 			m.startUpdateCheck()
+		case mainItemAccounts:
+			m.enterAccounts()
 		case mainItemQuitGame:
 			m.Close()
 			return MenuActionQuitGame
 		}
 	}
 	return MenuActionNone
+}
+
+// --- Online Accounts ---
+
+func (m *Menu) enterAccounts() {
+	if m.settings == nil {
+		m.setStatus("Accounts unavailable")
+		return
+	}
+	m.page = menuPageAccounts
+	m.cursor = 0
+	m.setStatus("")
+}
+
+func (m *Menu) updateAccounts(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.backToMain()
+		return MenuActionNone
+	}
+	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
+		m.cursor--
+	}
+	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.cursor < 1 {
+		m.cursor++
+	}
+	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
+		st := m.settings.Snapshot()
+		if m.cursor == 0 {
+			m.openOSK(oskRequest{
+				heading: "ScreenScraper Login",
+				initial: stringDeref(st.ScreenscraperUser),
+				back:    menuPageAccounts,
+				submit:  m.saveScreenscraperUser,
+			})
+		} else {
+			m.openOSK(oskRequest{
+				heading: "ScreenScraper Password",
+				initial: stringDeref(st.ScreenscraperPassword),
+				masked:  true,
+				back:    menuPageAccounts,
+				submit:  m.saveScreenscraperPassword,
+			})
+		}
+	}
+	return MenuActionNone
+}
+
+func (m *Menu) saveScreenscraperUser(v string) {
+	m.settings.Update(func(s *Settings) {
+		s.ScreenscraperUser = new(v)
+	})
+	m.setStatus("Saved")
+	if m.scraper != nil {
+		m.scraper.Nudge()
+	}
+}
+
+func (m *Menu) saveScreenscraperPassword(v string) {
+	m.settings.Update(func(s *Settings) {
+		s.ScreenscraperPassword = new(v)
+	})
+	m.setStatus("Saved")
+	if m.scraper != nil {
+		m.scraper.Nudge()
+	}
+}
+
+// stringDeref dereferences an optional settings string for display.
+func stringDeref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func (m *Menu) drawAccounts(screen *ebiten.Image, w, h int) {
+	if m.settings == nil {
+		ebitenutil.DebugPrintAt(screen, "Accounts unavailable", 20, 64)
+		return
+	}
+	st := m.settings.Snapshot()
+
+	user := "Not set"
+	if u := stringDeref(st.ScreenscraperUser); u != "" {
+		user = u
+	}
+	pass := "Not set"
+	if p := stringDeref(st.ScreenscraperPassword); p != "" {
+		pass = strings.Repeat("*", min(len(p), 20))
+	}
+
+	m.drawRow(screen, w, 58, m.cursor == 0, "ScreenScraper Login", user)
+	m.drawRow(screen, w, 100, m.cursor == 1, "ScreenScraper Password", pass)
+	ebitenutil.DebugPrintAt(screen, "Game art is scraped automatically while online.", 20, 160)
 }
 
 func (m *Menu) enterWiFi() {
@@ -424,10 +552,23 @@ func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 		if net.Known || net.Type == "open" {
 			m.connectWiFi(net, "")
 		} else {
-			m.openOSK(net, "")
+			m.openOSK(m.wifiOSK(net, ""))
 		}
 	}
 	return MenuActionNone
+}
+
+// wifiOSK builds the keyboard prompt for joining a Wi-Fi network.
+func (m *Menu) wifiOSK(net WiFiNetwork, status string) oskRequest {
+	return oskRequest{
+		heading: "Password: " + net.SSID,
+		masked:  true,
+		status:  status,
+		back:    menuPageWiFi,
+		submit: func(pass string) {
+			m.connectWiFi(net, pass)
+		},
+	}
 }
 
 func (m *Menu) connectWiFi(net WiFiNetwork, passphrase string) {
@@ -438,7 +579,7 @@ func (m *Menu) connectWiFi(net WiFiNetwork, passphrase string) {
 			return
 		}
 		if errors.Is(err, ErrWrongPassphrase) {
-			m.openOSK(net, "Wrong passphrase")
+			m.openOSK(m.wifiOSK(net, "Wrong passphrase"))
 			return
 		}
 		// Silently drop stale/unavailable network and refresh scan.
@@ -539,14 +680,14 @@ var oskLayers = [3][][]string{
 	},
 }
 
-func (m *Menu) openOSK(net WiFiNetwork, status string) {
-	m.oskNet = net
-	m.oskText = nil
+func (m *Menu) openOSK(req oskRequest) {
+	m.oskReq = req
+	m.oskText = []rune(req.initial)
 	m.oskLayer = 0
 	m.oskRow = 1
 	m.oskCol = 0
 	m.page = menuPageOSK
-	m.setStatus(status)
+	m.setStatus(req.status)
 }
 
 // clampOSKCursor keeps the row/col within the bounds of the current keyboard layer.
@@ -588,14 +729,14 @@ func (m *Menu) updateOSK(pressed uint32) MenuAction {
 	m.clampOSKCursor()
 
 	if pressed&(1<<DeviceIDJoypadX) != 0 {
-		m.backToWiFi() // X: Cancel
+		m.page = m.oskReq.back // X: Cancel
 		return MenuActionNone
 	}
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		if len(m.oskText) > 0 {
 			m.oskText = m.oskText[:len(m.oskText)-1]
 		} else {
-			m.backToWiFi()
+			m.page = m.oskReq.back
 		}
 		return MenuActionNone
 	}
@@ -634,14 +775,19 @@ func (m *Menu) updateOSK(pressed uint32) MenuAction {
 }
 
 func (m *Menu) submitOSK() {
-	pass := string(m.oskText)
-	if pass == "" {
-		m.setStatus("Passphrase cannot be empty")
-		return
+	text := string(m.oskText)
+	if text == "" {
+		if m.oskReq.initial == "" {
+			m.setStatus("Value cannot be empty")
+			return
+		}
+		// OK without edits keeps the prefilled value.
+		text = m.oskReq.initial
 	}
-	net := m.oskNet
-	m.page = menuPageWiFi
-	m.connectWiFi(net, pass)
+	m.page = m.oskReq.back
+	if submit := m.oskReq.submit; submit != nil {
+		submit(text)
+	}
 }
 
 // --- System Update Flow ---
@@ -822,11 +968,13 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 	case menuPageBT:
 		headerTitle = "Bluetooth"
 	case menuPageOSK:
-		headerTitle = "Password: " + m.oskNet.SSID
+		headerTitle = m.oskReq.heading
 	case menuPageUpdateConfirm:
 		headerTitle = "System Update"
 	case menuPageGameSettings:
 		headerTitle = "Game Settings"
+	case menuPageAccounts:
+		headerTitle = "Online Accounts"
 	}
 	ebitenutil.DebugPrintAt(screen, headerTitle, 18, 14)
 	m.drawHeaderStatus(screen, w)
@@ -844,6 +992,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		m.drawUpdateConfirm(screen, w, h)
 	case menuPageGameSettings:
 		m.drawGameSettings(screen, w, h)
+	case menuPageAccounts:
+		m.drawAccounts(screen, w, h)
 	}
 
 	// Footer bar
@@ -858,6 +1008,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		footer = "A: Confirm   B: Cancel"
 	case menuPageGameSettings:
 		footer = "L/R: Change   X: Default   B: Back"
+	case menuPageAccounts:
+		footer = "A: Edit   B: Back"
 	}
 	if st := m.getStatus(); st != "" {
 		footer = st
@@ -997,21 +1149,22 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 }
 
 func (m *Menu) drawOSK(screen *ebiten.Image, w, _ int) {
-	// Masked input box (reveals last typed char for 700ms)
+	// Input box: masked prompts hide characters, revealing only the last
+	// typed one for 700ms.
 	vector.FillRect(screen, 20, 56, float32(w-40), 34, colSurface, false)
 	vector.StrokeRect(screen, 20, 56, float32(w-40), 34, 1, colBorder, false)
 
-	var masked strings.Builder
+	var input strings.Builder
 	showLast := time.Since(m.oskLastAt) < 700*time.Millisecond
 	for i, r := range m.oskText {
-		if showLast && i == len(m.oskText)-1 {
-			masked.WriteRune(r)
+		if !m.oskReq.masked || (showLast && i == len(m.oskText)-1) {
+			input.WriteRune(r)
 		} else {
-			masked.WriteByte('*')
+			input.WriteByte('*')
 		}
 	}
-	masked.WriteByte('_')
-	ebitenutil.DebugPrintAt(screen, masked.String(), 30, 66)
+	input.WriteByte('_')
+	ebitenutil.DebugPrintAt(screen, input.String(), 30, 66)
 
 	rows := oskLayers[m.oskLayer]
 	startY := 106
