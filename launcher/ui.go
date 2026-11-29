@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"os"
+	"strings"
 	"time"
 
 	_ "image/jpeg"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
+	"github.com/hajimehoshi/ebiten/v2/inpututil"
 	"github.com/hajimehoshi/ebiten/v2/vector"
 )
 
@@ -205,4 +207,184 @@ func decodeFirstImage(paths []string) image.Image {
 func drawFPSOverlay(screen *ebiten.Image) {
 	vector.FillRect(screen, 8, 6, 84, 18, color.RGBA{0, 0, 0, 180}, false)
 	ebitenutil.DebugPrintAt(screen, fmt.Sprintf("FPS: %.1f", ebiten.ActualFPS()), 12, 8)
+}
+
+// --- On-screen keyboard ---
+
+// oskEvent tells the host what the keyboard did this poll.
+type oskEvent uint8
+
+const (
+	oskNone   oskEvent = iota // typing happened; keep the prompt open
+	oskSubmit                 // OK or Start: the host takes the text
+	oskCancel                 // X, or backspace on empty text: close the prompt
+)
+
+// oskLayers covers all 95 printable ASCII chars (0x20..0x7E) in three layers.
+var oskLayers = [3][][]string{
+	// Layer 0: lowercase QWERTY
+	{
+		{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+		{"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"},
+		{"a", "s", "d", "f", "g", "h", "j", "k", "l", "BS"},
+		{"SHF", "z", "x", "c", "v", "b", "n", "m", "123", "SPC", "OK"},
+	},
+	// Layer 1: uppercase QWERTY
+	{
+		{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+		{"Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"},
+		{"A", "S", "D", "F", "G", "H", "J", "K", "L", "BS"},
+		{"shf", "Z", "X", "C", "V", "B", "N", "M", "123", "SPC", "OK"},
+	},
+	// Layer 2: symbols (covers all remaining printable ASCII symbols)
+	{
+		{"!", "@", "#", "$", "%", "^", "&", "*", "(", ")"},
+		{"-", "_", "=", "+", "[", "]", "{", "}", "\\", "|"},
+		{";", ":", "'", "\"", ",", ".", "<", ">", "/", "?"},
+		{"`", "~", "abc", "SPC", "BS", "OK"},
+	},
+}
+
+// osk is the on-screen keyboard widget: a 3-layer QWERTY with a 2D cursor
+// and a text buffer. The host owns what happens to submitted text.
+type osk struct {
+	buf    []rune
+	layer  int // 0=lower, 1=upper, 2=symbols
+	row    int
+	col    int
+	lastAt time.Time // last typed rune, drives the masked reveal
+}
+
+// open starts a fresh entry prefilled with initial.
+func (k *osk) open(initial string) {
+	k.buf = []rune(initial)
+	k.layer = 0
+	k.row = 1
+	k.col = 0
+}
+
+// text returns the current buffer.
+func (k *osk) text() string { return string(k.buf) }
+
+// clamp keeps the row/col within the bounds of the current keyboard layer.
+func (k *osk) clamp() {
+	rows := oskLayers[k.layer]
+	k.row = min(k.row, len(rows)-1)
+	k.col = min(k.col, len(rows[k.row])-1)
+}
+
+// update processes one input poll, including desktop physical-keyboard input.
+func (k *osk) update(pressed uint32) oskEvent {
+	for _, r := range ebiten.AppendInputChars(nil) {
+		if r >= 0x20 && r <= 0x7E {
+			k.buf = append(k.buf, r)
+			k.lastAt = time.Now()
+		}
+	}
+	if inpututil.IsKeyJustPressed(ebiten.KeyBackspace) && len(k.buf) > 0 {
+		k.buf = k.buf[:len(k.buf)-1]
+	}
+
+	rows := oskLayers[k.layer]
+	if pressed&(1<<DeviceIDJoypadUp) != 0 && k.row > 0 {
+		k.row--
+	}
+	if pressed&(1<<DeviceIDJoypadDown) != 0 && k.row < len(rows)-1 {
+		k.row++
+	}
+	if pressed&(1<<DeviceIDJoypadLeft) != 0 && k.col > 0 {
+		k.col--
+	}
+	if pressed&(1<<DeviceIDJoypadRight) != 0 && k.col < len(rows[k.row])-1 {
+		k.col++
+	}
+
+	if pressed&(1<<DeviceIDJoypadY) != 0 {
+		k.layer = (k.layer + 1) % len(oskLayers)
+	}
+	k.clamp()
+
+	if pressed&(1<<DeviceIDJoypadX) != 0 {
+		return oskCancel
+	}
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		if len(k.buf) > 0 {
+			k.buf = k.buf[:len(k.buf)-1]
+			return oskNone
+		}
+		return oskCancel
+	}
+	if pressed&(1<<DeviceIDJoypadStart) != 0 {
+		return oskSubmit
+	}
+
+	if pressed&(1<<DeviceIDJoypadA) != 0 {
+		key := rows[k.row][k.col]
+		switch key {
+		case "BS":
+			if len(k.buf) > 0 {
+				k.buf = k.buf[:len(k.buf)-1]
+			}
+		case "SPC":
+			k.buf = append(k.buf, ' ')
+			k.lastAt = time.Now()
+		case "SHF":
+			k.layer = 1
+		case "shf", "abc":
+			k.layer = 0
+		case "123":
+			k.layer = 2
+		case "OK":
+			return oskSubmit
+		default:
+			for _, r := range key {
+				k.buf = append(k.buf, r)
+				k.lastAt = time.Now()
+			}
+		}
+		k.clamp()
+	}
+	return oskNone
+}
+
+// draw renders the input box and key grid. masked prompts hide characters,
+// revealing only the last typed one for 700ms.
+func (k *osk) draw(screen *ebiten.Image, w int, masked bool) {
+	drawPanel(screen, 20, 56, w-40, 34, 1, colSurface, colBorder)
+
+	var input strings.Builder
+	showLast := time.Since(k.lastAt) < 700*time.Millisecond
+	for i, r := range k.buf {
+		if !masked || (showLast && i == len(k.buf)-1) {
+			input.WriteRune(r)
+		} else {
+			input.WriteByte('*')
+		}
+	}
+	input.WriteByte('_')
+	ebitenutil.DebugPrintAt(screen, input.String(), 30, 66)
+
+	rows := oskLayers[k.layer]
+	const (
+		startY = 106
+		rowH   = 42
+	)
+	for rIdx, row := range rows {
+		cols := len(row)
+		keyW := (w - 40 - (cols-1)*6) / cols
+		for cIdx, label := range row {
+			x := 20 + cIdx*(keyW+6)
+			y := startY + rIdx*(rowH+6)
+			bg := colSurface
+			selected := rIdx == k.row && cIdx == k.col
+			if selected {
+				bg = colSelected
+			}
+			vector.FillRect(screen, float32(x), float32(y), float32(keyW), float32(rowH), bg, false)
+			if selected {
+				vector.StrokeRect(screen, float32(x), float32(y), float32(keyW), float32(rowH), 2, colAccent, false)
+			}
+			drawTextCentered(screen, label, x+keyW/2, y+13)
+		}
+	}
 }

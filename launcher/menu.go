@@ -11,7 +11,6 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
-	"github.com/hajimehoshi/ebiten/v2/inpututil"
 	"github.com/hajimehoshi/ebiten/v2/vector"
 )
 
@@ -76,13 +75,9 @@ type Menu struct {
 	busy          bool
 	pendingUpdate *UpdateInfo
 
-	// Virtual keyboard state
-	oskReq    oskRequest
-	oskText   []rune
-	oskLayer  int // 0=lower, 1=upper, 2=symbols
-	oskRow    int
-	oskCol    int
-	oskLastAt time.Time
+	// Virtual keyboard: widget state lives in ui.go, the request is menu flow.
+	oskReq oskRequest
+	kb     osk
 
 	// Game settings page snapshot, refreshed on entry and after each edit
 	gsItems []CoreOption
@@ -631,128 +626,27 @@ func (m *Menu) updateBT(pressed uint32) MenuAction {
 	return MenuActionNone
 }
 
-// --- Virtual Keyboard (all 95 printable ASCII chars 0x20..0x7E) ---
-
-var oskLayers = [3][][]string{
-	// Layer 0: lowercase QWERTY
-	{
-		{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
-		{"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"},
-		{"a", "s", "d", "f", "g", "h", "j", "k", "l", "BS"},
-		{"SHF", "z", "x", "c", "v", "b", "n", "m", "123", "SPC", "OK"},
-	},
-	// Layer 1: uppercase QWERTY
-	{
-		{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
-		{"Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"},
-		{"A", "S", "D", "F", "G", "H", "J", "K", "L", "BS"},
-		{"shf", "Z", "X", "C", "V", "B", "N", "M", "123", "SPC", "OK"},
-	},
-	// Layer 2: symbols (covers all remaining printable ASCII symbols)
-	{
-		{"!", "@", "#", "$", "%", "^", "&", "*", "(", ")"},
-		{"-", "_", "=", "+", "[", "]", "{", "}", "\\", "|"},
-		{";", ":", "'", "\"", ",", ".", "<", ">", "/", "?"},
-		{"`", "~", "abc", "SPC", "BS", "OK"},
-	},
-}
+// --- Virtual Keyboard ---
 
 func (m *Menu) openOSK(req oskRequest) {
 	m.oskReq = req
-	m.oskText = []rune(req.initial)
-	m.oskLayer = 0
-	m.oskRow = 1
-	m.oskCol = 0
+	m.kb.open(req.initial)
 	m.page = menuPageOSK
 	m.setStatus(req.status)
 }
 
-// clampOSKCursor keeps the row/col within the bounds of the current keyboard layer.
-func (m *Menu) clampOSKCursor() {
-	rows := oskLayers[m.oskLayer]
-	m.oskRow = min(m.oskRow, len(rows)-1)
-	m.oskCol = min(m.oskCol, len(rows[m.oskRow])-1)
-}
-
 func (m *Menu) updateOSK(pressed uint32) MenuAction {
-	// Desktop/simulator physical keyboard support
-	for _, r := range ebiten.AppendInputChars(nil) {
-		if r >= 0x20 && r <= 0x7E {
-			m.oskText = append(m.oskText, r)
-			m.oskLastAt = time.Now()
-		}
-	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyBackspace) && len(m.oskText) > 0 {
-		m.oskText = m.oskText[:len(m.oskText)-1]
-	}
-
-	rows := oskLayers[m.oskLayer]
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.oskRow > 0 {
-		m.oskRow--
-	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.oskRow < len(rows)-1 {
-		m.oskRow++
-	}
-	if pressed&(1<<DeviceIDJoypadLeft) != 0 && m.oskCol > 0 {
-		m.oskCol--
-	}
-	if pressed&(1<<DeviceIDJoypadRight) != 0 && m.oskCol < len(rows[m.oskRow])-1 {
-		m.oskCol++
-	}
-
-	if pressed&(1<<DeviceIDJoypadY) != 0 {
-		m.oskLayer = (m.oskLayer + 1) % len(oskLayers)
-	}
-	m.clampOSKCursor()
-
-	if pressed&(1<<DeviceIDJoypadX) != 0 {
-		m.page = m.oskReq.back // X: Cancel
-		return MenuActionNone
-	}
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		if len(m.oskText) > 0 {
-			m.oskText = m.oskText[:len(m.oskText)-1]
-		} else {
-			m.page = m.oskReq.back
-		}
-		return MenuActionNone
-	}
-	if pressed&(1<<DeviceIDJoypadStart) != 0 {
+	switch m.kb.update(pressed) {
+	case oskCancel:
+		m.page = m.oskReq.back
+	case oskSubmit:
 		m.submitOSK()
-		return MenuActionNone
-	}
-
-	if pressed&(1<<DeviceIDJoypadA) != 0 {
-		key := rows[m.oskRow][m.oskCol]
-		switch key {
-		case "BS":
-			if len(m.oskText) > 0 {
-				m.oskText = m.oskText[:len(m.oskText)-1]
-			}
-		case "SPC":
-			m.oskText = append(m.oskText, ' ')
-			m.oskLastAt = time.Now()
-		case "SHF":
-			m.oskLayer = 1
-		case "shf", "abc":
-			m.oskLayer = 0
-		case "123":
-			m.oskLayer = 2
-		case "OK":
-			m.submitOSK()
-		default:
-			for _, r := range key {
-				m.oskText = append(m.oskText, r)
-				m.oskLastAt = time.Now()
-			}
-		}
-		m.clampOSKCursor()
 	}
 	return MenuActionNone
 }
 
 func (m *Menu) submitOSK() {
-	text := string(m.oskText)
+	text := m.kb.text()
 	if text == "" {
 		if m.oskReq.initial == "" {
 			m.setStatus("Value cannot be empty")
@@ -1234,44 +1128,7 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 }
 
 func (m *Menu) drawOSK(screen *ebiten.Image, w, _ int) {
-	// Input box: masked prompts hide characters, revealing only the last
-	// typed one for 700ms.
-	vector.FillRect(screen, 20, 56, float32(w-40), 34, colSurface, false)
-	vector.StrokeRect(screen, 20, 56, float32(w-40), 34, 1, colBorder, false)
-
-	var input strings.Builder
-	showLast := time.Since(m.oskLastAt) < 700*time.Millisecond
-	for i, r := range m.oskText {
-		if !m.oskReq.masked || (showLast && i == len(m.oskText)-1) {
-			input.WriteRune(r)
-		} else {
-			input.WriteByte('*')
-		}
-	}
-	input.WriteByte('_')
-	ebitenutil.DebugPrintAt(screen, input.String(), 30, 66)
-
-	rows := oskLayers[m.oskLayer]
-	startY := 106
-	rowH := 42
-	for rIdx, row := range rows {
-		cols := len(row)
-		keyW := (w - 40 - (cols-1)*6) / cols
-		for cIdx, label := range row {
-			x := 20 + cIdx*(keyW+6)
-			y := startY + rIdx*(rowH+6)
-			bg := colSurface
-			if rIdx == m.oskRow && cIdx == m.oskCol {
-				bg = colSelected
-			}
-			vector.FillRect(screen, float32(x), float32(y), float32(keyW), float32(rowH), bg, false)
-			if rIdx == m.oskRow && cIdx == m.oskCol {
-				vector.StrokeRect(screen, float32(x), float32(y), float32(keyW), float32(rowH), 2, colAccent, false)
-			}
-			tx := x + (keyW-len(label)*6)/2
-			ebitenutil.DebugPrintAt(screen, label, tx, y+13)
-		}
-	}
+	m.kb.draw(screen, w, m.oskReq.masked)
 }
 
 func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, _ int) {
