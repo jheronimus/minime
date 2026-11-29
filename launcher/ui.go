@@ -1,25 +1,29 @@
-// ui.go holds the shared UI element library: theme, text drawing, input
-// repeat and cursor helpers, and the row/panel/dots/image-fit widgets.
-// menu.go, browser.go and the launch prompt compose these elements into
-// layouts; no screen defines its own.
+// ui.go holds the shared UI element library: theme, Nunito text, Lucide
+// icons, rounded surfaces, game-media cards, menu rows, OSD notices, dialogs,
+// and the status bar / key hint chrome. menu.go, browser.go and the launch
+// prompt compose these elements into layouts; no screen defines its own.
 package main
 
 import (
 	"bytes"
+	"embed"
 	"fmt"
 	"image"
 	"image/color"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	_ "image/jpeg"
 	_ "image/png"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
+	textv2 "github.com/hajimehoshi/ebiten/v2/text/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
+	"github.com/srwiley/oksvg"
+	"github.com/srwiley/rasterx"
 )
 
 // Default window size used when the display cannot be probed (desktop,
@@ -29,30 +33,1132 @@ const (
 	defaultHeight = 480
 )
 
-// Theme palette shared by every screen.
+// --- Theme ---
+
+// Theme is one named Interface palette. Every element reads colors from the
+// active theme, so switching is a single useTheme call.
+type Theme struct {
+	bg           color.RGBA // canvas behind everything
+	surface      color.RGBA // cards, pills, dialogs
+	surfaceMuted color.RGBA // secondary pills, tracks, keycaps
+	border       color.RGBA
+	text         color.RGBA
+	textMuted    color.RGBA
+	accent       color.RGBA // DMG pink
+	onAccent     color.RGBA
+	scrim        color.RGBA // backdrop dim behind modals
+	shadow       color.RGBA // drop-shadow tint under floating surfaces
+}
+
+// Palette from the design doc: DMG-inspired warm neutrals with magenta-pink.
 var (
-	colBg       = color.RGBA{16, 16, 20, 255}
-	colSurface  = color.RGBA{28, 29, 36, 255}
-	colSelected = color.RGBA{48, 72, 112, 255}
-	colAccent   = color.RGBA{96, 180, 255, 255}
-	colBorder   = color.RGBA{50, 52, 62, 255}
+	dmgTheme = Theme{
+		bg:           color.RGBA{0xED, 0xEB, 0xE4, 0xFF},
+		surface:      color.RGBA{0xFA, 0xF9, 0xF5, 0xFF},
+		surfaceMuted: color.RGBA{0xE8, 0xE5, 0xDB, 0xFF},
+		border:       color.RGBA{0xD8, 0xD5, 0xC9, 0xFF},
+		text:         color.RGBA{0x1E, 0x1E, 0x1C, 0xFF},
+		textMuted:    color.RGBA{0x8C, 0x8A, 0x80, 0xFF},
+		accent:       color.RGBA{0xBA, 0x29, 0x6C, 0xFF},
+		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
+		scrim:        color.RGBA{0x18, 0x16, 0x14, 0x7E},
+		shadow:       color.RGBA{0x1E, 0x1E, 0x1C, 0x30},
+	}
+	lightTheme = Theme{
+		bg:           color.RGBA{0xF5, 0xF6, 0xF8, 0xFF},
+		surface:      color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
+		surfaceMuted: color.RGBA{0xEC, 0xEE, 0xF1, 0xFF},
+		border:       color.RGBA{0xE3, 0xE6, 0xEA, 0xFF},
+		text:         color.RGBA{0x17, 0x18, 0x1C, 0xFF},
+		textMuted:    color.RGBA{0x87, 0x8E, 0x98, 0xFF},
+		accent:       color.RGBA{0xBA, 0x29, 0x6C, 0xFF},
+		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
+		scrim:        color.RGBA{0x10, 0x10, 0x14, 0x7E},
+		shadow:       color.RGBA{0x17, 0x18, 0x1C, 0x30},
+	}
+	darkTheme = Theme{
+		bg:           color.RGBA{0x14, 0x14, 0x12, 0xFF},
+		surface:      color.RGBA{0x1F, 0x1E, 0x1B, 0xFF},
+		surfaceMuted: color.RGBA{0x2C, 0x2B, 0x27, 0xFF},
+		border:       color.RGBA{0x3B, 0x39, 0x33, 0xFF},
+		text:         color.RGBA{0xF0, 0xEE, 0xE4, 0xFF},
+		textMuted:    color.RGBA{0x9B, 0x98, 0x8C, 0xFF},
+		accent:       color.RGBA{0xBA, 0x29, 0x6C, 0xFF},
+		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
+		scrim:        color.RGBA{0x00, 0x00, 0x00, 0x8C},
+		shadow:       color.RGBA{0x00, 0x00, 0x00, 0x3C},
+	}
 )
 
-// The debug font renders 6px per ASCII character; textWidth is the one place
-// that assumption lives.
-const textCharW = 6
+// theme is the single active palette; screens never hardcode colors.
+var theme = dmgTheme
 
-func textWidth(s string) int { return len(s) * textCharW }
+// useTheme switches the active Interface palette.
+func useTheme(t Theme) { theme = t }
 
-// drawTextCentered draws s horizontally centered on centerX.
-func drawTextCentered(screen *ebiten.Image, s string, centerX, y int) {
-	ebitenutil.DebugPrintAt(screen, s, centerX-textWidth(s)/2, y)
+// interfaceThemes lists the palettes offered by the Interface row, in cycling
+// order. The first entry is the default.
+var interfaceThemes = []struct {
+	name  string // settings + row value
+	theme Theme
+}{
+	{"DMG", dmgTheme},
+	{"Light", lightTheme},
+	{"Dark", darkTheme},
 }
 
-// drawTextRight draws s with its right edge at rightX.
-func drawTextRight(screen *ebiten.Image, s string, rightX, y int) {
-	ebitenutil.DebugPrintAt(screen, s, rightX-textWidth(s), y)
+// themeIndexByName returns the interfaceThemes index for a persisted theme
+// name, defaulting to the first palette for unknown or empty names.
+func themeIndexByName(name string) int {
+	for i, t := range interfaceThemes {
+		if t.name == name {
+			return i
+		}
+	}
+	return 0
 }
+
+// --- Text ---
+
+//go:embed fonts/Nunito.ttf
+var fontTTF []byte
+
+// fontSource lazily parses the embedded Nunito variable font.
+var fontSource = sync.OnceValue(func() *textv2.GoTextFaceSource {
+	src, err := textv2.NewGoTextFaceSource(bytes.NewReader(fontTTF))
+	if err != nil {
+		panic("ui: parsing embedded Nunito font: " + err.Error())
+	}
+	return src
+})
+
+// tagWght selects the weight axis of the variable font.
+const tagWght = textv2.Tag(0x77676874) // 'wght'
+
+// Font weights.
+const (
+	weightRegular  = 400
+	weightSemiBold = 600
+	weightBold     = 700
+)
+
+// Named text sizes, tuned for 640x480.
+const (
+	textTitle = 18.0
+	textBody  = 14.0
+	textSmall = 12.5
+	textTiny  = 11.0
+)
+
+type textAlign uint8
+
+const (
+	alignLeft textAlign = iota
+	alignCenter
+	alignRight
+)
+
+// TextOptions styles one drawText call. Zero fields fall back to body-size,
+// regular-weight theme text.
+type TextOptions struct {
+	Size   float64
+	Weight float64
+	Color  color.RGBA
+	Align  textAlign
+}
+
+func textFace(size, weight float64) *textv2.GoTextFace {
+	face := &textv2.GoTextFace{Source: fontSource(), Size: size}
+	face.SetVariation(tagWght, float32(weight))
+	return face
+}
+
+// textWidth returns the rendered width of s.
+func textWidth(s string, size, weight float64) float64 {
+	w, _ := textv2.Measure(s, textFace(size, weight), 0)
+	return w
+}
+
+// textHeight returns the rendered line height of s.
+func textHeight(s string, size, weight float64) float64 {
+	_, h := textv2.Measure(s, textFace(size, weight), 0)
+	return h
+}
+
+// drawText draws s anchored horizontally at x per the align option, with the
+// line-box top at y.
+func drawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
+	if o.Size == 0 {
+		o.Size = textBody
+	}
+	if o.Weight == 0 {
+		o.Weight = weightRegular
+	}
+	clr := o.Color
+	if clr == (color.RGBA{}) {
+		clr = theme.text
+	}
+	face := textFace(o.Size, o.Weight)
+	opts := &textv2.DrawOptions{}
+	opts.GeoM.Translate(x, y)
+	opts.ColorScale.ScaleWithColor(clr)
+	switch o.Align {
+	case alignCenter:
+		opts.PrimaryAlign = textv2.AlignCenter
+	case alignRight:
+		opts.PrimaryAlign = textv2.AlignEnd
+	}
+	textv2.Draw(dst, s, face, opts)
+}
+
+// vcenterY returns the line-box top y that vertically centers size/weight
+// text in a boxH tall band starting at y.
+func vcenterY(y, boxH int, size, weight float64) int {
+	return y + (boxH-int(textHeight("Ay", size, weight)))/2
+}
+
+// --- Surfaces ---
+
+// Corner radii shared across the design. radiusPill selects the stadium
+// (fully-rounded) shape used by rows, pills and toasts.
+const (
+	radiusPill   float32 = -1
+	radiusPanel  float32 = 12
+	radiusCard   float32 = 16
+	radiusThumb  float32 = 8
+	radiusKeycap float32 = 10
+)
+
+// SurfaceOptions styles one rounded surface. A Fill with alpha 0 skips the
+// fill; BorderW 0 skips the outline.
+type SurfaceOptions struct {
+	Radius  float32
+	Fill    color.RGBA
+	Border  color.RGBA
+	BorderW float32
+	Shadow  bool
+}
+
+// drawSurface fills and/or outlines a rounded rectangle.
+func drawSurface(dst *ebiten.Image, r image.Rectangle, o SurfaceOptions) {
+	if o.Shadow {
+		drawShadow(dst, r, o.Radius)
+	}
+	if r.Dx() <= 0 || r.Dy() <= 0 {
+		return
+	}
+	radius := o.Radius
+	if radius == radiusPill {
+		radius = float32(r.Dy()) / 2
+	}
+	path := roundedPath(float32(r.Min.X), float32(r.Min.Y), float32(r.Dx()), float32(r.Dy()), radius)
+	if o.Fill.A > 0 {
+		var cs ebiten.ColorScale
+		cs.ScaleWithColor(o.Fill)
+		vector.FillPath(dst, path, &vector.FillOptions{}, &vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
+	}
+	if o.BorderW > 0 && o.Border.A > 0 {
+		var cs ebiten.ColorScale
+		cs.ScaleWithColor(o.Border)
+		vector.StrokePath(dst, path, &vector.StrokeOptions{Width: o.BorderW, LineJoin: vector.LineJoinRound}, &vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
+	}
+}
+
+// roundedPath traces a closed rounded rectangle.
+func roundedPath(x, y, w, h, radius float32) *vector.Path {
+	radius = min(radius, w/2, h/2)
+	p := &vector.Path{}
+	p.MoveTo(x+radius, y)
+	p.LineTo(x+w-radius, y)
+	p.ArcTo(x+w, y, x+w, y+radius, radius)
+	p.LineTo(x+w, y+h-radius)
+	p.ArcTo(x+w, y+h, x+w-radius, y+h, radius)
+	p.LineTo(x+radius, y+h)
+	p.ArcTo(x, y+h, x, y+h-radius, radius)
+	p.LineTo(x, y+radius)
+	p.ArcTo(x, y, x+radius, y, radius)
+	p.Close()
+	return p
+}
+
+// drawShadow paints a soft drop shadow under r as three inset fills with
+// decreasing reach and increasing opacity. Only surfaces that request it pay
+// for it — rows inside panels draw without shadows.
+func drawShadow(dst *ebiten.Image, r image.Rectangle, radius float32) {
+	if r.Dx() <= 0 || r.Dy() <= 0 {
+		return
+	}
+	layer := func(grow, dy, alpha float32) {
+		clr := color.RGBA{theme.shadow.R, theme.shadow.G, theme.shadow.B,
+			uint8(float32(theme.shadow.A) * alpha)}
+		p := roundedPath(float32(r.Min.X)-grow, float32(r.Min.Y)-grow+dy,
+			float32(r.Dx())+grow*2, float32(r.Dy())+grow*2, radius+grow)
+		var cs ebiten.ColorScale
+		cs.ScaleWithColor(clr)
+		vector.FillPath(dst, p, &vector.FillOptions{}, &vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
+	}
+	layer(10, 5, 0.30)
+	layer(6, 3, 0.45)
+	layer(3, 1, 0.65)
+}
+
+// roundedMask caches the white rounded-rect alpha mask used to clip images to
+// their card corners (BlendDestinationIn).
+var roundedMasks = map[[3]int]*ebiten.Image{}
+
+func roundedMask(w, h int, radius float32) *ebiten.Image {
+	key := [3]int{w, h, int(radius * 4)}
+	if m, ok := roundedMasks[key]; ok {
+		return m
+	}
+	m := ebiten.NewImage(w, h)
+	var cs ebiten.ColorScale
+	cs.ScaleWithColor(color.RGBA{255, 255, 255, 255})
+	vector.FillPath(m, roundedPath(0, 0, float32(w), float32(h), radius),
+		&vector.FillOptions{}, &vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
+	roundedMasks[key] = m
+	return m
+}
+
+// gradientSprite caches a 1px-wide vertical gradient, stretched over the
+// target box at draw time.
+var gradientSprites = map[[2]uint32]*ebiten.Image{}
+
+func gradientSprite(top, bottom color.RGBA) *ebiten.Image {
+	pack := func(c color.RGBA) uint32 {
+		return uint32(c.R)<<24 | uint32(c.G)<<16 | uint32(c.B)<<8 | uint32(c.A)
+	}
+	key := [2]uint32{pack(top), pack(bottom)}
+	if g, ok := gradientSprites[key]; ok {
+		return g
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, 1, 256))
+	for y := range 256 {
+		lerp := func(a, b uint8) uint8 {
+			return uint8(int(a) + (int(b)-int(a))*y/255)
+		}
+		img.Set(0, y, color.RGBA{lerp(top.R, bottom.R), lerp(top.G, bottom.G), lerp(top.B, bottom.B), lerp(top.A, bottom.A)})
+	}
+	sprite := ebiten.NewImageFromImage(img)
+	gradientSprites[key] = sprite
+	return sprite
+}
+
+// drawImageRounded draws src scaled per fit into r, clipped to a rounded rect.
+// Renderings are cached per source+box; drawing runs every frame,
+// rasterization once.
+type roundedKey struct {
+	src    *ebiten.Image
+	w, h   int
+	radius float32
+	fit    imageFit
+	filter ebiten.Filter
+	scrim  bool
+}
+
+var roundedImages = map[roundedKey]*ebiten.Image{}
+
+func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit imageFit, filter ebiten.Filter, radius float32, scrim bool) {
+	key := roundedKey{src, r.Dx(), r.Dy(), radius, fit, filter, scrim}
+	content, ok := roundedImages[key]
+	if !ok {
+		content = ebiten.NewImage(r.Dx(), r.Dy())
+		b := src.Bounds()
+		var scale float64
+		var dx, dy int
+		if fit == fitCover {
+			scale, dx, dy = coverRect(b.Dx(), b.Dy(), r.Dx(), r.Dy())
+		} else {
+			scale, dx, dy = fitRect(b.Dx(), b.Dy(), r.Dx(), r.Dy())
+		}
+		opts := &ebiten.DrawImageOptions{Filter: filter}
+		opts.GeoM.Scale(scale, scale)
+		opts.GeoM.Translate(float64(dx), float64(dy))
+		content.DrawImage(src, opts)
+		if scrim {
+			opts = &ebiten.DrawImageOptions{}
+			opts.GeoM.Scale(float64(r.Dx()), float64(r.Dy())/2)
+			opts.GeoM.Translate(0, float64(r.Dy())/2)
+			content.DrawImage(scrimSprite(), opts)
+		}
+		content.DrawImage(roundedMask(r.Dx(), r.Dy(), radius), &ebiten.DrawImageOptions{Blend: ebiten.BlendDestinationIn})
+		roundedImages[key] = content
+		if len(roundedImages) > 64 {
+			clear(roundedImages)
+		}
+	}
+	opts := &ebiten.DrawImageOptions{}
+	opts.GeoM.Translate(float64(r.Min.X), float64(r.Min.Y))
+	dst.DrawImage(content, opts)
+}
+
+// scrimSprite is the bottom fade used over card artwork.
+func scrimSprite() *ebiten.Image {
+	return gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 210})
+}
+
+// pearlSprite is the placeholder-card gradient.
+func pearlSprite() *ebiten.Image {
+	return gradientSprite(color.RGBA{0xF7, 0xF6, 0xF2, 0xFF}, color.RGBA{0xEA, 0xE7, 0xDD, 0xFF})
+}
+
+// --- Icons ---
+
+//go:embed icons
+var iconFS embed.FS
+
+// IconName names one vendored Lucide glyph (plus the hand-drawn cartridge
+// emblem).
+type IconName string
+
+const (
+	IconWifi               IconName = "wifi"
+	IconWifiOff            IconName = "wifi-off"
+	IconBluetooth          IconName = "bluetooth"
+	IconBluetoothOff       IconName = "bluetooth-off"
+	IconBluetoothConnected IconName = "bluetooth-connected"
+	IconBattery            IconName = "battery"
+	IconBatteryLow         IconName = "battery-low"
+	IconBatteryMedium      IconName = "battery-medium"
+	IconBatteryFull        IconName = "battery-full"
+	IconBatteryCharging    IconName = "battery-charging"
+	IconVolume             IconName = "volume-2"
+	IconSun                IconName = "sun-medium"
+	IconChevronLeft        IconName = "chevron-left"
+	IconChevronRight       IconName = "chevron-right"
+	IconChevronDown        IconName = "chevron-down"
+	IconBookmark           IconName = "bookmark"
+	IconTrophy             IconName = "trophy"
+	IconCheck              IconName = "check"
+	IconCartridge          IconName = "cartridge"
+)
+
+// batteryIcon picks the status-bar battery glyph for a charge level.
+func batteryIcon(percent int, charging bool) IconName {
+	if charging {
+		return IconBatteryCharging
+	}
+	switch {
+	case percent < 15:
+		return IconBattery
+	case percent < 45:
+		return IconBatteryLow
+	case percent < 80:
+		return IconBatteryMedium
+	default:
+		return IconBatteryFull
+	}
+}
+
+// IconOptions styles one drawIcon call; a zero Color falls back to theme.text.
+type IconOptions struct {
+	Color color.RGBA
+}
+
+type iconKey struct {
+	name IconName
+	size int
+}
+
+var iconSprites = map[iconKey]*ebiten.Image{}
+
+// iconSprite rasterizes one Lucide SVG at size×size as white-on-transparent
+// glyphs, tinted at draw time so themes never re-rasterize.
+func iconSprite(name IconName, size int) *ebiten.Image {
+	if img, ok := iconSprites[iconKey{name, size}]; ok {
+		return img
+	}
+	data, err := iconFS.ReadFile("icons/" + string(name) + ".svg")
+	if err != nil {
+		return nil // unknown glyph: draw nothing
+	}
+	icon, err := oksvg.ReadReplacingCurrentColor(bytes.NewReader(data), "#FFFFFF")
+	if err != nil {
+		return nil
+	}
+	icon.SetTarget(0, 0, float64(size), float64(size))
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	sc := rasterx.NewScannerGV(size, size, img, img.Bounds())
+	icon.Draw(rasterx.NewDasher(size, size, sc), 1)
+	sprite := ebiten.NewImageFromImage(img)
+	iconSprites[iconKey{name, size}] = sprite
+	return sprite
+}
+
+// drawIcon draws a glyph centered in r.
+func drawIcon(dst *ebiten.Image, name IconName, r image.Rectangle, o IconOptions) {
+	size := min(r.Dx(), r.Dy())
+	if size <= 0 {
+		return
+	}
+	sprite := iconSprite(name, size)
+	if sprite == nil {
+		return
+	}
+	clr := o.Color
+	if clr == (color.RGBA{}) {
+		clr = theme.text
+	}
+	var opts ebiten.DrawImageOptions
+	opts.Filter = ebiten.FilterLinear
+	opts.ColorScale.ScaleWithColor(clr)
+	opts.GeoM.Translate(float64(r.Min.X+(r.Dx()-size)/2), float64(r.Min.Y+(r.Dy()-size)/2))
+	dst.DrawImage(sprite, &opts)
+}
+
+// --- Thumbnail (game media card) ---
+
+// imageFit selects how an image fills its box: fitContain letterboxes,
+// fitCover crops to fill.
+type imageFit uint8
+
+const (
+	fitContain imageFit = iota
+	fitCover
+)
+
+// ThumbnailOptions styles one game-media card. It serves the launcher
+// carousel, savestate previews, the resume prompt and the version picker
+// header: scraped art with scrim/logo/badge, or the pearl placeholder.
+type ThumbnailOptions struct {
+	Image   *ebiten.Image // nil renders the placeholder
+	Emblem  bool          // placeholder shows cartridge emblem + pearl gradient
+	Logo    *ebiten.Image // scraped title logo; nil falls back to Title text
+	Title   string        // placeholder text / logo-less card title
+	Badge   string        // bottom-left scrim pill ("Saved 2h ago · Slot 1")
+	Scrim   bool          // bottom gradient fade; gates Logo/Title/Badge overlays
+	Focused bool          // accent focus ring
+	Fit     imageFit      // default fitContain
+	Filter  ebiten.Filter // default FilterLinear
+	Radius  float32       // 0: radiusCard for tall boxes, else radiusThumb
+}
+
+// drawThumbnail renders one media card into r.
+func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
+	if r.Dx() <= 0 || r.Dy() <= 0 {
+		return
+	}
+	radius := o.Radius
+	if radius == 0 {
+		radius = radiusThumb
+		if r.Dy() >= 160 {
+			radius = radiusCard
+		}
+	}
+	filter := o.Filter
+	if filter == 0 {
+		filter = ebiten.FilterLinear
+	}
+
+	if o.Image == nil {
+		if o.Emblem {
+			drawImageRounded(dst, pearlSprite(), r, fitCover, ebiten.FilterLinear, radius, false)
+			center := image.Point{r.Min.X + r.Dx()/2, r.Min.Y + r.Dy()/2}
+			emblem := r.Dy() / 5
+			drawIcon(dst, IconCartridge,
+				image.Rect(center.X-emblem/2, center.Y-emblem/2-emblem/3, center.X+emblem/2, center.Y+emblem/2-emblem/3),
+				IconOptions{Color: theme.textMuted})
+			if o.Title != "" {
+				drawText(dst, o.Title, float64(center.X), float64(center.Y+emblem/3),
+					TextOptions{Size: textBody + 1, Color: theme.text, Align: alignCenter})
+			}
+		} else {
+			drawSurface(dst, r, SurfaceOptions{Radius: radius, Fill: theme.surface, Border: theme.border, BorderW: 1})
+			if o.Title != "" {
+				drawText(dst, o.Title, float64(r.Min.X+r.Dx()/2),
+					float64(vcenterY(r.Min.Y, r.Dy(), textBody, weightRegular)),
+					TextOptions{Size: textBody, Color: theme.textMuted, Align: alignCenter})
+			}
+		}
+	} else {
+		drawImageRounded(dst, o.Image, r, o.Fit, filter, radius, o.Scrim)
+	}
+
+	// Overlaid logo / title / badge sit on the scrim for contrast.
+	if o.Image != nil && o.Scrim {
+		if o.Logo != nil {
+			box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*55/100, r.Max.X-16, r.Max.Y-16)
+			b := o.Logo.Bounds()
+			scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy())
+			opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+			opts.GeoM.Scale(scale, scale)
+			opts.GeoM.Translate(float64(box.Min.X+ox), float64(box.Min.Y+oy))
+			dst.DrawImage(o.Logo, opts)
+		} else if o.Title != "" {
+			drawText(dst, o.Title, float64(r.Min.X+r.Dx()/2), float64(r.Max.Y-textTitle-22),
+				TextOptions{Size: textTitle, Weight: weightBold, Color: theme.onAccent, Align: alignCenter})
+		}
+		if o.Badge != "" {
+			drawScrimBadge(dst, r, o.Badge)
+		}
+	}
+
+	if o.Focused {
+		var cs ebiten.ColorScale
+		cs.ScaleWithColor(theme.accent)
+		path := roundedPath(float32(r.Min.X)+1.5, float32(r.Min.Y)+1.5, float32(r.Dx())-3, float32(r.Dy())-3, radius-1.5)
+		vector.StrokePath(dst, path, &vector.StrokeOptions{Width: 3, LineJoin: vector.LineJoinRound},
+			&vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
+	}
+}
+
+// drawScrimBadge paints the bottom-left pill used on savestate previews
+// ("Saved 2h ago · Slot 1").
+func drawScrimBadge(dst *ebiten.Image, r image.Rectangle, s string) {
+	const badgeH = 24
+	w := int(textWidth(s, textSmall, weightRegular)) + 20
+	x := r.Min.X + 12
+	y := r.Max.Y - badgeH - 12
+	drawSurface(dst, image.Rect(x, y, x+w, y+badgeH), SurfaceOptions{Radius: radiusPill, Fill: color.RGBA{20, 18, 16, 0xAA}})
+	drawText(dst, s, float64(x+10), float64(vcenterY(y, badgeH, textSmall, weightRegular)),
+		TextOptions{Size: textSmall, Color: theme.onAccent})
+}
+
+// --- Menu rows ---
+
+// RowOptions styles one menu/list row. The same element renders plain menu
+// rows (mockup 02), pearl list rows (mockup 05) and the large centered action
+// buttons of prompts and dialogs (mockups 04/06).
+type RowOptions struct {
+	Label       string
+	Icon        IconName // leading glyph before the label
+	Value       string   // right-aligned secondary text
+	Stepper     bool     // ‹ value › around Value
+	Chevron     bool     // value ›
+	Checked     *bool    // radio state drawn before the label
+	Selected    bool     // accent pill fill with onAccent text
+	Destructive bool     // accent label (Quit Game)
+	Filled      bool     // muted pill fill when not selected
+	Centered    bool     // label centered: action button
+	Large       bool     // larger, semibold label
+}
+
+func drawRow(dst *ebiten.Image, r image.Rectangle, o RowOptions) {
+	if r.Dx() <= 0 || r.Dy() <= 0 {
+		return
+	}
+	const padX = 16
+	h := r.Dy()
+	size, weight := textBody, float64(weightRegular)
+	if o.Large {
+		size, weight = textBody+2, weightSemiBold
+	}
+
+	var fill color.RGBA
+	switch {
+	case o.Selected:
+		fill = theme.accent
+	case o.Filled:
+		fill = theme.surfaceMuted
+	}
+	drawSurface(dst, r, SurfaceOptions{Radius: radiusPill, Fill: fill})
+
+	labelColor := theme.text
+	if o.Destructive {
+		labelColor = theme.accent
+	}
+	valueColor := theme.textMuted
+	if o.Selected {
+		labelColor, valueColor = theme.onAccent, theme.onAccent
+	}
+
+	rc := r.Min.Y + h/2
+	x := r.Min.X + padX
+	if o.Checked != nil {
+		drawRadio(dst, x, rc, *o.Checked, o.Selected)
+		x += 26
+	}
+	if o.Icon != "" {
+		drawIcon(dst, o.Icon, image.Rect(x, rc-9, x+18, rc+9), IconOptions{Color: labelColor})
+		x += 26
+	}
+	if o.Centered {
+		drawText(dst, o.Label, float64((r.Min.X+r.Max.X)/2), float64(vcenterY(r.Min.Y, h, size, weight)),
+			TextOptions{Size: size, Weight: weight, Color: labelColor, Align: alignCenter})
+		return
+	}
+	drawText(dst, o.Label, float64(x), float64(vcenterY(r.Min.Y, h, size, weight)),
+		TextOptions{Size: size, Weight: weight, Color: labelColor})
+
+	if o.Value != "" {
+		vx := r.Max.X - padX
+		if o.Stepper || o.Chevron {
+			drawIcon(dst, IconChevronRight, image.Rect(vx-12, rc-6, vx, rc+6), IconOptions{Color: valueColor})
+			vx -= 16
+		}
+		vw := int(textWidth(o.Value, textSmall, weightRegular))
+		drawText(dst, o.Value, float64(vx), float64(vcenterY(r.Min.Y, h, textSmall, weightRegular)),
+			TextOptions{Size: textSmall, Color: valueColor, Align: alignRight})
+		if o.Stepper {
+			drawIcon(dst, IconChevronLeft, image.Rect(vx-vw-6-12, rc-6, vx-vw-6, rc+6), IconOptions{Color: valueColor})
+		}
+	}
+}
+
+// drawRadio paints a small radio indicator centered at (x, y).
+func drawRadio(dst *ebiten.Image, x, y int, on, selected bool) {
+	cx, cy := float32(x+8), float32(y)
+	if on {
+		fill := theme.accent
+		check := theme.onAccent
+		if selected {
+			fill, check = theme.onAccent, theme.accent
+		}
+		vector.FillCircle(dst, cx, cy, 8, fill, true)
+		drawIcon(dst, IconCheck, image.Rect(x, y-6, x+16, y+6), IconOptions{Color: check})
+		return
+	}
+	outline := theme.border
+	if selected {
+		outline = theme.onAccent
+	}
+	vector.StrokeCircle(dst, cx, cy, 7, 2, outline, true)
+}
+
+// --- OSD notices ---
+
+// osdVisibleFor is how long a notice stays up without an explicit duration.
+const osdVisibleFor = 1500 * time.Millisecond
+
+// noticePlacement anchors a notice pill to a screen edge.
+type noticePlacement uint8
+
+const (
+	noticeTopCenter noticePlacement = iota
+	noticeTopLeft
+	noticeTopRight
+	noticeBottomLeft
+	noticeBottomCenter
+	noticeBottomRight
+)
+
+// noticeTint picks the icon badge color of a toast.
+type noticeTint uint8
+
+const (
+	noticeAccent  noticeTint = iota // DMG pink badge (State Saved)
+	noticeNeutral                   // charcoal badge (Achievement, Bluetooth)
+)
+
+// NoticeOptions describes one transient pill: a hardware progress pill
+// (Max > 0) or an icon toast with title and subtitle.
+type NoticeOptions struct {
+	Icon      IconName
+	Tint      noticeTint
+	Title     string
+	Subtitle  string
+	Value     int
+	Max       int
+	Placement noticePlacement
+	Duration  time.Duration // 0: osdVisibleFor
+}
+
+// osd is the transient on-screen notice widget; the zero value renders
+// nothing.
+type osd struct {
+	opts  NoticeOptions
+	until time.Time
+	now   func() time.Time // nil: time.Now
+}
+
+// show (re)displays a notice.
+func (o *osd) show(opts NoticeOptions) {
+	o.opts = opts
+	d := opts.Duration
+	if d == 0 {
+		d = osdVisibleFor
+	}
+	o.until = o.currentTime().Add(d)
+}
+
+func (o *osd) currentTime() time.Time {
+	if o.now != nil {
+		return o.now()
+	}
+	return time.Now()
+}
+
+// visible reports whether the notice should currently be on screen.
+func (o *osd) visible() bool {
+	return o.currentTime().Before(o.until)
+}
+
+// draw renders the notice while visible; call it last so it overlays
+// whatever screen is up.
+func (o *osd) draw(screen *ebiten.Image) {
+	if !o.visible() {
+		return
+	}
+	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
+	if o.opts.Max > 0 {
+		drawProgressNotice(screen, w, h, o.opts)
+		return
+	}
+	drawToastNotice(screen, w, h, o.opts)
+}
+
+// noticeOrigin anchors a pw×ph pill per its placement.
+func noticeOrigin(w, h, pw, ph int, p noticePlacement) (int, int) {
+	const margin = 20
+	var x int
+	switch p {
+	case noticeTopLeft, noticeBottomLeft:
+		x = margin
+	case noticeTopCenter, noticeBottomCenter:
+		x = (w - pw) / 2
+	default:
+		x = w - pw - margin
+	}
+	if p >= noticeBottomLeft {
+		return x, h - ph - margin
+	}
+	return x, margin
+}
+
+// drawProgressNotice renders the volume/brightness pill: icon, accent bar,
+// percentage readout (mockup 04).
+func drawProgressNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
+	const (
+		iconSize = 20
+		barW     = 96
+		barH     = 8
+		pillH    = 40
+	)
+	frac := 0.0
+	if o.Max > 0 {
+		frac = float64(o.Value) / float64(o.Max)
+	}
+	frac = max(0, min(1, frac))
+	pct := fmt.Sprintf("%d%%", int(frac*100))
+	pillW := 14 + iconSize + 10 + barW + 12 + int(textWidth(pct, textSmall, weightRegular)) + 16
+	x, y := noticeOrigin(w, h, pillW, pillH, o.Placement)
+
+	drawSurface(screen, image.Rect(x, y, x+pillW, y+pillH), SurfaceOptions{Radius: radiusPill, Fill: theme.surface, Shadow: true})
+	drawIcon(screen, o.Icon, image.Rect(x+14, y+10, x+14+iconSize, y+30), IconOptions{})
+	bar := image.Rect(x+14+iconSize+10, y+pillH/2-barH/2, x+14+iconSize+10+barW, y+pillH/2+barH/2)
+	drawProgressBar(screen, bar, frac)
+	drawText(screen, pct, float64(bar.Max.X+12), float64(vcenterY(y, pillH, textSmall, weightRegular)),
+		TextOptions{Size: textSmall, Color: theme.text})
+}
+
+// drawToastNotice renders the bottom-corner toast: tinted icon badge, title,
+// subtitle (mockup 04).
+func drawToastNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
+	const (
+		badgeSize = 32
+		margin    = 14
+	)
+	pillH := 40
+	if o.Subtitle != "" {
+		pillH = 52
+	}
+	textW := max(int(textWidth(o.Title, textSmall, weightSemiBold)), int(textWidth(o.Subtitle, textTiny, weightRegular)))
+	leading := 0
+	if o.Icon != "" {
+		leading = badgeSize + 12
+	}
+	pillW := margin + leading + textW + 18
+	x, y := noticeOrigin(w, h, pillW, pillH, o.Placement)
+
+	drawSurface(screen, image.Rect(x, y, x+pillW, y+pillH), SurfaceOptions{Radius: radiusPill, Fill: theme.surface, Shadow: true})
+
+	// An empty Icon renders a text-only pill.
+	tx := x + margin
+	if o.Icon != "" {
+		badgeColor := theme.accent
+		if o.Tint == noticeNeutral {
+			badgeColor = theme.text
+		}
+		badge := image.Rect(x+margin, y+pillH/2-badgeSize/2, x+margin+badgeSize, y+pillH/2+badgeSize/2)
+		drawSurface(screen, badge, SurfaceOptions{Radius: 10, Fill: badgeColor})
+		drawIcon(screen, o.Icon, image.Rect(badge.Min.X+6, badge.Min.Y+6, badge.Max.X-6, badge.Max.Y-6), IconOptions{Color: theme.onAccent})
+		tx += badgeSize + 12
+	}
+	if o.Subtitle != "" {
+		drawText(screen, o.Title, float64(tx), float64(y+9), TextOptions{Size: textSmall, Weight: weightSemiBold, Color: theme.text})
+		drawText(screen, o.Subtitle, float64(tx), float64(y+28), TextOptions{Size: textTiny, Color: theme.textMuted})
+	} else {
+		drawText(screen, o.Title, float64(tx), float64(vcenterY(y, pillH, textSmall, weightSemiBold)),
+			TextOptions{Size: textSmall, Weight: weightSemiBold, Color: theme.text})
+	}
+}
+
+// drawProgressBar paints a progress track with an accent fill fraction.
+func drawProgressBar(dst *ebiten.Image, r image.Rectangle, frac float64) {
+	frac = max(0, min(1, frac))
+	drawSurface(dst, r, SurfaceOptions{Radius: radiusPill, Fill: theme.surfaceMuted})
+	if frac <= 0 {
+		return
+	}
+	fw := max(r.Dy(), int(float64(r.Dx())*frac))
+	drawSurface(dst, image.Rect(r.Min.X, r.Min.Y, r.Min.X+fw, r.Max.Y), SurfaceOptions{Radius: radiusPill, Fill: theme.accent})
+}
+
+// --- Dialogs ---
+
+// drawModal dims the screen and floats a near-white panel — the shared shell
+// of the menus, dialogs, OSK and pickers.
+func drawModal(dst *ebiten.Image, r image.Rectangle) {
+	dst.Fill(theme.scrim)
+	drawSurface(dst, r, SurfaceOptions{Radius: radiusPanel, Fill: theme.surface, Shadow: true})
+}
+
+// DialogOptions describes a blocking confirmation dialog (mockup 04, system).
+type DialogOptions struct {
+	Title    string
+	Subtitle string
+	Actions  []string
+	Selected int
+}
+
+// drawDialog renders a centered modal dialog with stacked action buttons; the
+// selected action is the accent pill, others the muted pearl.
+func drawDialog(dst *ebiten.Image, o DialogOptions) {
+	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	const (
+		dialogW = 300
+		rowH    = 40
+		rowGap  = 8
+	)
+	titleH := int(textHeight("Ay", textTitle, weightSemiBold))
+	subH := 0
+	if o.Subtitle != "" {
+		subH = int(textHeight("Ay", textSmall, weightRegular)) + 4
+	}
+	boxH := 24 + titleH + 4 + subH + 14 + len(o.Actions)*rowH + (len(o.Actions)-1)*rowGap + 24
+	x, y := (w-dialogW)/2, (h-boxH)/2
+	drawModal(dst, image.Rect(x, y, x+dialogW, y+boxH))
+
+	cx := x + dialogW/2
+	cy := y + 24
+	drawText(dst, o.Title, float64(cx), float64(cy), TextOptions{Size: textTitle, Weight: weightSemiBold, Align: alignCenter})
+	cy += titleH + 4
+	if o.Subtitle != "" {
+		drawText(dst, o.Subtitle, float64(cx), float64(cy), TextOptions{Size: textSmall, Color: theme.textMuted, Align: alignCenter})
+		cy += subH
+	}
+	cy += 14
+	ax := x + 24
+	aw := dialogW - 48
+	for i, a := range o.Actions {
+		drawRow(dst, image.Rect(ax, cy, ax+aw, cy+rowH), RowOptions{
+			Label:    a,
+			Centered: true,
+			Large:    true,
+			Filled:   true,
+			Selected: i == o.Selected,
+		})
+		cy += rowH + rowGap
+	}
+}
+
+// --- Chrome ---
+
+// StatusBar is the top-right system indicator row of the launcher (mockup 01).
+type StatusBar struct {
+	WiFi      bool
+	Bluetooth bool
+	Battery   int // percent; negative hides
+	Charging  bool
+	Time      string
+}
+
+// drawStatusBar draws the indicators right-aligned along the top edge,
+// time rightmost.
+func drawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
+	const (
+		iconSize = 18
+		margin   = 16
+		gap      = 10
+	)
+	right := w - margin
+	band := iconSize + 8
+
+	if s.Time != "" {
+		tw := int(textWidth(s.Time, textSmall, weightRegular))
+		drawText(dst, s.Time, float64(right-tw), float64(vcenterY(8, band, textSmall, weightRegular)),
+			TextOptions{Size: textSmall, Color: theme.text})
+		right -= tw + gap
+	}
+	if s.Battery >= 0 {
+		pct := fmt.Sprintf("%d%%", s.Battery)
+		pw := int(textWidth(pct, textSmall, weightRegular))
+		drawText(dst, pct, float64(right-pw), float64(vcenterY(8, band, textSmall, weightRegular)),
+			TextOptions{Size: textSmall, Color: theme.textMuted})
+		right -= pw + gap
+		drawIcon(dst, batteryIcon(s.Battery, s.Charging),
+			image.Rect(right-22, 8, right, 8+band), IconOptions{})
+		right -= 22 + gap
+	}
+	if s.Bluetooth {
+		drawIcon(dst, IconBluetooth, image.Rect(right-iconSize, 8, right, 8+band), IconOptions{})
+		right -= iconSize + gap
+	}
+	if s.WiFi {
+		drawIcon(dst, IconWifi, image.Rect(right-iconSize, 8, right, 8+band), IconOptions{})
+	}
+}
+
+// KeyHint pairs a button badge with its action label (mockup 01 bottom-left).
+type KeyHint struct {
+	Badge string // "A", "B", "MENU", "◀▶", ...
+	Text  string
+}
+
+// drawKeyHints draws the hint row starting at (x, y).
+func drawKeyHints(dst *ebiten.Image, x, y int, hints []KeyHint) {
+	const badgeH = 24
+	for _, hint := range hints {
+		bw := drawKeyBadge(dst, x, y, hint.Badge)
+		drawText(dst, hint.Text, float64(x+bw+8), float64(vcenterY(y, badgeH, textSmall, weightRegular)),
+			TextOptions{Size: textSmall, Color: theme.textMuted})
+		x += bw + 8 + int(textWidth(hint.Text, textSmall, weightRegular)) + 18
+	}
+}
+
+// drawKeyBadge draws one button badge — circle for single letters, pill for
+// words, chevron pair for "◀▶" — returning its width.
+func drawKeyBadge(dst *ebiten.Image, x, y int, badge string) int {
+	const badgeH = 24
+	w := badgeH
+	if badge == "◀▶" {
+		w = 36
+	} else if len(badge) > 1 {
+		w = int(textWidth(badge, textTiny, weightSemiBold)) + 16
+	}
+	drawSurface(dst, image.Rect(x, y, x+w, y+badgeH), SurfaceOptions{Radius: radiusPill, Fill: theme.text})
+	switch badge {
+	case "◀▶":
+		drawIcon(dst, IconChevronLeft, image.Rect(x+6, y+7, x+16, y+17), IconOptions{Color: theme.onAccent})
+		drawIcon(dst, IconChevronRight, image.Rect(x+20, y+7, x+30, y+17), IconOptions{Color: theme.onAccent})
+	default:
+		drawText(dst, badge, float64(x+w/2), float64(vcenterY(y, badgeH, textTiny, weightSemiBold)),
+			TextOptions{Size: textTiny, Weight: weightSemiBold, Color: theme.onAccent, Align: alignCenter})
+	}
+	return w
+}
+
+// buttonLabel maps a libretro button bit to its hint-badge label.
+func buttonLabel(bit uint32) string {
+	switch bit {
+	case DeviceIDJoypadA:
+		return "A"
+	case DeviceIDJoypadB:
+		return "B"
+	case DeviceIDJoypadX:
+		return "X"
+	case DeviceIDJoypadY:
+		return "Y"
+	case DeviceIDJoypadStart:
+		return "START"
+	case DeviceIDJoypadSelect:
+		return "SELECT"
+	case DeviceIDJoypadL:
+		return "L1"
+	case DeviceIDJoypadL2:
+		return "L2"
+	case DeviceIDJoypadR:
+		return "R1"
+	case DeviceIDJoypadR2:
+		return "R2"
+	case DeviceIDJoypadUp:
+		return "▲"
+	case DeviceIDJoypadDown:
+		return "▼"
+	case DeviceIDJoypadLeft:
+		return "◀"
+	case DeviceIDJoypadRight:
+		return "▶"
+	case ActionMenu:
+		return "MENU"
+	}
+	return ""
+}
+
+// drawPageDots draws count round dots centered on centerX with the active one
+// in accent.
+func drawPageDots(dst *ebiten.Image, centerX, y, count, active int) {
+	const (
+		dot = 5
+		gap = 15
+	)
+	startX := centerX - count*gap/2 + dot/2
+	cy := float32(y + dot/2)
+	for i := range count {
+		c := theme.border
+		if i == active {
+			c = theme.accent
+		}
+		vector.FillCircle(dst, float32(startX+i*gap), cy, float32(dot)/2, c, true)
+	}
+}
+
+// drawFPSOverlay renders the debug FPS counter HUD.
+func drawFPSOverlay(screen *ebiten.Image) {
+	s := fmt.Sprintf("FPS: %.1f", ebiten.ActualFPS())
+	w := int(textWidth(s, textTiny, weightRegular)) + 16
+	drawSurface(screen, image.Rect(8, 6, 8+w, 30), SurfaceOptions{Radius: radiusPill, Fill: color.RGBA{0, 0, 0, 0xAA}})
+	drawText(screen, s, 16, float64(vcenterY(6, 24, textTiny, weightRegular)),
+		TextOptions{Size: textTiny, Color: theme.onAccent})
+}
+
+// relativeTime formats t as a short age ("just now", "2m ago", "3h ago",
+// "1d ago") for badges and captions.
+func relativeTime(t time.Time) string {
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	}
+}
+
+// --- Image utilities ---
+
+// fitRect returns the uniform scale and centered top-left offset that fit a
+// srcW×srcH image inside an availW×availH box.
+func fitRect(srcW, srcH, availW, availH int) (scale float64, x, y int) {
+	scale = min(float64(availW)/float64(srcW), float64(availH)/float64(srcH))
+	return scale, (availW - int(float64(srcW)*scale)) / 2, (availH - int(float64(srcH)*scale)) / 2
+}
+
+// coverRect returns the uniform scale and centered top-left offset that fill
+// an availW×availH box with a srcW×srcH image, cropping the overflow.
+func coverRect(srcW, srcH, availW, availH int) (scale float64, x, y int) {
+	scale = max(float64(availW)/float64(srcW), float64(availH)/float64(srcH))
+	return scale, (availW - int(float64(srcW)*scale)) / 2, (availH - int(float64(srcH)*scale)) / 2
+}
+
+// decodeImageFile reads and decodes the image at path.
+func decodeImageFile(path string) (image.Image, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("decode %s: %w", path, err)
+	}
+	return img, nil
+}
+
+// decodeFirstImage returns the first candidate path that reads and decodes,
+// nil when none does.
+func decodeFirstImage(paths []string) image.Image {
+	for _, p := range paths {
+		if img, err := decodeImageFile(p); err == nil {
+			return img
+		}
+	}
+	return nil
+}
+
+// --- Input helpers ---
 
 // buttonRepeater edge-detects button presses and auto-repeats a held
 // direction after 250ms, then every 60ms — the standard list-scroll feel.
@@ -118,168 +1224,24 @@ func moveCursor(cursor int, pressed uint32, count int) int {
 	return cursor
 }
 
+// moveCursorH advances cursor by the pressed left/right buttons, clamped to a
+// list of count values.
+func moveCursorH(cursor int, pressed uint32, count int) int {
+	if pressed&(1<<DeviceIDJoypadLeft) != 0 && cursor > 0 {
+		cursor--
+	}
+	if pressed&(1<<DeviceIDJoypadRight) != 0 && cursor < count-1 {
+		cursor++
+	}
+	return cursor
+}
+
 // scrollWindow returns the row window [start, start+maxRows) of a list
 // viewH tall with rowH rows, keeping cursor visible.
 func scrollWindow(cursor, viewH, rowH int) (start, maxRows int) {
 	maxRows = max(1, viewH/rowH)
 	start = max(0, cursor-maxRows+1)
 	return start, maxRows
-}
-
-// drawRow draws one list row: padded fill, accent bar when selected, and
-// left/right-aligned labels.
-func drawRow(screen *ebiten.Image, w, y int, selected bool, left, right string) {
-	const rowH = 34
-	const padX = 16
-	bg := colSurface
-	if selected {
-		bg = colSelected
-	}
-	vector.FillRect(screen, float32(padX), float32(y), float32(w-padX*2), rowH, bg, false)
-	if selected {
-		vector.FillRect(screen, float32(padX), float32(y), 4, rowH, colAccent, false)
-	}
-	ebitenutil.DebugPrintAt(screen, left, padX+12, y+10)
-	if right != "" {
-		drawTextRight(screen, right, w-padX-12, y+10)
-	}
-}
-
-// drawPanel draws a filled panel with a border.
-func drawPanel(screen *ebiten.Image, x, y, w, h int, borderW float32, bg, border color.RGBA) {
-	vector.FillRect(screen, float32(x), float32(y), float32(w), float32(h), bg, false)
-	vector.StrokeRect(screen, float32(x), float32(y), float32(w), float32(h), borderW, border, false)
-}
-
-// drawPageDots draws count 6px dots centered on centerX, 15px apart, with the
-// active one highlighted.
-func drawPageDots(screen *ebiten.Image, centerX, y, count, active int) {
-	startX := centerX - count*15/2
-	for i := range count {
-		c := colBorder
-		if i == active {
-			c = colAccent
-		}
-		vector.FillRect(screen, float32(startX+i*15), float32(y), 6, 6, c, false)
-	}
-}
-
-// fitRect returns the uniform scale and centered top-left offset that fit a
-// srcW×srcH image inside an availW×availH box.
-func fitRect(srcW, srcH, availW, availH int) (scale float64, x, y int) {
-	scale = min(float64(availW)/float64(srcW), float64(availH)/float64(srcH))
-	return scale, (availW - int(float64(srcW)*scale)) / 2, (availH - int(float64(srcH)*scale)) / 2
-}
-
-// drawImageFit draws img aspect-fit and centered inside the box at (x, y),
-// with an accent border around the drawn area when borderW > 0.
-func drawImageFit(screen *ebiten.Image, img *ebiten.Image, x, y, availW, availH int, filter ebiten.Filter, borderW float32) {
-	b := img.Bounds()
-	scale, ox, oy := fitRect(b.Dx(), b.Dy(), availW, availH)
-	opts := &ebiten.DrawImageOptions{Filter: filter}
-	opts.GeoM.Scale(scale, scale)
-	opts.GeoM.Translate(float64(x+ox), float64(y+oy))
-	screen.DrawImage(img, opts)
-	if borderW > 0 {
-		vector.StrokeRect(screen, float32(x+ox), float32(y+oy),
-			float32(int(float64(b.Dx())*scale)), float32(int(float64(b.Dy())*scale)), borderW, colAccent, false)
-	}
-}
-
-// decodeImageFile reads and decodes the image at path.
-func decodeImageFile(path string) (image.Image, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	img, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("decode %s: %w", path, err)
-	}
-	return img, nil
-}
-
-// decodeFirstImage returns the first candidate path that reads and decodes,
-// nil when none does.
-func decodeFirstImage(paths []string) image.Image {
-	for _, p := range paths {
-		if img, err := decodeImageFile(p); err == nil {
-			return img
-		}
-	}
-	return nil
-}
-
-// drawFPSOverlay renders the debug FPS counter HUD.
-func drawFPSOverlay(screen *ebiten.Image) {
-	vector.FillRect(screen, 8, 6, 84, 18, color.RGBA{0, 0, 0, 180}, false)
-	ebitenutil.DebugPrintAt(screen, fmt.Sprintf("FPS: %.1f", ebiten.ActualFPS()), 12, 8)
-}
-
-// --- OSD ---
-
-// osdVisibleFor is how long the indicator stays up after the last update.
-const osdVisibleFor = 1500 * time.Millisecond
-
-// osd is the transient on-screen indicator for hardware controls (volume,
-// brightness): a label and a level bar over the current screen, hidden
-// osdVisibleFor after the last show. The zero value is ready to use and
-// renders nothing.
-type osd struct {
-	label string
-	value int
-	max   int
-	until time.Time
-	now   func() time.Time // nil: time.Now
-}
-
-// show (re)displays the indicator for a control at value/max.
-func (o *osd) show(label string, value, max int) {
-	o.label, o.value, o.max = label, value, max
-	o.until = o.currentTime().Add(osdVisibleFor)
-}
-
-func (o *osd) currentTime() time.Time {
-	if o.now != nil {
-		return o.now()
-	}
-	return time.Now()
-}
-
-// visible reports whether the indicator should currently be on screen.
-func (o *osd) visible() bool {
-	return o.currentTime().Before(o.until)
-}
-
-// draw renders the indicator while visible; call it last so it overlays
-// whatever screen is up.
-func (o *osd) draw(screen *ebiten.Image) {
-	if !o.visible() {
-		return
-	}
-	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
-	panelW := min(320, w-40)
-	const panelH = 48
-	x := (w - panelW) / 2
-	y := h - panelH - 36
-
-	drawPanel(screen, x, y, panelW, panelH, 1, colSurface, colBorder)
-	drawTextCentered(screen, o.label, w/2, y+8)
-
-	const (
-		barH   = 12
-		barPad = 12
-		barY   = 28
-	)
-	barW := panelW - barPad*2
-	vector.FillRect(screen, float32(x+barPad), float32(y+barY), float32(barW), barH, colBorder, false)
-	frac := 0.0
-	if o.max > 0 {
-		frac = max(0, min(1, float64(o.value)/float64(o.max)))
-	}
-	if fillW := int(float64(barW) * frac); fillW > 0 {
-		vector.FillRect(screen, float32(x+barPad), float32(y+barY), float32(fillW), barH, colAccent, false)
-	}
 }
 
 // --- On-screen keyboard ---
@@ -316,6 +1278,13 @@ var oskLayers = [3][][]string{
 		{";", ":", "'", "\"", ",", ".", "<", ">", "/", "?"},
 		{"`", "~", "abc", "SPC", "BS", "OK"},
 	},
+}
+
+// oskKeyBadges maps special keycap labels to their physical-button hints.
+var oskKeyBadges = map[string]string{
+	"SHF": "R2", "shf": "R2",
+	"123": "L2", "abc": "L2",
+	"SPC": "Y", "BS": "X", "OK": "START",
 }
 
 // osk is the on-screen keyboard widget: a 3-layer QWERTY with a 2D cursor
@@ -420,44 +1389,68 @@ func (k *osk) update(pressed uint32) oskEvent {
 	return oskNone
 }
 
-// draw renders the input box and key grid. masked prompts hide characters,
-// revealing only the last typed one for 700ms.
-func (k *osk) draw(screen *ebiten.Image, w int, masked bool) {
-	drawPanel(screen, 20, 56, w-40, 34, 1, colSurface, colBorder)
+// draw renders the input field and keycap grid inside r — the content rect of
+// the keyboard's modal card. masked prompts hide characters, revealing only
+// the last typed one for 700ms.
+func (k *osk) draw(screen *ebiten.Image, r image.Rectangle, masked bool) {
+	const (
+		fieldH = 40
+		keyH   = 42
+		keyGap = 8
+	)
+
+	// Focused text field with accent border and blinking cursor.
+	field := image.Rect(r.Min.X, r.Min.Y, r.Max.X, r.Min.Y+fieldH)
+	drawSurface(screen, field, SurfaceOptions{Radius: radiusKeycap, Fill: theme.surface, Border: theme.accent, BorderW: 2})
 
 	var input strings.Builder
 	showLast := time.Since(k.lastAt) < 700*time.Millisecond
-	for i, r := range k.buf {
+	for i, ch := range k.buf {
 		if !masked || (showLast && i == len(k.buf)-1) {
-			input.WriteRune(r)
+			input.WriteRune(ch)
 		} else {
 			input.WriteByte('*')
 		}
 	}
-	input.WriteByte('_')
-	ebitenutil.DebugPrintAt(screen, input.String(), 30, 66)
+	drawText(screen, input.String(), float64(r.Min.X+14), float64(vcenterY(r.Min.Y, fieldH, textBody, weightRegular)),
+		TextOptions{Size: textBody, Color: theme.text})
 
+	if time.Now().UnixMilli()%800 < 400 {
+		cx := r.Min.X + 14 + int(textWidth(input.String(), textBody, weightRegular)) + 2
+		drawSurface(screen, image.Rect(cx, r.Min.Y+11, cx+2, r.Min.Y+fieldH-11),
+			SurfaceOptions{Radius: radiusPill, Fill: theme.accent})
+	}
+
+	// Keycap grid.
 	rows := oskLayers[k.layer]
-	const (
-		startY = 106
-		rowH   = 42
-	)
+	startY := r.Min.Y + fieldH + 14
 	for rIdx, row := range rows {
 		cols := len(row)
-		keyW := (w - 40 - (cols-1)*6) / cols
+		keyW := (r.Dx() - (cols-1)*keyGap) / cols
 		for cIdx, label := range row {
-			x := 20 + cIdx*(keyW+6)
-			y := startY + rIdx*(rowH+6)
-			bg := colSurface
+			x := r.Min.X + cIdx*(keyW+keyGap)
+			y := startY + rIdx*(keyH+keyGap)
+			cap := image.Rect(x, y, x+keyW, y+keyH)
 			selected := rIdx == k.row && cIdx == k.col
-			if selected {
-				bg = colSelected
+			fill := theme.surface
+			switch label {
+			case "SHF", "shf", "123", "abc", "SPC", "BS", "OK":
+				fill = theme.surfaceMuted
 			}
-			vector.FillRect(screen, float32(x), float32(y), float32(keyW), float32(rowH), bg, false)
 			if selected {
-				vector.StrokeRect(screen, float32(x), float32(y), float32(keyW), float32(rowH), 2, colAccent, false)
+				fill = theme.accent
 			}
-			drawTextCentered(screen, label, x+keyW/2, y+13)
+			drawSurface(screen, cap, SurfaceOptions{Radius: radiusKeycap, Fill: fill})
+			labelColor := theme.text
+			if selected {
+				labelColor = theme.onAccent
+			}
+			drawText(screen, label, float64(x+keyW/2), float64(vcenterY(y, keyH, textBody, weightRegular)),
+				TextOptions{Size: textBody, Color: labelColor, Align: alignCenter})
+			if b := oskKeyBadges[label]; b != "" {
+				drawText(screen, b, float64(x+keyW-7), float64(y+5),
+					TextOptions{Size: 9, Weight: weightSemiBold, Color: theme.textMuted, Align: alignRight})
+			}
 		}
 	}
 }
