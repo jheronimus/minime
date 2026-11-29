@@ -1,0 +1,110 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+func buildTarZst(t *testing.T, entries func(tw *tar.Writer)) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := zstd.NewWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(zw)
+	entries(tw)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func writeTarEntries(t *testing.T, tw *tar.Writer, hdr *tar.Header, body string) {
+	t.Helper()
+	hdr.ModTime = time.Now()
+	hdr.Size = int64(len(body))
+	if err := tw.WriteHeader(hdr); err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func extractTestArchive(t *testing.T, data []byte, dst string) error {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "update.tar.zst")
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	return extractTarZst(path, dst)
+}
+
+func TestExtractTarZst(t *testing.T) {
+	data := buildTarZst(t, func(tw *tar.Writer) {
+		writeTarEntries(t, tw, &tar.Header{Name: "usr", Typeflag: tar.TypeDir, Mode: 0o755}, "")
+		writeTarEntries(t, tw, &tar.Header{Name: "usr/bin", Typeflag: tar.TypeDir, Mode: 0o755}, "")
+		writeTarEntries(t, tw, &tar.Header{Name: "usr/bin/minime", Typeflag: tar.TypeReg, Mode: 0o644}, "binary")
+		// Relative symlink, like busybox links in the shipped archives.
+		writeTarEntries(t, tw, &tar.Header{Name: "usr/bin/launcher", Typeflag: tar.TypeSymlink, Linkname: "minime"}, "")
+		// Absolute symlink, like etc/resolv.conf -> /run/resolv.conf.
+		writeTarEntries(t, tw, &tar.Header{Name: "etc/resolv.conf", Typeflag: tar.TypeSymlink, Linkname: "/run/resolv.conf"}, "")
+	})
+
+	root := t.TempDir()
+	if err := extractTestArchive(t, data, root); err != nil {
+		t.Fatalf("extractTarZst: %v", err)
+	}
+
+	if got, err := os.ReadFile(filepath.Join(root, "usr", "bin", "minime")); err != nil || string(got) != "binary" {
+		t.Fatalf("regular file = %q, %v", got, err)
+	}
+	if link, err := os.Readlink(filepath.Join(root, "usr", "bin", "launcher")); err != nil || link != "minime" {
+		t.Fatalf("relative symlink = %q, %v", link, err)
+	}
+	if link, err := os.Readlink(filepath.Join(root, "etc", "resolv.conf")); err != nil || link != "/run/resolv.conf" {
+		t.Fatalf("absolute symlink = %q, %v", link, err)
+	}
+}
+
+func TestExtractTarZstRejectsEscape(t *testing.T) {
+	data := buildTarZst(t, func(tw *tar.Writer) {
+		writeTarEntries(t, tw, &tar.Header{Name: "../outside", Typeflag: tar.TypeReg, Mode: 0o644}, "escaped")
+	})
+
+	root := t.TempDir()
+	if err := extractTestArchive(t, data, root); err == nil {
+		t.Fatalf("expected path traversal to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(root, "..", "outside")); !os.IsNotExist(err) {
+		t.Fatalf("file escaped the extraction root")
+	}
+}
+
+func TestExtractTarZstConfinesSymlinkWrites(t *testing.T) {
+	escapeDir := filepath.Join(t.TempDir(), "escape")
+	data := buildTarZst(t, func(tw *tar.Writer) {
+		writeTarEntries(t, tw, &tar.Header{Name: "evil", Typeflag: tar.TypeSymlink, Linkname: escapeDir}, "")
+		writeTarEntries(t, tw, &tar.Header{Name: "evil/pwned", Typeflag: tar.TypeReg, Mode: 0o644}, "escaped")
+	})
+
+	root := t.TempDir()
+	if err := extractTestArchive(t, data, root); err == nil {
+		t.Fatalf("expected write through escaping symlink to be rejected")
+	}
+	if _, err := os.Stat(escapeDir); !os.IsNotExist(err) {
+		t.Fatalf("write escaped through symlink")
+	}
+}

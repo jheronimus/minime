@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"runtime"
 )
 
 // HandleCLI processes CLI flags such as -update before starting the GUI.
@@ -21,12 +20,7 @@ func HandleCLI(args []string) (bool, int) {
 		return false, 0
 	}
 
-	rootDir := "."
-	if runtime.GOOS == "linux" {
-		if _, err := os.Stat("/mnt/sdcard"); err == nil {
-			rootDir = "/mnt/sdcard"
-		}
-	}
+	rootDir := appRoot()
 
 	ctx := context.Background()
 	fmt.Println("[update] checking for testing release...")

@@ -109,12 +109,7 @@ func (ab *AudioBuffer) WriteSamples(samples []int16) {
 	// If buffer is filling up (>50%), consume input slightly faster (advance phase faster).
 	// If buffer is draining (<50%), consume input slightly slower.
 	fillDiff := float64(ab.size-targetWatermark) / float64(targetWatermark)
-	if fillDiff > 1.0 {
-		fillDiff = 1.0
-	} else if fillDiff < -1.0 {
-		fillDiff = -1.0
-	}
-	drcFactor := 1.0 + 0.0075*fillDiff
+	drcFactor := 1.0 + 0.0075*min(1, max(-1, fillDiff))
 	step := (float64(ab.rateIn) / float64(ab.rateOut)) * drcFactor
 
 	for f := range frames {
@@ -187,11 +182,5 @@ func hermiteInterpolation(p0, p1, p2, p3, t float64) float64 {
 }
 
 func clampInt16(v float64) int16 {
-	if v > 32767.0 {
-		return 32767
-	}
-	if v < -32768.0 {
-		return -32768
-	}
-	return int16(v)
+	return int16(min(32767, max(-32768, v)))
 }

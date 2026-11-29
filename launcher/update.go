@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -210,6 +211,27 @@ func ApplyUpdate(ctx context.Context, rootDir string, info UpdateInfo, progress 
 	return nil
 }
 
+// progressReader counts copied bytes and reports progress every 5%.
+type progressReader struct {
+	r       io.Reader
+	total   int64
+	n       int64
+	lastPct int
+	report  func(string)
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	p.n += int64(n)
+	if p.total > 0 && p.report != nil {
+		if pct := int(p.n * 100 / p.total); pct != p.lastPct && pct%5 == 0 {
+			p.lastPct = pct
+			p.report(fmt.Sprintf("Downloading... %d%%", pct))
+		}
+	}
+	return n, err
+}
+
 func downloadFile(ctx context.Context, url, dst string, total int64, report func(string)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -237,30 +259,8 @@ func downloadFile(ctx context.Context, url, dst string, total int64, report func
 	}
 	defer func() { _ = f.Close() }()
 
-	buf := make([]byte, 64*1024)
-	var written int64
-	lastPct := -1
-	for {
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, werr := f.Write(buf[:n]); werr != nil {
-				return fmt.Errorf("write archive: %w", werr)
-			}
-			written += int64(n)
-			if total > 0 {
-				pct := int(written * 100 / total)
-				if pct != lastPct && pct%5 == 0 {
-					lastPct = pct
-					report(fmt.Sprintf("Downloading... %d%%", pct))
-				}
-			}
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return fmt.Errorf("read download: %w", rerr)
-		}
+	if _, err := io.Copy(f, &progressReader{r: resp.Body, total: total, report: report}); err != nil {
+		return fmt.Errorf("download: %w", err)
 	}
 	return f.Close()
 }
@@ -278,10 +278,11 @@ func extractTarZst(archivePath, dstRoot string) error {
 	}
 	defer zr.Close()
 
-	absRoot, err := filepath.Abs(dstRoot)
+	root, err := os.OpenRoot(dstRoot)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Close() }()
 
 	tr := tar.NewReader(zr)
 	for {
@@ -293,49 +294,47 @@ func extractTarZst(archivePath, dstRoot string) error {
 			return err
 		}
 
-		cleanName := filepath.Clean(hdr.Name)
-		if cleanName == "." {
+		name := filepath.Clean(hdr.Name)
+		if name == "." {
 			continue
-		}
-		target := filepath.Join(absRoot, cleanName)
-		if !strings.HasPrefix(target, absRoot+string(filepath.Separator)) {
-			return fmt.Errorf("illegal archive path: %s", hdr.Name)
 		}
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, os.FileMode(hdr.Mode)&0777|0755); err != nil {
+			if err := root.MkdirAll(name, os.FileMode(hdr.Mode)&0777|0755); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
 				return err
 			}
-			tmp := target + ".tmp"
-			out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0777|0644)
+			tmp := name + ".tmp"
+			out, err := root.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0777|0644)
 			if err != nil {
 				return err
 			}
 			_, copyErr := io.Copy(out, tr)
 			closeErr := out.Close()
-			if copyErr != nil {
-				_ = os.Remove(tmp)
-				return copyErr
+			if copyErr != nil || closeErr != nil {
+				_ = root.Remove(tmp)
+				return cmp.Or(copyErr, closeErr)
 			}
-			if closeErr != nil {
-				_ = os.Remove(tmp)
-				return closeErr
-			}
-			if err := os.Rename(tmp, target); err != nil {
-				_ = os.Remove(tmp)
+			if err := root.Rename(tmp, name); err != nil {
+				_ = root.Remove(tmp)
 				return err
 			}
 		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
 				return err
 			}
-			_ = os.Remove(target)
-			_ = os.Symlink(hdr.Linkname, target)
+			_ = root.Remove(name)
+			// Symlink creation stores the target verbatim and resolves nothing,
+			// so it is safe outside Root; all content writes go through root,
+			// which refuses to resolve links escaping the tree. Root.Symlink
+			// would reject the archive's absolute targets (e.g. /run/resolv.conf).
+			if err := os.Symlink(hdr.Linkname, filepath.Join(dstRoot, name)); err != nil {
+				return fmt.Errorf("symlink %s -> %s: %w", name, hdr.Linkname, err)
+			}
 		}
 	}
 	return nil

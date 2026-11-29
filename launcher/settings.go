@@ -24,10 +24,7 @@ type SettingsStore struct {
 
 // DefaultSettingsPath returns the persistent config file path.
 func DefaultSettingsPath() string {
-	if _, err := os.Stat("/mnt/sdcard"); err == nil {
-		return "/mnt/sdcard/.minime/config/settings.json"
-	}
-	return filepath.Join(".minime", "config", "settings.json")
+	return filepath.Join(appRoot(), ".minime", "config", "settings.json")
 }
 
 // NewSettingsStore loads settings from path (ignoring missing files).

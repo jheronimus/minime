@@ -137,8 +137,7 @@ func (ps *PlatformService) SetVolume(val int) {
 
 	if settings != nil {
 		settings.Update(func(s *Settings) {
-			v := val
-			s.Volume = &v
+			s.Volume = new(val)
 		})
 	}
 }
@@ -193,8 +192,7 @@ func (ps *PlatformService) SetBrightness(val int) error {
 
 	if settings != nil {
 		settings.Update(func(s *Settings) {
-			b := val
-			s.Brightness = &b
+			s.Brightness = new(val)
 		})
 	}
 
@@ -357,14 +355,13 @@ func (ps *PlatformService) probeAudioMixer() {
 	// 3. Query initial volume percentage
 	if ps.mixerControl != "" {
 		if out, err := exec.Command("amixer", "sget", ps.mixerControl).Output(); err == nil {
-			str := string(out)
-			if idx := strings.Index(str, "["); idx != -1 {
-				if end := strings.Index(str[idx:], "%]"); end != -1 {
-					if val, err := strconv.Atoi(str[idx+1 : idx+end]); err == nil {
-						ps.mu.Lock()
-						ps.state.Volume = val
-						ps.mu.Unlock()
-					}
+			_, rest, ok := strings.Cut(string(out), "[")
+			pct, _, found := strings.Cut(rest, "%]")
+			if ok && found {
+				if val, err := strconv.Atoi(strings.TrimSpace(pct)); err == nil {
+					ps.mu.Lock()
+					ps.state.Volume = val
+					ps.mu.Unlock()
 				}
 			}
 		}
@@ -383,12 +380,16 @@ func (ps *PlatformService) pollSysfsLoop() {
 			ps.probeBattery()
 
 			hdmiDirs, _ := filepath.Glob("/sys/class/drm/card*-HDMI-*/status")
+			connected := false
 			for _, p := range hdmiDirs {
-				status, _ := readTrimmed(p)
-				ps.mu.Lock()
-				ps.state.HDMIConnected = (status == "connected")
-				ps.mu.Unlock()
+				if status, _ := readTrimmed(p); status == "connected" {
+					connected = true
+					break
+				}
 			}
+			ps.mu.Lock()
+			ps.state.HDMIConnected = connected
+			ps.mu.Unlock()
 		}
 	}
 }

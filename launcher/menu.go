@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
-	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -135,10 +133,29 @@ func (m *Menu) isBusy() bool {
 	return m.busy
 }
 
+// backToMain resets the cursor and status for the main page.
+func (m *Menu) backToMain() {
+	m.page = menuPageMain
+	m.cursor = 0
+	m.setStatus("")
+}
+
+// backToWiFi returns from the OSK to the Wi-Fi page, keeping the cursor on the network.
+func (m *Menu) backToWiFi() {
+	m.page = menuPageWiFi
+	m.setStatus("")
+}
+
 func (m *Menu) setBusy(b bool) {
 	m.mu.Lock()
 	m.busy = b
 	m.mu.Unlock()
+}
+
+func (m *Menu) getPendingUpdate() *UpdateInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pendingUpdate
 }
 
 func (m *Menu) currentMask() uint32 {
@@ -276,9 +293,7 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 	items := m.mainItems()
-	if m.cursor >= len(items) {
-		m.cursor = max(0, len(items)-1)
-	}
+	m.cursor = min(m.cursor, max(0, len(items)-1))
 
 	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
 		m.cursor--
@@ -338,9 +353,7 @@ func (m *Menu) tickWiFiScan() {
 
 func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.page = menuPageMain
-		m.cursor = 0
-		m.setStatus("")
+		m.backToMain()
 		return MenuActionNone
 	}
 	if m.wifi == nil {
@@ -352,9 +365,7 @@ func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 	if st.Powered {
 		totalRows += len(st.Networks)
 	}
-	if m.cursor >= totalRows {
-		m.cursor = max(0, totalRows-1)
-	}
+	m.cursor = min(m.cursor, max(0, totalRows-1))
 
 	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
 		m.cursor--
@@ -424,9 +435,7 @@ func (m *Menu) updateBT(pressed uint32) MenuAction {
 		if m.bt != nil {
 			go func() { _ = m.bt.StopDiscovery() }()
 		}
-		m.page = menuPageMain
-		m.cursor = 0
-		m.setStatus("")
+		m.backToMain()
 		return MenuActionNone
 	}
 	if m.bt == nil {
@@ -438,9 +447,7 @@ func (m *Menu) updateBT(pressed uint32) MenuAction {
 	if st.Powered {
 		totalRows += len(st.Devices)
 	}
-	if m.cursor >= totalRows {
-		m.cursor = max(0, totalRows-1)
-	}
+	m.cursor = min(m.cursor, max(0, totalRows-1))
 
 	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor > 0 {
 		m.cursor--
@@ -516,6 +523,13 @@ func (m *Menu) openOSK(net WiFiNetwork, status string) {
 	m.setStatus(status)
 }
 
+// clampOSKCursor keeps the row/col within the bounds of the current keyboard layer.
+func (m *Menu) clampOSKCursor() {
+	rows := oskLayers[m.oskLayer]
+	m.oskRow = min(m.oskRow, len(rows)-1)
+	m.oskCol = min(m.oskCol, len(rows[m.oskRow])-1)
+}
+
 func (m *Menu) updateOSK(pressed uint32) MenuAction {
 	// Desktop/simulator physical keyboard support
 	for _, r := range ebiten.AppendInputChars(nil) {
@@ -531,15 +545,9 @@ func (m *Menu) updateOSK(pressed uint32) MenuAction {
 	rows := oskLayers[m.oskLayer]
 	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.oskRow > 0 {
 		m.oskRow--
-		if m.oskCol >= len(rows[m.oskRow]) {
-			m.oskCol = len(rows[m.oskRow]) - 1
-		}
 	}
 	if pressed&(1<<DeviceIDJoypadDown) != 0 && m.oskRow < len(rows)-1 {
 		m.oskRow++
-		if m.oskCol >= len(rows[m.oskRow]) {
-			m.oskCol = len(rows[m.oskRow]) - 1
-		}
 	}
 	if pressed&(1<<DeviceIDJoypadLeft) != 0 && m.oskCol > 0 {
 		m.oskCol--
@@ -550,24 +558,18 @@ func (m *Menu) updateOSK(pressed uint32) MenuAction {
 
 	if pressed&(1<<DeviceIDJoypadY) != 0 {
 		m.oskLayer = (m.oskLayer + 1) % len(oskLayers)
-		if m.oskRow >= len(oskLayers[m.oskLayer]) {
-			m.oskRow = len(oskLayers[m.oskLayer]) - 1
-		}
-		if m.oskCol >= len(oskLayers[m.oskLayer][m.oskRow]) {
-			m.oskCol = len(oskLayers[m.oskLayer][m.oskRow]) - 1
-		}
 	}
+	m.clampOSKCursor()
+
 	if pressed&(1<<DeviceIDJoypadX) != 0 {
-		m.page = menuPageWiFi
-		m.setStatus("")
+		m.backToWiFi() // X: Cancel
 		return MenuActionNone
 	}
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		if len(m.oskText) > 0 {
 			m.oskText = m.oskText[:len(m.oskText)-1]
 		} else {
-			m.page = menuPageWiFi
-			m.setStatus("")
+			m.backToWiFi()
 		}
 		return MenuActionNone
 	}
@@ -592,9 +594,6 @@ func (m *Menu) updateOSK(pressed uint32) MenuAction {
 			m.oskLayer = 0
 		case "123":
 			m.oskLayer = 2
-			if m.oskCol >= len(oskLayers[2][m.oskRow]) {
-				m.oskCol = len(oskLayers[2][m.oskRow]) - 1
-			}
 		case "OK":
 			m.submitOSK()
 		default:
@@ -603,6 +602,7 @@ func (m *Menu) updateOSK(pressed uint32) MenuAction {
 				m.oskLastAt = time.Now()
 			}
 		}
+		m.clampOSKCursor()
 	}
 	return MenuActionNone
 }
@@ -620,22 +620,13 @@ func (m *Menu) submitOSK() {
 
 // --- System Update Flow ---
 
-func (m *Menu) updateRootDir() string {
-	if runtime.GOOS == "linux" {
-		if _, err := os.Stat("/mnt/sdcard"); err == nil {
-			return "/mnt/sdcard"
-		}
-	}
-	return "."
-}
-
 func (m *Menu) startUpdateCheck() {
 	m.setBusy(true)
 	m.setStatus("Checking for testing release...")
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		info, err := CheckUpdate(ctx, m.updateRootDir())
+		info, err := CheckUpdate(ctx, appRoot())
 		m.setBusy(false)
 		if err != nil {
 			m.setStatus("Update check failed: " + err.Error())
@@ -659,9 +650,7 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.page = menuPageMain
-		m.cursor = 0
-		m.setStatus("")
+		m.backToMain()
 		return MenuActionNone
 	}
 	if pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
@@ -669,21 +658,18 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 	}
 	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
 		if m.cursor == 1 {
-			m.page = menuPageMain
-			m.cursor = 0
+			m.backToMain()
 			return MenuActionNone
 		}
-		m.mu.Lock()
-		info := m.pendingUpdate
-		m.mu.Unlock()
+		info := m.getPendingUpdate()
 		if info == nil {
-			m.page = menuPageMain
+			m.backToMain()
 			return MenuActionNone
 		}
 		m.setBusy(true)
 		m.setStatus("Starting update...")
 		go func() {
-			err := ApplyUpdate(context.Background(), m.updateRootDir(), *info, func(msg string) {
+			err := ApplyUpdate(context.Background(), appRoot(), *info, func(msg string) {
 				m.setStatus(msg)
 			})
 			m.setBusy(false)
@@ -698,11 +684,11 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 // --- Full-Screen MinUI / Allium-Inspired Renderer ---
 
 var (
-	colBg      = color.RGBA{16, 16, 20, 255}
-	colSurface = color.RGBA{28, 29, 36, 255}
-	colPill    = color.RGBA{235, 238, 245, 255}
-	colAccent  = color.RGBA{96, 180, 255, 255}
-	colBorder  = color.RGBA{50, 52, 62, 255}
+	colBg       = color.RGBA{16, 16, 20, 255}
+	colSurface  = color.RGBA{28, 29, 36, 255}
+	colSelected = color.RGBA{48, 72, 112, 255}
+	colAccent   = color.RGBA{96, 180, 255, 255}
+	colBorder   = color.RGBA{50, 52, 62, 255}
 )
 
 // Draw renders the full-screen menu UI.
@@ -797,13 +783,13 @@ func (m *Menu) drawHeaderStatus(screen *ebiten.Image, w int) {
 func (m *Menu) drawRow(screen *ebiten.Image, w, y int, selected bool, left, right string) {
 	const rowH = 34
 	const padX = 16
+	bg := colSurface
 	if selected {
-		vector.FillRect(screen, float32(padX), float32(y), float32(w-padX*2), rowH, colPill, false)
-		// Highlight text in dark contrast? DebugPrintAt always draws white, so use a dark-tinted pill + accent bar!
-		vector.FillRect(screen, float32(padX), float32(y), float32(w-padX*2), rowH, color.RGBA{48, 72, 112, 255}, false)
+		bg = colSelected
+	}
+	vector.FillRect(screen, float32(padX), float32(y), float32(w-padX*2), rowH, bg, false)
+	if selected {
 		vector.FillRect(screen, float32(padX), float32(y), 4, rowH, colAccent, false)
-	} else {
-		vector.FillRect(screen, float32(padX), float32(y), float32(w-padX*2), rowH, colSurface, false)
 	}
 	ebitenutil.DebugPrintAt(screen, left, padX+12, y+10)
 	if right != "" {
@@ -838,10 +824,7 @@ func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 		return
 	}
 	maxRows := max(1, (h-145)/40)
-	start := 0
-	if m.cursor-1 >= maxRows {
-		start = (m.cursor - 1) - maxRows + 1
-	}
+	start := max(0, m.cursor-maxRows)
 	for i := start; i < len(st.Networks) && i-start < maxRows; i++ {
 		n := st.Networks[i]
 		lock := "[*]"
@@ -880,10 +863,7 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 		return
 	}
 	maxRows := max(1, (h-145)/40)
-	start := 0
-	if m.cursor-1 >= maxRows {
-		start = (m.cursor - 1) - maxRows + 1
-	}
+	start := max(0, m.cursor-maxRows)
 	for i := start; i < len(st.Devices) && i-start < maxRows; i++ {
 		d := st.Devices[i]
 		right := d.Kind.String()
@@ -927,7 +907,7 @@ func (m *Menu) drawOSK(screen *ebiten.Image, w, _ int) {
 			y := startY + rIdx*(rowH+6)
 			bg := colSurface
 			if rIdx == m.oskRow && cIdx == m.oskCol {
-				bg = color.RGBA{48, 72, 112, 255}
+				bg = colSelected
 			}
 			vector.FillRect(screen, float32(x), float32(y), float32(keyW), float32(rowH), bg, false)
 			if rIdx == m.oskRow && cIdx == m.oskCol {
@@ -940,9 +920,7 @@ func (m *Menu) drawOSK(screen *ebiten.Image, w, _ int) {
 }
 
 func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, _ int) {
-	m.mu.Lock()
-	info := m.pendingUpdate
-	m.mu.Unlock()
+	info := m.getPendingUpdate()
 
 	msg := "A new testing release is available."
 	if info != nil {
