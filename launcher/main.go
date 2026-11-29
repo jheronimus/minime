@@ -309,12 +309,18 @@ func main() {
 		_ = platform.Close()
 	}()
 
-	wifi := NewWiFiService(settings)
+	wifi := NewWiFiService()
+	if snap := settings.Snapshot(); snap.WiFiEnabled != nil {
+		_ = wifi.SetPowered(*snap.WiFiEnabled)
+	}
 	defer func() {
 		_ = wifi.Close()
 	}()
 
-	bt := NewBluetoothService(settings)
+	bt := NewBluetoothService()
+	if snap := settings.Snapshot(); snap.BluetoothEnabled != nil {
+		_ = bt.SetPowered(*snap.BluetoothEnabled)
+	}
 	defer func() {
 		_ = bt.Close()
 	}()

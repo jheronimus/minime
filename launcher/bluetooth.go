@@ -56,8 +56,11 @@ type BluetoothState struct {
 type BluetoothBackend interface {
 	State() BluetoothState
 	SetPowered(on bool) error
+	SetPoweredAsync(on bool)
 	StartDiscovery() error
+	StartDiscoveryAsync()
 	StopDiscovery() error
+	StopDiscoveryAsync()
 	Connect(path dbus.ObjectPath) error
 	Disconnect(path dbus.ObjectPath) error
 	DropDevice(path dbus.ObjectPath)
@@ -65,11 +68,11 @@ type BluetoothBackend interface {
 }
 
 // NewBluetoothService creates a D-Bus BlueZ client on Linux or a simulator stub elsewhere.
-func NewBluetoothService(settings *SettingsStore) BluetoothBackend {
+func NewBluetoothService() BluetoothBackend {
 	if runtime.GOOS != "linux" {
-		return newStubBluetooth(settings)
+		return newStubBluetooth()
 	}
-	return newBluezClient(settings)
+	return newBluezClient()
 }
 
 // classifyBTDevice returns BTKindAudio, BTKindGamepad, or BTKindUnknown for unsupported devices.
@@ -122,7 +125,6 @@ const (
 type bluezClient struct {
 	mu          sync.RWMutex
 	conn        *dbus.Conn
-	settings    *SettingsStore
 	adapterPath dbus.ObjectPath
 	state       BluetoothState
 	connecting  map[dbus.ObjectPath]bool
@@ -132,9 +134,8 @@ type bluezClient struct {
 	wg        sync.WaitGroup
 }
 
-func newBluezClient(settings *SettingsStore) *bluezClient {
+func newBluezClient() *bluezClient {
 	c := &bluezClient{
-		settings:   settings,
 		connecting: make(map[dbus.ObjectPath]bool),
 		stopCh:     make(chan struct{}),
 	}
@@ -164,7 +165,6 @@ func newBluezClient(settings *SettingsStore) *bluezClient {
 	)
 
 	c.refreshObjects()
-	c.applySavedPower()
 
 	sigCh := make(chan *dbus.Signal, 32)
 	conn.Signal(sigCh)
@@ -173,15 +173,6 @@ func newBluezClient(settings *SettingsStore) *bluezClient {
 	})
 
 	return c
-}
-
-func (c *bluezClient) applySavedPower() {
-	if c.settings == nil {
-		return
-	}
-	if snap := c.settings.Snapshot(); snap.BluetoothEnabled != nil {
-		_ = c.setPoweredInternal(*snap.BluetoothEnabled, false)
-	}
 }
 
 func (c *bluezClient) State() BluetoothState {
@@ -193,16 +184,6 @@ func (c *bluezClient) State() BluetoothState {
 }
 
 func (c *bluezClient) SetPowered(on bool) error {
-	return c.setPoweredInternal(on, true)
-}
-
-func (c *bluezClient) setPoweredInternal(on, persist bool) error {
-	if persist && c.settings != nil {
-		c.settings.Update(func(s *Settings) {
-			s.BluetoothEnabled = new(on)
-		})
-	}
-
 	c.mu.RLock()
 	conn := c.conn
 	adapter := c.adapterPath
@@ -474,31 +455,41 @@ func (c *bluezClient) refreshObjects() {
 	c.mu.Unlock()
 }
 
+// SetPoweredAsync powers the adapter on the backend's worker group, starting
+// discovery when powering on.
+func (c *bluezClient) SetPoweredAsync(on bool) {
+	c.wg.Go(func() {
+		if err := c.SetPowered(on); err == nil && on {
+			_ = c.StartDiscovery()
+		}
+	})
+}
+
+// StartDiscoveryAsync runs StartDiscovery on the backend's worker group.
+func (c *bluezClient) StartDiscoveryAsync() {
+	c.wg.Go(func() { _ = c.StartDiscovery() })
+}
+
+// StopDiscoveryAsync runs StopDiscovery on the backend's worker group.
+func (c *bluezClient) StopDiscoveryAsync() {
+	c.wg.Go(func() { _ = c.StopDiscovery() })
+}
+
 // --- macOS / Non-Linux Simulator Stub ---
 
 type stubBluetooth struct {
-	mu       sync.RWMutex
-	settings *SettingsStore
-	state    BluetoothState
+	mu    sync.RWMutex
+	state BluetoothState
 }
 
-func newStubBluetooth(settings *SettingsStore) *stubBluetooth {
-	powered := true
-	if settings != nil {
-		if snap := settings.Snapshot(); snap.BluetoothEnabled != nil {
-			powered = *snap.BluetoothEnabled
-		}
-	}
+func newStubBluetooth() *stubBluetooth {
 	s := &stubBluetooth{
-		settings: settings,
 		state: BluetoothState{
 			Available: true,
-			Powered:   powered,
+			Powered:   true,
 		},
 	}
-	if powered {
-		s.seedDevices()
-	}
+	s.seedDevices()
 	return s
 }
 
@@ -519,11 +510,6 @@ func (s *stubBluetooth) State() BluetoothState {
 }
 
 func (s *stubBluetooth) SetPowered(on bool) error {
-	if s.settings != nil {
-		s.settings.Update(func(cfg *Settings) {
-			cfg.BluetoothEnabled = new(on)
-		})
-	}
 	s.mu.Lock()
 	s.state.Powered = on
 	if !on {
@@ -553,6 +539,15 @@ func (s *stubBluetooth) StopDiscovery() error {
 	s.mu.Unlock()
 	return nil
 }
+
+// StartDiscoveryAsync is a no-op: the stub has no background discovery.
+func (s *stubBluetooth) StartDiscoveryAsync() {}
+
+// StopDiscoveryAsync is a no-op: the stub has no background discovery.
+func (s *stubBluetooth) StopDiscoveryAsync() {}
+
+// SetPoweredAsync applies synchronously so tests stay deterministic.
+func (s *stubBluetooth) SetPoweredAsync(on bool) { _ = s.SetPowered(on) }
 
 func (s *stubBluetooth) Connect(path dbus.ObjectPath) error {
 	s.mu.Lock()

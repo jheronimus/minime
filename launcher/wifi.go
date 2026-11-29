@@ -38,7 +38,9 @@ type WiFiState struct {
 type WiFiBackend interface {
 	State() WiFiState
 	SetPowered(on bool) error
+	SetPoweredAsync(on bool)
 	Scan() error
+	ScanAsync()
 	PrewarmScan()
 	Connect(net WiFiNetwork, passphrase string) error
 	DropNetwork(path dbus.ObjectPath)
@@ -46,11 +48,11 @@ type WiFiBackend interface {
 }
 
 // NewWiFiService creates a D-Bus iwd client on Linux or a simulator stub elsewhere.
-func NewWiFiService(settings *SettingsStore) WiFiBackend {
+func NewWiFiService() WiFiBackend {
 	if runtime.GOOS != "linux" {
-		return newStubWiFi(settings)
+		return newStubWiFi()
 	}
-	return newIWDClient(settings)
+	return newIWDClient()
 }
 
 // --- Linux iwd D-Bus client ---
@@ -76,7 +78,6 @@ type iwdOrderedNetwork struct {
 type iwdClient struct {
 	mu       sync.RWMutex
 	conn     *dbus.Conn
-	settings *SettingsStore
 	devPath  dbus.ObjectPath
 	state    WiFiState
 	lastScan time.Time
@@ -90,9 +91,8 @@ type iwdClient struct {
 	wg        sync.WaitGroup
 }
 
-func newIWDClient(settings *SettingsStore) *iwdClient {
+func newIWDClient() *iwdClient {
 	c := &iwdClient{
-		settings:    settings,
 		passphrases: make(map[dbus.ObjectPath]string),
 		askedPass:   make(map[dbus.ObjectPath]bool),
 		stopCh:      make(chan struct{}),
@@ -118,7 +118,6 @@ func newIWDClient(settings *SettingsStore) *iwdClient {
 	)
 
 	c.refreshObjects()
-	c.applySavedPower()
 
 	sigCh := make(chan *dbus.Signal, 32)
 	conn.Signal(sigCh)
@@ -127,16 +126,6 @@ func newIWDClient(settings *SettingsStore) *iwdClient {
 	})
 
 	return c
-}
-
-func (c *iwdClient) applySavedPower() {
-	if c.settings == nil {
-		return
-	}
-	snap := c.settings.Snapshot()
-	if snap.WiFiEnabled != nil {
-		_ = c.setPoweredInternal(*snap.WiFiEnabled, false)
-	}
 }
 
 func (c *iwdClient) State() WiFiState {
@@ -148,16 +137,6 @@ func (c *iwdClient) State() WiFiState {
 }
 
 func (c *iwdClient) SetPowered(on bool) error {
-	return c.setPoweredInternal(on, true)
-}
-
-func (c *iwdClient) setPoweredInternal(on, persist bool) error {
-	if persist && c.settings != nil {
-		c.settings.Update(func(s *Settings) {
-			s.WiFiEnabled = new(on)
-		})
-	}
-
 	c.mu.RLock()
 	conn := c.conn
 	devPath := c.devPath
@@ -212,10 +191,24 @@ func (c *iwdClient) PrewarmScan() {
 		c.state.ConnectingPath == "" && time.Since(c.lastScan) > 15*time.Second
 	c.mu.RUnlock()
 	if shouldScan {
-		go func() {
-			_ = c.Scan()
-		}()
+		c.ScanAsync()
 	}
+}
+
+// ScanAsync runs a scan on the backend's worker group so callers never spawn
+// untracked goroutines.
+func (c *iwdClient) ScanAsync() {
+	c.wg.Go(func() { _ = c.Scan() })
+}
+
+// SetPoweredAsync powers the device on the backend's worker group, kicking
+// off a scan when powering on.
+func (c *iwdClient) SetPoweredAsync(on bool) {
+	c.wg.Go(func() {
+		if err := c.SetPowered(on); err == nil && on {
+			_ = c.Scan()
+		}
+	})
 }
 
 func (c *iwdClient) Connect(net WiFiNetwork, passphrase string) error {
@@ -403,28 +396,18 @@ func (c *iwdClient) refreshObjects() {
 // --- macOS / Non-Linux Simulator Stub ---
 
 type stubWiFi struct {
-	mu       sync.RWMutex
-	settings *SettingsStore
-	state    WiFiState
+	mu    sync.RWMutex
+	state WiFiState
 }
 
-func newStubWiFi(settings *SettingsStore) *stubWiFi {
-	powered := true
-	if settings != nil {
-		if snap := settings.Snapshot(); snap.WiFiEnabled != nil {
-			powered = *snap.WiFiEnabled
-		}
-	}
+func newStubWiFi() *stubWiFi {
 	s := &stubWiFi{
-		settings: settings,
 		state: WiFiState{
 			Available: true,
-			Powered:   powered,
+			Powered:   true,
 		},
 	}
-	if powered {
-		s.seedNetworks()
-	}
+	s.seedNetworks()
 	return s
 }
 
@@ -446,11 +429,6 @@ func (s *stubWiFi) State() WiFiState {
 }
 
 func (s *stubWiFi) SetPowered(on bool) error {
-	if s.settings != nil {
-		s.settings.Update(func(cfg *Settings) {
-			cfg.WiFiEnabled = new(on)
-		})
-	}
 	s.mu.Lock()
 	s.state.Powered = on
 	if !on {
@@ -464,6 +442,12 @@ func (s *stubWiFi) SetPowered(on bool) error {
 }
 
 func (s *stubWiFi) Scan() error { return nil }
+
+// ScanAsync is a no-op: the stub has no background scanning.
+func (s *stubWiFi) ScanAsync() {}
+
+// SetPoweredAsync applies synchronously so tests stay deterministic.
+func (s *stubWiFi) SetPoweredAsync(on bool) { _ = s.SetPowered(on) }
 
 func (s *stubWiFi) PrewarmScan() {}
 

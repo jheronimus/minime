@@ -102,7 +102,7 @@ func TestOSKCoversAllPrintableASCII(t *testing.T) {
 }
 
 func TestMenuContextSwitching(t *testing.T) {
-	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
@@ -154,12 +154,12 @@ func TestMenuGameSettingsPage(t *testing.T) {
 		},
 		{Key: "locked", Label: "Locked", Default: "on", Value: "on"},
 	}}
-	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.SetCoreOptions(backend)
 	m.Open(true, "Test")
 
 	// Without a backend bound, selecting the entry must not enter the page.
-	plain := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	plain := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	plain.Open(true, "Test")
 	plain.cursor = 1
 	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || plain.page != menuPageMain {
@@ -309,7 +309,7 @@ func TestCheckUpdateWithMockServer(t *testing.T) {
 func TestMenuAccountsPage(t *testing.T) {
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	scraper := &Scraper{queued: make(chan struct{}, 1)}
-	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.BindAccounts(settings, scraper)
 	m.Open(false, "")
 
@@ -377,7 +377,7 @@ func TestMenuAccountsPage(t *testing.T) {
 
 func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.BindAccounts(settings, nil)
 	m.Open(false, "")
 	m.page = menuPageAccounts
@@ -396,7 +396,7 @@ func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 }
 
 func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
-	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.Open(false, "")
 	m.page = menuPageWiFi
 	m.openOSK(m.wifiOSK(WiFiNetwork{SSID: "CoffeeShop"}, ""))
@@ -440,12 +440,12 @@ func TestMenuSavestatesPage(t *testing.T) {
 	backend := &stubSavestates{slots: []SavestateSlot{
 		{Slot: 0, Exists: true, ModTime: time.Now()},
 	}}
-	m := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.SetSavestates(backend)
 	m.Open(true, "Test")
 
 	// Without a backend bound, selecting the entry must not enter the page.
-	plain := NewMenu(nil, nil, newStubWiFi(nil), newStubBluetooth(nil))
+	plain := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	plain.Open(true, "Test")
 	plain.cursor = 1
 	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || plain.page != menuPageMain {
