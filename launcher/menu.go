@@ -215,6 +215,22 @@ func (m *Menu) currentMask() uint32 {
 	return m.input.RawState()
 }
 
+// persistWiFiEnabled saves the power-toggle intent; the backend applies it.
+func (m *Menu) persistWiFiEnabled(on bool) {
+	if m.settings == nil {
+		return
+	}
+	m.settings.Update(func(s *Settings) { s.WiFiEnabled = new(on) })
+}
+
+// persistBluetoothEnabled saves the power-toggle intent; the backend applies it.
+func (m *Menu) persistBluetoothEnabled(on bool) {
+	if m.settings == nil {
+		return
+	}
+	m.settings.Update(func(s *Settings) { s.BluetoothEnabled = new(on) })
+}
+
 func (m *Menu) pollButtons() (pressed uint32) {
 	return m.repeater.poll(m.currentMask(),
 		DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight)
@@ -468,7 +484,7 @@ func (m *Menu) enterWiFi() {
 	m.lastScanTrig = time.Time{}
 	if m.wifi != nil && m.wifi.State().Powered {
 		m.lastScanTrig = time.Now()
-		go func() { _ = m.wifi.Scan() }()
+		m.wifi.ScanAsync()
 	}
 }
 
@@ -483,7 +499,7 @@ func (m *Menu) tickWiFiScan() {
 	if time.Since(m.lastScanTrig) >= m.scanInterval {
 		m.lastScanTrig = time.Now()
 		m.scanInterval = min(30*time.Second, m.scanInterval*2)
-		go func() { _ = m.wifi.Scan() }()
+		m.wifi.ScanAsync()
 	}
 }
 
@@ -513,11 +529,8 @@ func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 			target := !st.Powered
 			m.scanInterval = 5 * time.Second
 			m.lastScanTrig = time.Now()
-			go func() {
-				if err := m.wifi.SetPowered(target); err == nil && target {
-					_ = m.wifi.Scan()
-				}
-			}()
+			m.persistWiFiEnabled(target)
+			m.wifi.SetPoweredAsync(target)
 		}
 		return MenuActionNone
 	}
@@ -571,14 +584,14 @@ func (m *Menu) enterBT() {
 	m.cursor = 0
 	m.setStatus("")
 	if m.bt != nil && m.bt.State().Powered {
-		go func() { _ = m.bt.StartDiscovery() }()
+		m.bt.StartDiscoveryAsync()
 	}
 }
 
 func (m *Menu) updateBT(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		if m.bt != nil {
-			go func() { _ = m.bt.StopDiscovery() }()
+			m.bt.StopDiscoveryAsync()
 		}
 		m.backToMain()
 		return MenuActionNone
@@ -598,11 +611,8 @@ func (m *Menu) updateBT(pressed uint32) MenuAction {
 	if m.cursor == 0 {
 		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
 			target := !st.Powered
-			go func() {
-				if err := m.bt.SetPowered(target); err == nil && target {
-					_ = m.bt.StartDiscovery()
-				}
-			}()
+			m.persistBluetoothEnabled(target)
+			m.bt.SetPoweredAsync(target)
 		}
 		return MenuActionNone
 	}

@@ -299,7 +299,7 @@ func scraperHarness(t *testing.T, romsDir string) (*Scraper, *atomic.Int32, *ato
 
 	var mu sync.Mutex
 	var artEvents, statusEvents []string
-	s := NewScraper(settings, newStubWiFi(nil), romsDir,
+	s := NewScraper(settings, newStubWiFi(), romsDir,
 		func(system, title string) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -380,7 +380,7 @@ func TestScraperDisabledWithoutCredentials(t *testing.T) {
 
 	// Settings without a ScreenScraper account.
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	s := NewScraper(settings, newStubWiFi(nil), romsDir, nil, nil)
+	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	s.Enqueue([]GameEntry{{Title: "Game", System: "sfc", Versions: []GameVersion{{Path: "x"}}}})
@@ -413,7 +413,7 @@ func TestScraperNegativeCache(t *testing.T) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	s := NewScraper(settings, newStubWiFi(nil), romsDir, nil, nil)
+	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := GameEntry{Title: "Obscure", System: "sfc", Versions: []GameVersion{{Path: rom}}}
@@ -465,7 +465,7 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 		s.ScreenscraperPassword = new("pass")
 	})
 
-	wifi := newStubWiFi(nil)
+	wifi := newStubWiFi()
 	_ = wifi.SetPowered(false) // no ConnectedSSID anymore
 	s := NewScraper(settings, wifi, romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
@@ -531,7 +531,7 @@ func TestScraperLibretroArcadeResolvesTitle(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	s := NewScraper(settings, newStubWiFi(nil), romsDir, nil, nil)
+	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	// Zip-name games have a bare title; the vendored dat must resolve it.
@@ -574,7 +574,7 @@ func libretroHarness(t *testing.T, romsDir string) (*Scraper, *atomic.Int32, *at
 	t.Cleanup(srv.Close)
 
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	s := NewScraper(settings, newStubWiFi(nil), romsDir, nil, nil)
+	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
 	t.Cleanup(func() { _ = s.Close() })
 
 	return s, &titlesHits, &snapsHits, &boxHits
@@ -651,7 +651,7 @@ func TestScraperLibretroNegativeCache(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	s := NewScraper(settings, newStubWiFi(nil), romsDir, nil, nil)
+	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := GameEntry{Title: "Obscure", System: "sfc", Versions: []GameVersion{{Path: rom}}}
@@ -695,7 +695,7 @@ func TestScraperLibretroNeedsNoAccount(t *testing.T) {
 
 	// Settings store without any ScreenScraper account configured.
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	s := NewScraper(settings, newStubWiFi(nil), romsDir, nil, nil)
+	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := GameEntry{Title: "Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}
