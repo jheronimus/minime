@@ -593,20 +593,6 @@ func writeThumbnail(path string, f Frame) error {
 	return nil
 }
 
-// loadThumbnail decodes a slot's thumbnail PNG.
-func loadThumbnail(path string) (image.Image, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	img, _, err := image.Decode(f)
-	if err != nil {
-		return nil, fmt.Errorf("decode thumbnail %s: %w", path, err)
-	}
-	return img, nil
-}
-
 // --- Frame controller ---
 
 // FrameConfig carries the dependencies of a new FrameController.
@@ -890,7 +876,7 @@ func (fc *FrameController) Thumbnail(slot int) (image.Image, bool) {
 	if slot < 0 || slot >= savestateSlotCount {
 		return nil, false
 	}
-	img, err := loadThumbnail(thumbnailPath(fc.saveDir, fc.title, slot))
+	img, err := decodeImageFile(thumbnailPath(fc.saveDir, fc.title, slot))
 	if err != nil {
 		return nil, false
 	}

@@ -1,0 +1,141 @@
+package main
+
+import (
+	"bytes"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestButtonRepeater(t *testing.T) {
+	now := time.Unix(0, 0)
+	r := buttonRepeater{now: func() time.Time { return now }}
+	const up = 1 << DeviceIDJoypadUp
+	const down = 1 << DeviceIDJoypadDown
+
+	// Edge detect: a held button reports once, not on every poll.
+	if got := r.poll(up, DeviceIDJoypadUp); got != up {
+		t.Fatalf("press = %d, want %d", got, up)
+	}
+	if got := r.poll(up, DeviceIDJoypadUp); got != 0 {
+		t.Fatalf("held button re-reported: %d", got)
+	}
+
+	// No repeat before the 250ms delay elapses.
+	now = now.Add(240 * time.Millisecond)
+	if got := r.poll(up, DeviceIDJoypadUp); got != 0 {
+		t.Fatal("repeat injected before the delay")
+	}
+
+	// After the delay, repeats come at the 60ms rate.
+	now = now.Add(20 * time.Millisecond) // 260ms total
+	if got := r.poll(up, DeviceIDJoypadUp); got != up {
+		t.Fatal("no repeat after the delay")
+	}
+	now = now.Add(50 * time.Millisecond)
+	if got := r.poll(up, DeviceIDJoypadUp); got != 0 {
+		t.Fatal("repeat injected before the rate interval")
+	}
+	now = now.Add(15 * time.Millisecond)
+	if got := r.poll(up, DeviceIDJoypadUp); got != up {
+		t.Fatal("no repeat at the rate interval")
+	}
+
+	// Release clears repeat state; re-press is a fresh edge.
+	now = now.Add(time.Second)
+	if got := r.poll(0); got != 0 {
+		t.Fatal("release reported a press")
+	}
+	if got := r.poll(down, DeviceIDJoypadUp, DeviceIDJoypadDown); got != down {
+		t.Fatalf("new direction edge = %d, want %d", got, down)
+	}
+	now = now.Add(100 * time.Millisecond)
+	if got := r.poll(down, DeviceIDJoypadUp, DeviceIDJoypadDown); got != 0 {
+		t.Fatal("new direction repeated before the delay")
+	}
+	now = now.Add(200 * time.Millisecond)
+	if got := r.poll(down, DeviceIDJoypadUp, DeviceIDJoypadDown); got != down {
+		t.Fatal("new direction never repeated")
+	}
+
+	// reset seeds the mask: a button held before the reset (e.g. the one that
+	// opened the menu) must not count as just-pressed afterwards.
+	r.reset(up)
+	if got := r.poll(up, DeviceIDJoypadUp); got != 0 {
+		t.Fatal("held button counted as just-pressed after reset")
+	}
+}
+
+func TestMoveCursor(t *testing.T) {
+	const up = 1 << DeviceIDJoypadUp
+	const down = 1 << DeviceIDJoypadDown
+
+	if got := moveCursor(2, up, 5); got != 1 {
+		t.Fatalf("moveCursor up = %d, want 1", got)
+	}
+	if got := moveCursor(0, up, 5); got != 0 {
+		t.Fatalf("moveCursor clamped low = %d, want 0", got)
+	}
+	if got := moveCursor(4, down, 5); got != 4 {
+		t.Fatalf("moveCursor clamped high = %d, want 4", got)
+	}
+	if got := moveCursor(0, down, 0); got != 0 {
+		t.Fatalf("moveCursor on empty list = %d, want 0", got)
+	}
+}
+
+func TestScrollWindow(t *testing.T) {
+	start, maxRows := scrollWindow(0, 200, 40)
+	if start != 0 || maxRows != 5 {
+		t.Fatalf("scrollWindow(0) = %d, %d; want 0, 5", start, maxRows)
+	}
+
+	// A cursor at the last visible row keeps the window at the top.
+	if start, _ = scrollWindow(4, 200, 40); start != 0 {
+		t.Fatalf("start = %d, want 0", start)
+	}
+
+	// Scrolling past the window pins the cursor to the bottom row — never
+	// one row past it (the old menu formula's off-by-one left the selected
+	// row invisible).
+	if start, _ = scrollWindow(10, 200, 40); start != 6 {
+		t.Fatalf("start = %d, want 6 (cursor on the last visible row)", start)
+	}
+}
+
+func TestFitRect(t *testing.T) {
+	scale, x, y := fitRect(100, 50, 200, 200)
+	if scale != 2 || x != 0 || y != 50 {
+		t.Fatalf("fitRect = %v, %d, %d; want 2, 0, 50", scale, x, y)
+	}
+	scale, x, y = fitRect(40, 40, 100, 60)
+	if scale != 1.5 || x != 20 || y != 0 {
+		t.Fatalf("fitRect = %v, %d, %d; want 1.5, 20, 0", scale, x, y)
+	}
+}
+
+func TestDecodeFirstImage(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "a.png")
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(valid, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	garbage := filepath.Join(dir, "b.png")
+	if err := os.WriteFile(garbage, []byte("not an image"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := decodeFirstImage([]string{garbage, filepath.Join(dir, "missing.png"), valid}); got == nil {
+		t.Fatal("valid PNG after failures not decoded")
+	}
+	if got := decodeFirstImage([]string{filepath.Join(dir, "missing.png")}); got != nil {
+		t.Fatal("missing file returned an image")
+	}
+}

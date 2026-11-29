@@ -525,9 +525,9 @@ func TestThumbnailEncodeDecode(t *testing.T) {
 	if err := writeThumbnail(path, frame); err != nil {
 		t.Fatalf("writeThumbnail: %v", err)
 	}
-	img, err := loadThumbnail(path)
+	img, err := decodeImageFile(path)
 	if err != nil {
-		t.Fatalf("loadThumbnail: %v", err)
+		t.Fatalf("decodeImageFile: %v", err)
 	}
 	if b := img.Bounds(); b.Dx() != thumbnailWidth || b.Dy() != thumbnailHeight {
 		t.Fatalf("thumbnail size %dx%d, want %dx%d", b.Dx(), b.Dy(), thumbnailWidth, thumbnailHeight)
