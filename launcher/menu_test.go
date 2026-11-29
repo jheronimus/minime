@@ -326,7 +326,7 @@ func TestMenuAccountsPage(t *testing.T) {
 	if m.oskReq.masked {
 		t.Errorf("login prompt must not be masked")
 	}
-	m.oskText = []rune("myuser")
+	m.kb.buf = []rune("myuser")
 	m.submitOSK()
 	if m.page != menuPageAccounts {
 		t.Fatalf("expected return to accounts page, got %v", m.page)
@@ -343,7 +343,7 @@ func TestMenuAccountsPage(t *testing.T) {
 	if !m.oskReq.masked {
 		t.Errorf("password prompt must be masked")
 	}
-	m.oskText = []rune("secret")
+	m.kb.buf = []rune("secret")
 	m.submitOSK()
 	if got := settings.Snapshot().ScreenscraperPassword; got == nil || *got != "secret" {
 		t.Errorf("ScreenscraperPassword = %v, want secret", got)
@@ -354,8 +354,8 @@ func TestMenuAccountsPage(t *testing.T) {
 	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
 		t.Fatalf("expected OSK from login row, page=%v", m.page)
 	}
-	if string(m.oskText) != "myuser" {
-		t.Errorf("login prefill = %q, want myuser", string(m.oskText))
+	if m.kb.text() != "myuser" {
+		t.Errorf("login prefill = %q, want myuser", m.kb.text())
 	}
 	m.submitOSK()
 	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
@@ -366,7 +366,7 @@ func TestMenuAccountsPage(t *testing.T) {
 	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
 		t.Fatalf("expected OSK, page=%v", m.page)
 	}
-	m.oskText = []rune("changed")
+	m.kb.buf = []rune("changed")
 	if m.updateOSK(1<<DeviceIDJoypadX) != MenuActionNone || m.page != menuPageAccounts {
 		t.Errorf("X must cancel back to accounts page, page=%v", m.page)
 	}
@@ -385,7 +385,7 @@ func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
 		t.Fatalf("expected OSK, page=%v", m.page)
 	}
-	m.oskText = nil
+	m.kb.buf = nil
 	m.submitOSK()
 	if m.page != menuPageOSK {
 		t.Errorf("empty submit must stay on OSK page, got %v", m.page)
@@ -406,7 +406,7 @@ func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
 	if !m.oskReq.masked {
 		t.Errorf("wifi passphrase prompt must be masked")
 	}
-	m.oskText = []rune("hunter2")
+	m.kb.buf = []rune("hunter2")
 	if m.updateOSK(1<<DeviceIDJoypadX) != MenuActionNone || m.page != menuPageWiFi {
 		t.Errorf("X must return to the wifi page, got %v", m.page)
 	}
