@@ -67,7 +67,7 @@ func TestGambatteCoreOptions(t *testing.T) {
 	// be ignored) on top of the captured defaults.
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
 	settings := NewSettingsStore(settingsPath)
-	settings.Update(func(cfg *Settings) {
+	_ = settings.Update(func(cfg *Settings) {
 		cfg.CoreOptions = map[string]map[string]string{
 			coreName(corePath): {probe.Key: override, "minime_nonexistent": "x"},
 		}

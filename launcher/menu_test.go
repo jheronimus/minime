@@ -18,7 +18,7 @@ func TestSettingsPersistence(t *testing.T) {
 
 	on := true
 	off := false
-	s1.Update(func(cfg *Settings) {
+	_ = s1.Update(func(cfg *Settings) {
 		cfg.WiFiEnabled = &on
 		cfg.BluetoothEnabled = &off
 	})
@@ -241,7 +241,7 @@ func TestCycleChoice(t *testing.T) {
 func TestCoreOptionsPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	s1 := NewSettingsStore(path)
-	s1.Update(func(cfg *Settings) {
+	_ = s1.Update(func(cfg *Settings) {
 		cfg.CoreOptions = map[string]map[string]string{
 			"genesis_plus_gx": {"region": "pal"},
 		}

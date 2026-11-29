@@ -292,7 +292,7 @@ func scraperHarness(t *testing.T, romsDir string) (*Scraper, *atomic.Int32, *ato
 	t.Cleanup(srv.Close)
 
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	settings.Update(func(s *Settings) {
+	_ = settings.Update(func(s *Settings) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
@@ -409,7 +409,7 @@ func TestScraperNegativeCache(t *testing.T) {
 	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
 
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	settings.Update(func(s *Settings) {
+	_ = settings.Update(func(s *Settings) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
@@ -460,7 +460,7 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
 
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	settings.Update(func(s *Settings) {
+	_ = settings.Update(func(s *Settings) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
