@@ -41,9 +41,3 @@ func (d *dbusLoop) run(refresh func()) {
 		}
 	}
 }
-
-// stop closes the loop once and waits for it and the worker group to exit.
-func (d *dbusLoop) stop() {
-	d.closeOnce.Do(func() { close(d.stopCh) })
-	d.wg.Wait()
-}
