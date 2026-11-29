@@ -31,6 +31,11 @@ var (
 	ssDevPassword = ""
 )
 
+// ssUseLibretro selects the art source. While Minime's ScreenScraper developer
+// credentials are pending, art comes from the anonymous libretro thumbnail
+// server (no account, no quotas). Flip to false once the key is baked in.
+var ssUseLibretro = true
+
 // Vars so tests can point the client at a stub server and drop the pacing.
 var (
 	ssBaseURL     = "https://www.screenscraper.fr/api2/jeuInfos.php"
@@ -38,7 +43,41 @@ var (
 	ssHTTP        = &http.Client{Timeout: 30 * time.Second}
 	ssMinInterval = time.Second
 	ssOfflineWait = 30 * time.Second
+
+	libretroThumbsURL = "https://thumbnails.libretro.com"
 )
+
+// systemLibretroNames maps roms/<system> folder names to the libretro
+// thumbnail system directories that may hold its art, first match wins.
+var systemLibretroNames = map[string][]string{
+	"32x":    {"Sega - 32X"},
+	"arcade": {"FBNeo - Arcade Games", "MAME"},
+	"dc":     {"Sega - Dreamcast"},
+	"fc":     {"Nintendo - Nintendo Entertainment System", "Nintendo - Family Computer Disk System"},
+	"gb":     {"Nintendo - Game Boy"},
+	"gba":    {"Nintendo - Game Boy Advance"},
+	"gbc":    {"Nintendo - Game Boy Color"},
+	"gg":     {"Sega - Game Gear"},
+	"lynx":   {"Atari - Lynx"},
+	"md":     {"Sega - Mega Drive - Genesis"},
+	"mdcd":   {"Sega - Mega-CD - Sega CD"},
+	"n64":    {"Nintendo - Nintendo 64"},
+	"nds":    {"Nintendo - Nintendo DS"},
+	"ngp":    {"SNK - Neo Geo Pocket Color", "SNK - Neo Geo Pocket"},
+	"pce":    {"NEC - PC Engine - TurboGrafx 16"},
+	"pcecd":  {"NEC - PC Engine CD - TurboGrafx-CD"},
+	"psp":    {"Sony - PlayStation Portable"},
+	"psx":    {"Sony - PlayStation"},
+	"sfc":    {"Nintendo - Super Nintendo Entertainment System"},
+	"sgfx":   {"NEC - PC Engine SuperGrafx"},
+	"sms":    {"Sega - Master System - Mark III"},
+	"ss":     {"Sega - Saturn"},
+	"ws":     {"Bandai - WonderSwan", "Bandai - WonderSwan Color"},
+}
+
+// libretroArtSets is the thumbnail-set fallback order: title screens first
+// (the look the grid mimics), then in-game snapshots, then box art.
+var libretroArtSets = []string{"Named_Titles", "Named_Snaps", "Named_Boxarts"}
 
 // ssMissingRetryAfter is how long a "game not found" answer is cached on disk
 // before the entry is retried.
@@ -316,6 +355,10 @@ func ssPickMedia(medias []ssMedia, mediaType string) (url, format string, ok boo
 	return "", "", false
 }
 
+// errHTTP404 marks a missing remote file so callers can distinguish "no such
+// art" from server hiccups.
+var errHTTP404 = errors.New("HTTP 404")
+
 // ssDownload saves a media URL to dst atomically via temp file + rename.
 func ssDownload(ctx context.Context, rawURL, dst string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -327,6 +370,9 @@ func ssDownload(ctx context.Context, rawURL, dst string) error {
 		return fmt.Errorf("downloading media: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("downloading media: %w", errHTTP404)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("downloading media: HTTP %d", resp.StatusCode)
 	}
@@ -389,6 +435,33 @@ func ssArtName(base, format string) string {
 	default:
 		return base + ".png"
 	}
+}
+
+// libretroNames lists the thumbnail filenames to try for a game: the ROM file
+// name first (libretro names thumbnails after the ROM, region brackets
+// included), then the display title without brackets.
+func libretroNames(romPath, title string) []string {
+	base := strings.TrimSuffix(filepath.Base(romPath), filepath.Ext(romPath))
+	var out []string
+	if base != "" {
+		out = append(out, libretroSanitize(base))
+	}
+	if title != "" && title != base {
+		out = append(out, libretroSanitize(title))
+	}
+	return out
+}
+
+// libretroSanitize replaces filesystem-illegal characters with "_", matching
+// the libretro thumbnail naming convention.
+func libretroSanitize(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '&', '*', '/', ':', '`', '<', '>', '?', '\\', '|', '"':
+			return '_'
+		}
+		return r
+	}, name)
 }
 
 // Scraper fetches box art for games from ScreenScraper in a single background
@@ -546,14 +619,62 @@ func (s *Scraper) drain() {
 	}
 }
 
-// canScrape reports whether scraping can run at all: developer credentials
-// must be baked into the binary and a user account must be configured.
+// canScrape reports whether scraping can run at all. The libretro thumbnail
+// server is anonymous and always allowed; the screenscraper flow additionally
+// requires baked-in developer credentials and a configured user account.
 func (s *Scraper) canScrape() bool {
+	if ssUseLibretro {
+		return true
+	}
 	if ssDevID == "" || ssDevPassword == "" {
 		return false
 	}
 	st := s.settings.Snapshot()
 	return st.ScreenscraperUser != nil && st.ScreenscraperPassword != nil
+}
+
+// scrapeLibretro fetches art from the anonymous libretro thumbnail server,
+// trying Named_Titles, then Named_Snaps, then Named_Boxarts of each candidate
+// system directory, and saves the first hit as the game's display art.
+func (s *Scraper) scrapeLibretro(g GameEntry) error {
+	systems := systemLibretroNames[g.System]
+	names := libretroNames(g.Versions[0].Path, g.Title)
+	if len(systems) == 0 || len(names) == 0 {
+		return ErrNotFound
+	}
+
+	dir := ssMediaDir(s.romsDir, g.System)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("libretro: creating media dir: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	dst := filepath.Join(dir, ssArtName(g.Title, "png"))
+	var retryable error
+	for _, set := range libretroArtSets {
+		for _, sys := range systems {
+			for _, name := range names {
+				s.pace()
+				u := fmt.Sprintf("%s/%s/%s/%s.png", libretroThumbsURL, url.PathEscape(sys), set, url.PathEscape(name))
+				err := ssDownload(ctx, u, dst)
+				if err == nil {
+					if s.onArt != nil {
+						s.onArt(g.System, g.Title)
+					}
+					return nil
+				}
+				if !errors.Is(err, errHTTP404) {
+					retryable = err
+				}
+			}
+		}
+	}
+	if retryable != nil {
+		return retryable
+	}
+	return ErrNotFound
 }
 
 // wifiConnected reports whether the device has network. A missing or
@@ -605,11 +726,15 @@ func (s *Scraper) requeue(job ssJob) {
 	s.mu.Unlock()
 }
 
-// scrapeOne fetches and saves the artwork of a single game: the screenshot is
-// the preferred display art, the wheel logo is stored as fallback.
+// scrapeOne fetches and saves the artwork of a single game from the active
+// art source. The screenscraper flow prefers the screenshot as display art
+// and stores the wheel logo as fallback.
 func (s *Scraper) scrapeOne(g GameEntry) error {
 	if len(g.Versions) == 0 {
 		return nil
+	}
+	if ssUseLibretro {
+		return s.scrapeLibretro(g)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
