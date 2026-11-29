@@ -82,8 +82,13 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		tempDir   string
 	)
 	// fail releases the core and any extracted ROM on every load error path.
+	initCalled := false
 	fail := func(err error) (*GameSession, error) {
-		core.Deinit()
+		if initCalled {
+			core.Deinit()
+		} else {
+			core.UnloadHandle()
+		}
 		if tempDir != "" {
 			_ = os.RemoveAll(tempDir)
 		}
@@ -248,6 +253,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	})
 
 	core.Init()
+	initCalled = true
 	core.SetControllerPortDevice(0, DeviceJoypad)
 
 	gi := GameInfo{
@@ -481,12 +487,12 @@ func (s *GameSession) Layout(w, h int) (int, int) {
 // Close gracefully releases session resources.
 func (s *GameSession) Close() error {
 	if s.frame != nil {
-		s.frame.OnPause()
 		s.frame.Close()
 	}
 	if s.audioPlayer != nil {
 		s.audioPlayer.PauseAndStopReading()
 	}
+	s.renderer.Close()
 	if s.core != nil {
 		s.core.UnloadGame()
 		s.core.Deinit()

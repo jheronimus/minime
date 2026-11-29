@@ -599,7 +599,7 @@ func Load(sofile string) (*Core, error) {
 		return nil, fmt.Errorf("resolve core path %s: %w", sofile, err)
 	}
 
-	handle, err := purego.Dlopen(absPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	handle, err := purego.Dlopen(absPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 	if err != nil {
 		return nil, fmt.Errorf("dlopen core %s: %w", absPath, err)
 	}
@@ -659,6 +659,12 @@ func (core *Core) Deinit() {
 	if core.retroDeinit != nil {
 		core.retroDeinit()
 	}
+	core.UnloadHandle()
+}
+
+// UnloadHandle closes the dlopen handle and clears callback state without
+// calling retro_deinit (for error paths before Init was called).
+func (core *Core) UnloadHandle() {
 	if core.handle != 0 {
 		_ = purego.Dlclose(core.handle)
 		core.handle = 0
