@@ -1195,13 +1195,12 @@ func drawPageDots(dst *ebiten.Image, centerX, y, count, active int) {
 	}
 }
 
-// drawFPSOverlay renders the debug FPS counter HUD.
+// drawFPSOverlay renders the debug FPS counter using the OSD notice primitive.
 func drawFPSOverlay(screen *ebiten.Image) {
-	s := fmt.Sprintf("FPS: %.1f", ebiten.ActualFPS())
-	w := int(textWidth(s, textTiny, weightRegular)) + 16
-	drawSurface(screen, image.Rect(8, 6, 8+w, 30), SurfaceOptions{Radius: radiusPill, Fill: color.RGBA{0, 0, 0, 0xAA}})
-	drawText(screen, s, 16, float64(vcenterY(6, 24, textTiny, weightRegular)),
-		TextOptions{Size: textTiny, Color: theme.onAccent})
+	drawToastNotice(screen, screen.Bounds().Dx(), screen.Bounds().Dy(), NoticeOptions{
+		Title:     fmt.Sprintf("FPS: %.1f", ebiten.ActualFPS()),
+		Placement: noticeTopLeft,
+	})
 }
 
 // relativeTime formats t as a short age ("just now", "2m ago", "3h ago",

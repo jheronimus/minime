@@ -745,15 +745,15 @@ func (fc *FrameController) rawMask() uint32 {
 	return fc.input.RawState()
 }
 
-// holdKeys reports the active hold-mode hotkeys: Menu+R1 rewinds, Menu+L1
+// holdKeys reports the active hold-mode hotkeys: Menu+L1 rewinds, Menu+R1
 // fast-forwards. The holds are mutually exclusive; rewind wins when both are
 // held.
 func holdKeys(mask uint32) (rewindHeld, ffHeld bool) {
 	if mask&(1<<ActionMenu) == 0 {
 		return false, false
 	}
-	rewindHeld = mask&(1<<DeviceIDJoypadR) != 0
-	ffHeld = !rewindHeld && mask&(1<<DeviceIDJoypadL) != 0
+	rewindHeld = mask&(1<<DeviceIDJoypadL) != 0
+	ffHeld = !rewindHeld && mask&(1<<DeviceIDJoypadR) != 0
 	return rewindHeld, ffHeld
 }
 
