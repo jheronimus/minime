@@ -5,7 +5,8 @@
 description="Minime Launcher"
 
 depend() {
-	after modules fb-unblank localmount udev
+	need localmount modules udev
+	after fb-unblank
 }
 
 start() {
@@ -50,8 +51,6 @@ stop() {
 		kill "$pid" 2>/dev/null || true
 		rm -f /run/minime.pid
 	fi
-
-	killall -9 minime 2>/dev/null || true
 
 	eend 0
 }
