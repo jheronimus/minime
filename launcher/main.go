@@ -108,6 +108,13 @@ func (a *app) toggleMenu() {
 	a.menu.Open(a.session != nil, title)
 }
 
+// hotkeyDebug logs a hotkey-handler invocation when MINIME_HOTKEY_LOG is set.
+func hotkeyDebug(format string, args ...any) {
+	if hotkeyLog() {
+		fmt.Fprintf(os.Stderr, "hotkey: "+format+"\n", args...)
+	}
+}
+
 func (a *app) pollGlobalHotkeys() {
 	if a.input == nil {
 		return
@@ -125,6 +132,7 @@ func (a *app) pollGlobalHotkeys() {
 			case HotkeyVolumeUp, HotkeyVolumeDown:
 				if a.platform != nil {
 					a.platform.AdjustVolume(ev == HotkeyVolumeUp)
+					hotkeyDebug("volume -> %d", a.platform.Volume())
 					if a.session != nil {
 						a.session.SetOutputVolume(a.platform.Volume())
 					}
@@ -132,10 +140,12 @@ func (a *app) pollGlobalHotkeys() {
 			case HotkeyBrightnessUp:
 				if a.platform != nil {
 					a.platform.AdjustBrightness(true)
+					hotkeyDebug("brightness -> %d", a.platform.Brightness())
 				}
 			case HotkeyBrightnessDown:
 				if a.platform != nil {
 					a.platform.AdjustBrightness(false)
+					hotkeyDebug("brightness -> %d", a.platform.Brightness())
 				}
 			case HotkeyPowerSuspend:
 				if a.platform != nil {

@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -165,6 +168,9 @@ func (is *InputService) emit(ev HotkeyEvent) {
 func (is *InputService) listenDevice(path string) {
 	file, err := os.Open(path)
 	if err != nil {
+		// A silent failure here quietly kills every key the device carries —
+		// e.g. a udev permission change hiding the volume rocker.
+		fmt.Fprintf(os.Stderr, "input: cannot open %s: %v\n", path, err)
 		return
 	}
 	defer func() {
@@ -188,10 +194,30 @@ func (is *InputService) listenDevice(path string) {
 	var ev inputEvent
 	for {
 		if err := binary.Read(file, binary.LittleEndian, &ev); err != nil {
+			if hotkeyLog() && !errors.Is(err, io.EOF) {
+				fmt.Fprintf(os.Stderr, "input: %s stopped: %v\n", path, err)
+			}
 			return
 		}
 		is.processEvent(ev)
 	}
+}
+
+// hotkeyLog reports whether MINIME_HOTKEY_LOG is set; every hotkey stage
+// (device events, emissions, handler invocations) logs under it so a dead
+// key can be traced to the stage that dropped it.
+var hotkeyLog = sync.OnceValue(func() bool {
+	return os.Getenv("MINIME_HOTKEY_LOG") != ""
+})
+
+var hotkeyNames = map[HotkeyEvent]string{
+	HotkeyMenu:           "Menu",
+	HotkeyVolumeUp:       "VolumeUp",
+	HotkeyVolumeDown:     "VolumeDown",
+	HotkeyBrightnessUp:   "BrightnessUp",
+	HotkeyBrightnessDown: "BrightnessDown",
+	HotkeyPowerSuspend:   "Suspend",
+	HotkeyToggleFPS:      "ToggleFPS",
 }
 
 func (is *InputService) processEvent(ev inputEvent) {
@@ -210,18 +236,24 @@ func (is *InputService) processEvent(ev inputEvent) {
 
 	if (ev.Code == keyVolumeUp || ev.Code == keyVolumeDown) && (ev.Value == 1 || ev.Value == 2) {
 		menu := (is.buttonMask.Load() & (1 << ActionMenu)) != 0
+		var action HotkeyEvent
 		switch {
 		case menu && ev.Code == keyVolumeUp:
 			is.menuChorded.Store(true)
-			is.emit(HotkeyBrightnessUp)
+			action = HotkeyBrightnessUp
 		case menu:
 			is.menuChorded.Store(true)
-			is.emit(HotkeyBrightnessDown)
+			action = HotkeyBrightnessDown
 		case ev.Code == keyVolumeUp:
-			is.emit(HotkeyVolumeUp)
+			action = HotkeyVolumeUp
 		default:
-			is.emit(HotkeyVolumeDown)
+			action = HotkeyVolumeDown
 		}
+		if hotkeyLog() {
+			fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d menu=%v -> %s\n",
+				ev.Code, ev.Value, menu, hotkeyNames[action])
+		}
+		is.emit(action)
 		return
 	}
 
@@ -252,6 +284,9 @@ func (is *InputService) processEvent(ev inputEvent) {
 	} else {
 		is.buttonMask.And(^(1 << btn))
 		if btn == ActionMenu && !is.menuChorded.Swap(false) {
+			if hotkeyLog() {
+				fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d -> Menu\n", ev.Code, ev.Value)
+			}
 			is.emit(HotkeyMenu)
 		}
 	}
