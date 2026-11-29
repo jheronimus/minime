@@ -374,6 +374,7 @@ func (m *Menu) mainItems() []mainItem {
 		{id: mainItemAccounts, label: "Online Accounts", value: m.accountsValue()},
 		{id: mainItemInterface, label: "Interface", value: themeVal},
 		{id: mainItemUpdate, label: "System Update", value: updateVal},
+		{id: mainItemPoweroff, label: "Power Off"},
 	}
 }
 
