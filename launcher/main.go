@@ -426,6 +426,7 @@ func main() {
 	if snap := settings.Snapshot(); snap.WiFiEnabled != nil {
 		_ = wifi.SetPowered(*snap.WiFiEnabled)
 	}
+	wifi.PrewarmScan() // populate state for the launcher status bar at boot
 	defer func() {
 		_ = wifi.Close()
 	}()
