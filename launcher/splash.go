@@ -210,9 +210,9 @@ func splashFIFOPath() string {
 // animations, optional progress pill, and Volume Up/Down VT toggling.
 type splashState struct {
 	shutdown     bool
+	started      bool
 	start        time.Time
 	consoleShown bool
-	jinglePlayed bool
 	sfx          *SoundEffects
 
 	mu        sync.Mutex
@@ -224,13 +224,8 @@ type splashState struct {
 
 func newBootSplash(sfx *SoundEffects, fifoPath string) *splashState {
 	s := &splashState{
-		start:  time.Now(),
 		sfx:    sfx,
 		stopCh: make(chan struct{}),
-	}
-	if sfx != nil {
-		sfx.PlayBoot()
-		s.jinglePlayed = true
 	}
 	if fifoPath != "" {
 		go s.watchStatusFIFO(fifoPath)
@@ -239,17 +234,11 @@ func newBootSplash(sfx *SoundEffects, fifoPath string) *splashState {
 }
 
 func newShutdownSplash(sfx *SoundEffects) *splashState {
-	s := &splashState{
+	return &splashState{
 		shutdown: true,
-		start:    time.Now(),
 		sfx:      sfx,
 		stopCh:   make(chan struct{}),
 	}
-	if sfx != nil {
-		sfx.PlayShutdown()
-		s.jinglePlayed = true
-	}
-	return s
 }
 
 func (s *splashState) Close() {
@@ -313,6 +302,17 @@ func (s *splashState) applyStatusLine(line string) {
 // Update advances the splash animation and handles Volume Up/Down VT toggling.
 // Returns true when the splash sequence is complete.
 func (s *splashState) Update(input *InputService) bool {
+	if !s.started {
+		s.started = true
+		s.start = time.Now()
+		if s.sfx != nil {
+			if s.shutdown {
+				s.sfx.PlayShutdown()
+			} else {
+				s.sfx.PlayBoot()
+			}
+		}
+	}
 	if input != nil {
 		input.Poll()
 		for {
@@ -384,6 +384,9 @@ func (s *splashState) Draw(screen *ebiten.Image) {
 		return
 	}
 
+	if !s.started {
+		return
+	}
 	t := time.Since(s.start).Seconds()
 	const logoSize = 68.0
 	yLogo := float64(h)/2 - 54
