@@ -229,6 +229,19 @@ func (ps *PlatformService) Suspend() error {
 	return os.WriteFile("/sys/power/state", []byte("freeze\n"), 0644)
 }
 
+// Reboot reboots the device; a no-op off Linux.
+func (ps *PlatformService) Reboot() {
+	rebootDevice()
+}
+
+// rebootDevice is the power-layer reboot primitive, also used by the CLI
+// update path before a full platform service exists.
+func rebootDevice() {
+	if runtime.GOOS == "linux" {
+		_ = exec.Command("reboot").Run()
+	}
+}
+
 // Sysfs probing and monitoring
 
 func (ps *PlatformService) probeDisplay() {

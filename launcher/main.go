@@ -13,19 +13,16 @@ import (
 )
 
 type app struct {
-	platform      *PlatformService
-	input         *InputService
-	audio         *AudioService
-	browser       *Browser
-	menu          *Menu
-	session       *GameSession
-	prompt        *launchPrompt
-	settings      *SettingsStore
-	repeater      buttonRepeater
-	prevMenuHeld  bool
-	prevXHeld     bool
-	menuComboUsed bool
-	showFPS       bool
+	platform *PlatformService
+	input    *InputService
+	audio    *AudioService
+	browser  *Browser
+	menu     *Menu
+	session  *GameSession
+	prompt   *launchPrompt
+	settings *SettingsStore
+	repeater buttonRepeater
+	showFPS  bool
 }
 
 // launchPrompt is the Onion-style Continue / Start over chooser shown when a
@@ -115,29 +112,7 @@ func (a *app) pollGlobalHotkeys() {
 	if a.input == nil {
 		return
 	}
-
-	// Desktop/simulator fallback: detect ActionMenu combos and ActionMenu release.
-	if runtime.GOOS != "linux" {
-		raw := a.input.RawState()
-		held := (raw & (1 << ActionMenu)) != 0
-		xHeld := (raw & (1 << DeviceIDJoypadX)) != 0
-		if held && xHeld && !a.prevXHeld {
-			a.menuComboUsed = true
-			a.showFPS = !a.showFPS
-		}
-		if !a.prevMenuHeld && held {
-			a.menuComboUsed = false
-		}
-		if held && ((raw&(1<<DeviceIDJoypadL)) != 0 || (raw&(1<<DeviceIDJoypadR)) != 0) {
-			// Menu+L1/R1 drive the fast-forward/rewind holds, never the menu.
-			a.menuComboUsed = true
-		}
-		if a.prevMenuHeld && !held && !a.menuComboUsed {
-			a.toggleMenu()
-		}
-		a.prevMenuHeld = held
-		a.prevXHeld = xHeld
-	}
+	a.input.Poll()
 
 	for {
 		select {
@@ -150,8 +125,8 @@ func (a *app) pollGlobalHotkeys() {
 			case HotkeyVolumeUp, HotkeyVolumeDown:
 				if a.platform != nil {
 					a.platform.AdjustVolume(ev == HotkeyVolumeUp)
-					if runtime.GOOS != "linux" && a.session != nil && a.session.audioPlayer != nil {
-						a.session.audioPlayer.SetVolume(float64(a.platform.Volume()) / 100.0)
+					if a.session != nil {
+						a.session.SetOutputVolume(a.platform.Volume())
 					}
 				}
 			case HotkeyBrightnessUp:
@@ -165,11 +140,11 @@ func (a *app) pollGlobalHotkeys() {
 			case HotkeyPowerSuspend:
 				if a.platform != nil {
 					if a.session != nil {
-						a.session.pauseAudio()
+						a.session.PauseAudio()
 					}
 					_ = a.platform.Suspend()
 					if a.session != nil {
-						a.session.resumeAudio()
+						a.session.ResumeAudio()
 					}
 				}
 			}

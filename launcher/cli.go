@@ -42,5 +42,6 @@ func HandleCLI(args []string) (bool, int) {
 		fmt.Fprintf(os.Stderr, "[update] failed: %v\n", err)
 		return true, 1
 	}
+	rebootDevice()
 	return true, 0
 }

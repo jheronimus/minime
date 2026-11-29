@@ -429,9 +429,12 @@ func ssMediaDir(romsDir, system string) string {
 	return filepath.Join(romsDir, system, ".info", "media")
 }
 
-// ssArtPaths lists the candidate image files for a game in display preference
-// order: screenshot first, then the wheel logo.
-func ssArtPaths(romsDir, system, title string) []string {
+// artPaths lists the candidate image files for a game in display preference
+// order: screenshot first, then the wheel logo. This function owns the
+// on-disk art naming contract for the whole package: the scraper writes to
+// these paths and the browser reads from them, so neither side may guess a
+// layout the other doesn't know.
+func artPaths(romsDir, system, title string) []string {
 	dir := ssMediaDir(romsDir, system)
 	return []string{
 		filepath.Join(dir, title+".png"),
@@ -739,7 +742,7 @@ func (s *Scraper) next() (ssJob, bool) {
 // needsArt reports whether a game lacks art and isn't inside the
 // negative-cache window for a previous "not found" answer.
 func (s *Scraper) needsArt(g GameEntry) bool {
-	for _, p := range ssArtPaths(s.romsDir, g.System, g.Title) {
+	for _, p := range artPaths(s.romsDir, g.System, g.Title) {
 		if _, err := os.Stat(p); err == nil {
 			return false
 		}
