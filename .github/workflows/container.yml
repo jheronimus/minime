@@ -5,7 +5,7 @@ on:
   push:
     branches: ["main"]
     paths:
-      - 'alpine/container/**'
+      - 'container/**'
       - '.github/workflows/container.yml'
   workflow_dispatch:
 
@@ -40,8 +40,8 @@ jobs:
       - name: Build and push container
         uses: docker/build-push-action@v6
         with:
-          context: alpine/container
-          file: alpine/container/Dockerfile
+          context: container
+          file: container/Dockerfile
           platforms: linux/arm64
           push: true
           tags: |
