@@ -153,6 +153,7 @@ for board in $BOARDS; do
 
 	# --- mandatory patch --------------------------------------------------
 	# Without this, every input_* trait and the whole key_* table are fiction.
+	# See $board/patches/linux/README.md.
 	if [ ! -f "$dir/patches/linux/0025-input-name-devices-from-dt-node.patch" ]; then
 		fail "$board: missing 0025-input-name-devices-from-dt-node.patch"
 	fi
