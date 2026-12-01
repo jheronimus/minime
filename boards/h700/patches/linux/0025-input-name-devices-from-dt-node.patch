@@ -3,9 +3,10 @@ Subject: [PATCH] input: name evdev devices from the DT node name
 
 DT-instantiated platform devices carry an empty pdev->name, so the
 gpio-keys, adc-joystick and adc-keys drivers register input devices with
-an empty EVIOCGNAME string. Minime UIs open input devices by the
-trait-provided names (which are the DT node names, e.g. "gpio-keys-control",
-"adc-joystick"), so name each input device from its of_node when present.
+an empty EVIOCGNAME string. The udev rules in boards/common/overlay
+match these devices by the DT node name (e.g. "gpio-keys-control",
+"adc-joystick") to tag them as joysticks for SDL, so name each input
+device from its of_node when present.
 
 Signed-off-by: Minime <maintainers@minime-os.local>
 ---

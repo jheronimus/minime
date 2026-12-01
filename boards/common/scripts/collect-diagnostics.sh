@@ -5,7 +5,7 @@
 # Produces: /mnt/sdcard/minime-diagnostics-YYYYmmdd.tar.gz
 #
 # Contents: all per-boot logs (.minime/logs/), live dmesg, wifi diagnostics,
-# device traits/config, ui.env, and UI build identity (.system/version.txt).
+# device config, ui.env, and UI build identity (.system/version.txt).
 
 set -eu
 
@@ -28,7 +28,7 @@ copy_logs() {
 }
 
 copy_config() {
-	cp -f "${ROOT}/.minime/traits" "${STAGE}/minime/" 2>/dev/null || true
+	cp -f "${ROOT}/.minime/config/device.cfg" "${STAGE}/minime/" 2>/dev/null || true
 	cp -f "${ROOT}/.minime/ui.env" "${STAGE}/minime/" 2>/dev/null || true
 	cp -f "${ROOT}/.minime/manifest.json" "${STAGE}/minime/" 2>/dev/null || true
 	if [ -d "${ROOT}/.minime/config" ]; then

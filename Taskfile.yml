@@ -150,7 +150,6 @@ tasks:
       - |
         set -eu
         shellcheck -s sh \
-          scripts/gentraits.sh \
           scripts/check-boards.sh \
           scripts/check-packages.sh \
           scripts/build.sh \

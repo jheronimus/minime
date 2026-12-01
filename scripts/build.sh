@@ -366,7 +366,7 @@ assemble_rootfs() {
 	chroot "${ALPINE_ROOTFS_DIR}" /sbin/apk add \
 		--no-cache --allow-untrusted --force-overwrite ${WORLD_PKGS}
 
-	# Overlay OpenRC services, system config, udev rules, board traits.
+	# Overlay OpenRC services, system config, udev rules.
 	TARGET_DIR="${ALPINE_ROOTFS_DIR}" "${MINIME_ROOT}/scripts/post-build.sh" -b "${BOARD}"
 
 	# No authentication model: telnet uses an autologin shell and dropbear

@@ -44,7 +44,7 @@ type PlatformService struct {
 	batteryWarned bool
 }
 
-// NewPlatformService initializes hardware trait discovery and background monitoring.
+// NewPlatformService initializes hardware discovery and background monitoring.
 func NewPlatformService() *PlatformService {
 	ps := &PlatformService{
 		stopCh: make(chan struct{}),
@@ -420,31 +420,15 @@ func liionPercent(uv int) int {
 }
 
 func (ps *PlatformService) probeAudioMixer() {
-	// 1. Try reading traits configuration
-	for _, traitPath := range []string{"/usr/share/minime/traits/platform.ini", "/mnt/sdcard/.minime/traits/platform.ini"} {
-		if data, err := os.ReadFile(traitPath); err == nil {
-			for line := range strings.Lines(string(data)) {
-				line = strings.TrimSpace(line)
-				if mixer, ok := strings.CutPrefix(line, "audio_mixer="); ok {
-					ps.mixerControl = mixer
-					break
-				}
-			}
-		}
-		if ps.mixerControl != "" {
-			break
-		}
-	}
-
-	// 2. Discover available mixer controls dynamically via amixer
-	if ps.mixerControl == "" {
-		if out, err := exec.Command("amixer", "scontrols").Output(); err == nil {
-			str := string(out)
-			for _, candidate := range []string{"Line Out", "Master", "Playback", "Speaker"} {
-				if strings.Contains(str, "'"+candidate+"'") {
-					ps.mixerControl = candidate
-					break
-				}
+	// Discover the mixer control via amixer. The card layout differs between
+	// the supported SoCs (Line Out on H700, Master on RK3566), so try the known
+	// controls in order rather than pinning one per board.
+	if out, err := exec.Command("amixer", "scontrols").Output(); err == nil {
+		str := string(out)
+		for _, candidate := range []string{"Line Out", "Master", "Playback", "Speaker"} {
+			if strings.Contains(str, "'"+candidate+"'") {
+				ps.mixerControl = candidate
+				break
 			}
 		}
 	}

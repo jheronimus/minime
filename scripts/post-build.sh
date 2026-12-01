@@ -1,15 +1,12 @@
 #!/bin/sh
 # shellcheck shell=sh
-# Post-build script: overlay the OpenRC services, system config, udev rules
-# and board trait payload into an assembled rootfs.
+# Post-build script: overlay the OpenRC services, system config and udev rules
+# into an assembled rootfs.
 #
 # Derived from Minime's packages/components/alpine/scripts/post-build.sh.
-# Changes: paths repointed at boards/, traits installed under
-# /usr/share/minime/, and the post-build
+# Changes: paths repointed at boards/, and the post-build
 # `echo "gpu_driver=panfrost" >>` removed. Upstream appends that line to flip
-# between Alpine and Buildroot; we are Alpine-only, so platform.ini declares it
-# exactly once and appending here would emit it twice and rely on last-wins
-# merging.
+# between Alpine and Buildroot; we are Alpine-only and panfrost-only.
 
 set -eu
 
@@ -58,15 +55,7 @@ if [ ! -d "${BOARD_DIR}" ]; then
 	exit 1
 fi
 
-# 1. Install the board's immutable trait payload.
-TRAITS_DIR="${TRAITS_DIR:-${BOARD_DIR}/traits}"
-if [ -d "${TRAITS_DIR}" ]; then
-	rm -rf "${TARGET_DIR}/usr/share/minime/traits"
-	mkdir -p "${TARGET_DIR}/usr/share/minime/traits"
-	cp -a "${TRAITS_DIR}/." "${TARGET_DIR}/usr/share/minime/traits/"
-fi
-
-# 2. Install the shared overlay (OpenRC services, system config, udev rules).
+# 1. Install the shared overlay (OpenRC services, system config, udev rules).
 if [ -d "${COMMON_DIR}/overlay" ]; then
 	cp -a "${COMMON_DIR}/overlay/." "${TARGET_DIR}/"
 fi
@@ -79,12 +68,12 @@ if [ -f "${TARGET_DIR}/usr/lib/sysctl.d/00-alpine.conf" ]; then
 		"${TARGET_DIR}/usr/lib/sysctl.d/00-alpine.conf"
 fi
 
-# 3. Install board-specific overlay if present.
+# 2. Install board-specific overlay if present.
 if [ -d "${BOARD_DIR}/overlay" ]; then
 	cp -a "${BOARD_DIR}/overlay/." "${TARGET_DIR}/"
 fi
 
-# 4. Install shared utility scripts.
+# 3. Install shared utility scripts.
 mkdir -p "${TARGET_DIR}/usr/share/minime/scripts"
 for s in device.sh log-boot.sh collect-diagnostics.sh audio.sh; do
 	if [ -f "${COMMON_DIR}/scripts/${s}" ]; then
@@ -92,14 +81,14 @@ for s in device.sh log-boot.sh collect-diagnostics.sh audio.sh; do
 	fi
 done
 
-# 5. Point /etc/resolv.conf at /run/resolv.conf (tmpfs, rw).
+# 4. Point /etc/resolv.conf at /run/resolv.conf (tmpfs, rw).
 ln -sf /run/resolv.conf "${TARGET_DIR}/etc/resolv.conf"
 
-# 6. Marker used by initramfs-init.sh to advance system time on cold boot if the
+# 5. Marker used by initramfs-init.sh to advance system time on cold boot if the
 #    hardware RTC is in the past (prevents OpenRC clock skew warnings).
 touch "${TARGET_DIR}/.build_time"
 
-# 7. Install Minime Go launcher if pre-built.
+# 6. Install Minime Go launcher if pre-built.
 if [ -f "${MINIME_ROOT}/build/minime-linux-arm64" ]; then
 	mkdir -p "${TARGET_DIR}/usr/bin"
 	install -m 0755 "${MINIME_ROOT}/build/minime-linux-arm64" "${TARGET_DIR}/usr/bin/minime"
