@@ -2,8 +2,51 @@
 build/
 docs/
 .cache/
+.freebuff/
 deploy.cfg
 AGENTS.md
 .agents/
+bios/
+saves/
+
 
 .minime/
+
+# ── build outputs ──────────────────────────────────────────────────────────
+
+# abuild/abuild working dirs
+aports/*/src
+aports/*/pkg
+
+# Build output tree. Anchored with a leading slash on purpose: a bare `out/`
+# matches any directory named out at any depth, which silently swallowed the
+# vendored bootloader blobs in bootloader/<board>/out/.
+/out/
+
+# fetched sources
+dl/
+
+# built images
+*.img
+*.img.zst
+*.erofs
+*.tar.zst
+*.apk
+
+# local repo index
+local-repo/
+
+# the board scripts are ours; keep them executable
+!boards/*.sh
+
+# ── the vendored bootloader blobs are NOT build artifacts ──────────────────
+# bootloader/<board>/out/ holds committed third-party binaries, not anything
+# this repo generates. We do not build u-boot, so these must be tracked or
+# every image build warns about a missing bootloader and emits something
+# unbootable.
+#
+# These negations must stay LAST: the *.img rule above would otherwise
+# re-ignore idbloader.img, and git cannot re-include a file inside an ignored
+# directory unless the directory itself is un-ignored first.
+!bootloader/
+!bootloader/**
