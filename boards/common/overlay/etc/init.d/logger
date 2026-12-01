@@ -10,14 +10,13 @@
 #
 # Two background workers are tracked by start-stop-daemon pidfiles so a
 # re-start never spawns duplicates: the kmsg drain and the thermal monitor.
-# The thermal worker reads trip_point_* from the zone dir (located via the
-# cpu_thermal_path trait) so the kernel's step_wise governor and the log
-# thresholds can never disagree (ADR 0018).
+# The thermal worker reads trip_point_* from the CPU thermal zone (found by
+# its sysfs type) so the kernel's step_wise governor and the log thresholds
+# can never disagree (ADR 0018).
 
 description="Persistent per-boot logger + thermal monitor"
 
 LOGS_DIR="/mnt/sdcard/.minime/logs"
-TRAITS="/usr/share/minime/traits/platform.ini"
 WORKER_PIDFILE="/run/logger.pid"
 SYSLOG_PIDFILE="/run/logger-syslog.pid"
 THERMAL_PIDFILE="/run/logger-thermal.pid"
@@ -100,16 +99,28 @@ start() {
 			-b "${SYSLOG_KEEP}" 2>/dev/null || true
 	fi
 
-	# Second worker: thermal monitor (ADR 0018).  The zone dir comes from the
-	# cpu_thermal_path trait (stripped of /temp); thresholds are derived from
-	# the zone's trip_point_* files at worker start.  If no passive trip exists
+	# Second worker: thermal monitor (ADR 0018).  The CPU zone is found by
+	# its sysfs type ("cpu-thermal" on sun50i, "soc-thermal" on rk3566),
+	# since the zone index differs per SoC; thresholds are derived from the
+	# zone's trip_point_* files at worker start.  If no passive trip exists
 	# the worker falls back to critical-only ("throttle-detection only").
 	THERMAL_ZONE_DIR=""
-	if [ -r "${TRAITS}" ]; then
-		thermal_path="$(sed -n 's/^cpu_thermal_path=//p' "${TRAITS}" | head -n 1)"
-		case "${thermal_path}" in
-			/sys/class/thermal/thermal_zone*) THERMAL_ZONE_DIR="${thermal_path%/temp}" ;;
+	for zone in /sys/class/thermal/thermal_zone*; do
+		[ -r "${zone}/temp" ] || continue
+		case "$(cat "${zone}/type" 2>/dev/null || true)" in
+		*cpu* | *soc*) THERMAL_ZONE_DIR="${zone}" ;;
 		esac
+	done
+	if [ -z "${THERMAL_ZONE_DIR}" ]; then
+		# Some SoCs name the CPU zone differently; accept it only when it
+		# is unambiguous (a single readable zone).
+		zone_count=0
+		for zone in /sys/class/thermal/thermal_zone*; do
+			[ -r "${zone}/temp" ] || continue
+			zone_count=$((zone_count + 1))
+			THERMAL_ZONE_DIR="${zone}"
+		done
+		[ "${zone_count}" -eq 1 ] || THERMAL_ZONE_DIR=""
 	fi
 	if [ -n "${THERMAL_ZONE_DIR}" ] && [ -r "${THERMAL_ZONE_DIR}/temp" ]; then
 		cat > "${THERMAL_WORKER}" <<'THERMAL_EOF'
@@ -120,7 +131,6 @@ set -eu
 
 ZONE_DIR="$1"
 POLL="$2"
-TRAITS="/usr/share/minime/traits/platform.ini"
 
 find_trip() {
 	# $1 = trip type; prints the first matching trip_point_N_temp.
@@ -148,12 +158,13 @@ if [ -z "${WARN_TEMP}" ]; then
 	WARN_TEMP="${CRIT_TEMP}"
 fi
 
-# cpufreq policy dir from the cpu_clock_path trait (same policy dir).
+# cpufreq policy dir for this CPU (policy0 on both supported SoCs).
 POLICY_DIR=""
-	clock_path="$(sed -n 's/^cpu_clock_path=//p' "${TRAITS}" 2>/dev/null | head -n 1)"
-case "${clock_path}" in
-	/sys/devices/system/cpu/cpufreq/*/scaling_max_freq) POLICY_DIR="${clock_path%/scaling_max_freq}" ;;
-esac
+for policy in /sys/devices/system/cpu/cpufreq/policy*; do
+	[ -r "${policy}/scaling_max_freq" ] || continue
+	POLICY_DIR="${policy}"
+	break
+done
 
 freq_state() {
 	[ -n "${POLICY_DIR}" ] || { printf 'freq=n/a'; return 0; }

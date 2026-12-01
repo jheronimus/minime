@@ -2,9 +2,10 @@
 # abuild framework sets srcdir/builddir/pkgdir in the build env.
 #
 # Derived from Minime's packages/components/alpine/aports/tinykernel/APKBUILD.
-# Changes: rk3326 removed, the `makefile` codegen mode removed with it, the
-# `gentraits.sh makefile` call dropped, and paths repointed at boards/.
-# The patch series, config layering and firmware staging are unchanged.
+# Changes: rk3326 removed, the `makefile` codegen mode removed with it,
+# and paths repointed at boards/. Shipped DTBs come from
+# boards/<board>/dtbs; the patch series, config layering and firmware
+# staging are unchanged.
 #
 # The kernel version is the single most important number in this repo: the
 # vendored patch series in boards/*/patches/linux/ is written against it.
@@ -47,10 +48,11 @@ esac
 MINIME_ROOT="${MINIME_ROOT:-/minime}"
 BOARDS="${MINIME_ROOT}/boards"
 
-# Shipped DTB list is generated from the device registry
-# (boards/<board>/traits/ -- the single source of truth for devices).
-_dtbs="$(sh "${MINIME_ROOT}/scripts/gentraits.sh" dtbs "$DTB_BOARD")"
-[ -n "$_dtbs" ] || { echo "FATAL: gentraits.sh returned no DTBs for $DTB_BOARD"; exit 1; }
+# Shipped DTB list: boards/<board>/dtbs, one kernel dts path per line
+# (comments and blank lines stripped). This is the single source of truth for
+# which devices the board supports.
+_dtbs="$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "${BOARDS}/${DTB_BOARD}/dtbs")"
+[ -n "$_dtbs" ] || { echo "FATAL: ${BOARDS}/${DTB_BOARD}/dtbs is empty"; exit 1; }
 
 build() {
 	local src="$srcdir/linux-$pkgver"
@@ -66,17 +68,7 @@ build() {
 		done
 	fi
 
-	# 2. Generate overlay DTS for derived devices from the device registry.
-	#    Currently a no-op: rg35xx-sp-v1 and rg-arc-d both ship a mainline DTB
-	#    as-is. It stays wired so adding a panel variant is data-only.
-	local dts_dir="$DTB_BOARD"
-	case "$DTB_BOARD" in
-	h700) dts_dir=allwinner ;;
-	rk3566) dts_dir=rockchip ;;
-	esac
-	sh "${MINIME_ROOT}/scripts/gentraits.sh" overlays "$DTB_BOARD" "arch/arm64/boot/dts/$dts_dir" >/dev/null || return 1
-
-	# 3. Merge kernel config:
+	# 2. Merge kernel config:
 	#    tiny-base.config -> tiny-<board>.config -> tiny-panfrost.config -> olddefconfig
 	cat >.config <<-EOF
 		# merged by APKBUILD build()
@@ -86,7 +78,7 @@ build() {
 	cat "${BOARDS}/${DTB_BOARD}/tiny-${DTB_BOARD}.config" >>.config
 	cat "${BOARDS}/common/tiny-panfrost.config" >>.config
 
-	# 4. Resolve new options and surface any unresolved ones.
+	# 3. Resolve new options and surface any unresolved ones.
 	local fw_stage="$srcdir/firmware"
 	mkdir -p "$fw_stage"
 	cp -rL "${BOARDS}/common/firmware/"* "$fw_stage/"
@@ -97,7 +89,7 @@ build() {
 	sed -i "s|__MINIME_COMMON_FIRMWARE_DIR__|${BOARDS}/common/firmware|g" .config
 	make ARCH=arm64 CROSS_COMPILE=aarch64-alpine-linux-musl- olddefconfig
 
-	# 5. Hard guard: CONFIG_DRM_PANFROST must be present, CONFIG_MALI_KBASE
+	# 4. Hard guard: CONFIG_DRM_PANFROST must be present, CONFIG_MALI_KBASE
 	#    must not.  A future patch series that re-enables the proprietary
 	#    Mali driver pair needs explicit opt-in, not a silent regression.
 	grep -q "^CONFIG_DRM_PANFROST=y" .config \
@@ -107,7 +99,7 @@ build() {
 		return 1
 	fi
 
-	# 6. Build kernel + DTBs + modules.
+	# 5. Build kernel + DTBs + modules.
 	local dtb_targets=""
 	for dtb in $_dtbs; do
 		dtb_targets="$dtb_targets ${dtb}.dtb"

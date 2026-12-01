@@ -14,7 +14,6 @@ set -eu
 SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "${SCRIPTS}/../boards" && pwd)"
 COMMON="$ROOT/common"
-GENTRAITS="${SCRIPTS}/gentraits.sh"
 PKGS="$(cd "${SCRIPTS}/.." && pwd)/packages.txt"
 
 # Boards we ship, in release matrix order.
@@ -152,17 +151,33 @@ for board in $BOARDS; do
 	fi
 
 	# --- mandatory patch --------------------------------------------------
-	# Without this, every input_* trait and the whole key_* table are fiction.
+	# Without this, gpio-keys devices have no evdev name and the udev rules in
+	# boards/common/overlay tag nothing as a joystick.
 	# See $board/patches/linux/README.md.
 	if [ ! -f "$dir/patches/linux/0025-input-name-devices-from-dt-node.patch" ]; then
 		fail "$board: missing 0025-input-name-devices-from-dt-node.patch"
 	fi
 
-	# --- trait registry ---------------------------------------------------
-	sh "$GENTRAITS" check "$board" || fail=1
-	sh "$GENTRAITS" dtbs "$board" | while read -r dtb; do
-		note "dtb $dtb"
-	done
+	# --- shipped DTB list --------------------------------------------------
+	# boards/<board>/dtbs is the single source of truth for the devices the
+	# board supports; tinykernel builds exactly these. Duplicates would build
+	# the same target twice and are always a copy/paste mistake.
+	dtbs_file="$dir/dtbs"
+	if [ ! -f "$dtbs_file" ]; then
+		fail "$board: missing $dtbs_file"
+	else
+		dtbs="$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$dtbs_file")"
+		if [ -z "$dtbs" ]; then
+			fail "$board: $dtbs_file lists no DTBs"
+		else
+			dup_dtbs="$(printf '%s\n' "$dtbs" | sort | uniq -d)"
+			[ -z "$dup_dtbs" ] ||
+				fail "$board: $dtbs_file duplicate entries: $dup_dtbs"
+			printf '%s\n' "$dtbs" | while read -r dtb; do
+				note "dtb $dtb"
+			done
+		fi
+	fi
 
 	# --- firmware ---------------------------------------------------------
 	dirs="$(firmware_dirs_for "$board")"
@@ -253,8 +268,8 @@ if [ -f "$BUILD_SH" ]; then
 fi
 
 # The on-device staging root is .minime/ and is load-bearing: boot.cmd fatloads
-# .minime/kernel and the overlay reads /mnt/sdcard/.minime/traits. If a rename
-# changes it in one place, the device boots to nothing.
+# .minime/kernel, .minime/initramfs and .minime/overlays. If a rename changes
+# it in one place, the device boots to nothing.
 # Comment lines are stripped before grepping, otherwise the explanatory comment
 # at the top of scripts/sd-image.sh satisfies the check on its own.
 if [ -f "$ROOT/common/boot.cmd" ] && [ -f "$SD_IMAGE_SH" ]; then
@@ -263,17 +278,6 @@ if [ -f "$ROOT/common/boot.cmd" ] && [ -f "$SD_IMAGE_SH" ]; then
 	fi
 	if ! grep -v '^[[:space:]]*#' "$SD_IMAGE_SH" | grep -q '\.minime/'; then
 		fail "scripts/sd-image.sh no longer stages to .minime/; it must match boot.cmd"
-	fi
-fi
-
-if [ -f "$POST_BUILD_SH" ] && [ -f "$SYS_IMAGE_SH" ]; then
-	# post-build.sh installs traits, system-image.sh copies them into the
-	# initramfs. If either path changes, bootsplash/init.d/traits stop finding
-	# them and the trait cascade silently never runs.
-	post_path="$(sed -n 's|.*TARGET_DIR}/\(usr/share/[a-z]*/traits\).*|\1|p' "$POST_BUILD_SH" | head -1)"
-	img_path="$(sed -n 's|.*TARGET_DIR}/\(usr/share/[a-z]*/traits\).*|\1|p' "$SYS_IMAGE_SH" | head -1)"
-	if [ -n "$post_path" ] && [ -n "$img_path" ] && [ "$post_path" != "$img_path" ]; then
-		fail "trait path mismatch: post-build.sh installs to '$post_path' but system-image.sh reads '$img_path'"
 	fi
 fi
 
