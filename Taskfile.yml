@@ -18,7 +18,7 @@ tasks:
     cmds:
       - mkdir -p build
       - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-I /lib/ld-musl-aarch64.so.1" -o build/minime-linux-arm64 ./launcher
-      - make -C alpine build BOARD={{.BOARD}}
+      - make build BOARD={{.BOARD}}
 
   simulate:
     desc: Rebuild native binary and launch simulator
@@ -145,15 +145,15 @@ tasks:
       - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./launcher
       - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./launcher
       - go test -v ./launcher
-      - ./alpine/boards/check-boards.sh
-      - ./alpine/boards/check-packages.sh
+      - ./scripts/check-boards.sh
+      - ./scripts/check-packages.sh
       - |
         set -eu
         shellcheck -s sh \
-          alpine/boards/gentraits.sh \
-          alpine/boards/check-boards.sh \
-          alpine/boards/check-packages.sh \
-          alpine/scripts/build.sh \
-          alpine/scripts/post-build.sh \
-          alpine/scripts/system-image.sh \
-          alpine/image/build.sh
+          scripts/gentraits.sh \
+          scripts/check-boards.sh \
+          scripts/check-packages.sh \
+          scripts/build.sh \
+          scripts/post-build.sh \
+          scripts/system-image.sh \
+          scripts/sd-image.sh

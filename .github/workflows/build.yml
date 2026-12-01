@@ -5,13 +5,25 @@ on:
   push:
     branches: ["**"]
     paths:
-      - 'alpine/**'
+      - 'aports/**'
+      - 'boards/**'
+      - 'bootloader/**'
+      - 'container/**'
+      - 'scripts/**'
+      - 'packages.txt'
+      - 'Makefile'
       - 'launcher/**'
       - 'Taskfile.yml'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
-      - 'alpine/**'
+      - 'aports/**'
+      - 'boards/**'
+      - 'bootloader/**'
+      - 'container/**'
+      - 'scripts/**'
+      - 'packages.txt'
+      - 'Makefile'
       - 'launcher/**'
       - 'Taskfile.yml'
       - '.github/workflows/build.yml'
@@ -81,9 +93,9 @@ jobs:
             ~/alpine-ccache
             ~/alpine-dl
             ~/alpine-output/${{ matrix.board }}/packages
-          key: alpine-v2-${{ matrix.board }}-${{ runner.arch }}-${{ hashFiles('alpine/**/APKBUILD', 'alpine/boards/*/tiny-*.config') }}-${{ github.run_id }}
+          key: alpine-v2-${{ matrix.board }}-${{ runner.arch }}-${{ hashFiles('aports/**/APKBUILD', 'boards/*/tiny-*.config') }}-${{ github.run_id }}
           restore-keys: |
-            alpine-v2-${{ matrix.board }}-${{ runner.arch }}-${{ hashFiles('alpine/**/APKBUILD', 'alpine/boards/*/tiny-*.config') }}-
+            alpine-v2-${{ matrix.board }}-${{ runner.arch }}-${{ hashFiles('aports/**/APKBUILD', 'boards/*/tiny-*.config') }}-
             alpine-v2-${{ matrix.board }}-${{ runner.arch }}-
 
       - name: Log in to GHCR
@@ -110,7 +122,7 @@ jobs:
             ~/alpine-ccache
             ~/alpine-dl
             ~/alpine-output/${{ matrix.board }}/packages
-          key: alpine-v2-${{ matrix.board }}-${{ runner.arch }}-${{ hashFiles('alpine/**/APKBUILD', 'alpine/boards/*/tiny-*.config') }}-${{ github.run_id }}
+          key: alpine-v2-${{ matrix.board }}-${{ runner.arch }}-${{ hashFiles('aports/**/APKBUILD', 'boards/*/tiny-*.config') }}-${{ github.run_id }}
 
       - name: Upload to Testing Release
         if: github.ref == 'refs/heads/main'
@@ -123,7 +135,7 @@ jobs:
               --title "Latest images and update packages" \
               --notes "Rolling release for testing on device" || true
           fi
-          for f in "alpine/out/${{ matrix.board }}/minime-alpine-${{ matrix.board }}.img.zst" "alpine/out/${{ matrix.board }}/minime-alpine-${{ matrix.board }}.tar.zst"; do
+          for f in "out/${{ matrix.board }}/minime-alpine-${{ matrix.board }}.img.zst" "out/${{ matrix.board }}/minime-alpine-${{ matrix.board }}.tar.zst"; do
             [ -f "$f" ] || continue
             for attempt in 1 2 3 4 5; do
               if gh release upload testing "$f" --clobber; then

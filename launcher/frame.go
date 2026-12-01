@@ -1,7 +1,7 @@
 // frame.go drives the per-tick frame flow of a running game: fast-forward and
 // rewind holds, savestate slots with thumbnails, and the rewind state buffer.
 //
-// The rewind buffer is a Go port of the NextUI minarch rewind design: captures
+// The rewind buffer is a Go port of the minarch rewind design: captures
 // are spaced a cadence apart, XOR-diffed against the previously encoded state,
 // LZ4-compressed by an asynchronous worker, and committed to a byte ring
 // bounded by a fixed memory budget. Restores pop the newest entry and reverse
@@ -29,7 +29,7 @@ import (
 	"github.com/pierrec/lz4/v4"
 )
 
-// Tuning constants follow the proven NextUI/minarch defaults; they are fixed
+// Tuning constants follow the proven minarch defaults; they are fixed
 // here rather than exposed as settings.
 const (
 	rewindBudgetBytes   = 64 << 20 // 64 MB compressed-state ring
