@@ -5,8 +5,7 @@
 # cpio that mounts the SD card and switch_roots into it).
 #
 # Derived from Minime's packages/components/alpine/scripts/system-image.sh.
-# Changes: traits copied to /usr/share/minime/, and the bootsplash copy is now
-# optional (we do not build it).
+# Changes: the bootsplash copy is now optional (we do not build it).
 
 set -eu
 

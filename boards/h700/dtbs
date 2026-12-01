@@ -1,0 +1,4 @@
+# DTBs shipped for this board, one kernel dts path per line (no extension).
+# tinykernel builds these and installs them under /var/lib/minime/dtbs/.
+# Every device in .minime/config/device.cfg must match one of these.
+allwinner/sun50i-h700-anbernic-rg35xx-sp

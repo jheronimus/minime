@@ -17,12 +17,11 @@
 # ON-DEVICE PATHS ARE .minime/ -- DELIBERATELY.
 # The staging root is .minime/. That name is load-bearing:
 # boards/common/boot.cmd hardcodes .minime/kernel, .minime/initramfs,
-# .minime/devices/ and .minime/boot.log, and seventeen files under
-# boards/common/overlay/ read /mnt/sdcard/.minime/traits (init.d/traits,
-# init.d/gpudriver, init.d/logger, fstab, update.sh, mdns, ...). Renaming it is
-# a mechanical rename, but it is a rename of the single most fragile part of
-# the system -- the path the bootloader fatloads -- for cosmetics. It stays
-# until it is done deliberately, on hardware, as its own change.
+# .minime/devices/, .minime/boot.log and .minime/overlays (the CPU
+# undervolt DTBOs compiled below). Renaming it is a mechanical rename, but it
+# is a rename of the single most fragile part of the system -- the path the
+# bootloader fatloads -- for cosmetics. It stays until it is done
+# deliberately, on hardware, as its own change.
 # Repo-internal paths (boards, packages.txt) are ours and are not Minime's.
 #
 # Usage:
@@ -137,6 +136,25 @@ else
 	first_dtb="$(find "${STAGE_DIR}/.minime/devices" -name '*.dtb' 2>/dev/null | sort | head -1 || true)"
 	[ -n "$first_dtb" ] && cp -f "$first_dtb" "${STAGE_DIR}/.minime/dtb" ||
 		echo "WARNING: no DTBs found in ${INPUT_DIR}; boot.cmd will fall back to its built-in default_device" >&2
+fi
+
+# Compile the board's device-tree overlays, if any (e.g. the RK3566 CPU
+# undervolt levels that boot.cmd applies from .minime/overlays/). The overlay
+# is selected at boot by `undervolt=` in .minime/config/device.cfg, generated
+# by boards/common/scripts/device.sh.
+OVERLAY_SRC_DIR="${BOARD_DIR}/dtbo"
+if [ -d "$OVERLAY_SRC_DIR" ]; then
+	command -v dtc >/dev/null 2>&1 || {
+		echo "ERROR: dtc is required to compile ${OVERLAY_SRC_DIR}/*.dts" >&2
+		exit 1
+	}
+	mkdir -p "${STAGE_DIR}/.minime/overlays"
+	for overlay_dts in "${OVERLAY_SRC_DIR}"/*.dts; do
+		[ -f "$overlay_dts" ] || continue
+		dtbo_name="$(basename "$overlay_dts" .dts).dtbo"
+		dtc -@ -I dts -O dtb -o "${STAGE_DIR}/.minime/overlays/${dtbo_name}" "$overlay_dts"
+	done
+	echo "[image] compiled DT overlays: ${STAGE_DIR}/.minime/overlays" >&2
 fi
 
 # --- 2. Stage launcher payload (if present) ----------------------------------
