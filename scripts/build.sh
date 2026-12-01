@@ -242,13 +242,24 @@ build_tinykernel() {
 	tk_rel=$(sed -n 's/^pkgrel=//p' "${TK_APKB}")
 	board_apk_name="tinykernel-${BOARD}-${tk_ver}-r${tk_rel}.apk"
 
-	mkdir -p "${ALPINE_PACKAGES_DIR}/build/aarch64"
-	apk_file="${ALPINE_PACKAGES_DIR}/build/aarch64/tinykernel-${tk_ver}-r${tk_rel}.apk"
+	apk_dir="${ALPINE_PACKAGES_DIR}/build/aarch64"
+	mkdir -p "${apk_dir}"
+	apk_file="${apk_dir}/tinykernel-${tk_ver}-r${tk_rel}.apk"
+	stamp_file="${apk_dir}/.tinykernel-${tk_ver}-r${tk_rel}.sha256"
+
+	# A cached kernel is only valid for the exact APKBUILD that produced it.
+	# Existence alone is not enough: a restored CI cache will otherwise keep
+	# serving a package built from an older APKBUILD as long as the version
+	# matches, and the mismatch only surfaces later, when build_system_image
+	# stages files the cached APK does not contain.
+	tk_hash="$(find "${MINIME_ROOT}/aports/tinykernel" -type f -exec sha256sum {} + |
+		LC_ALL=C sort -k2 | sha256sum | awk '{print $1}')"
 
 	need_build=1
 	if [ "${FORCE_KERNEL_REBUILD:-0}" = "1" ] || [ "${FORCE_KERNEL_REBUILD:-0}" = "true" ]; then
 		log "FORCE_KERNEL_REBUILD requested; compiling tinykernel"
-	elif [ -f "${apk_file}" ]; then
+	elif [ -f "${apk_file}" ] && [ -f "${stamp_file}" ] &&
+		[ "$(cat "${stamp_file}")" = "${tk_hash}" ]; then
 		log "Reusing cached tinykernel APK: ${apk_file}"
 		need_build=0
 	else
@@ -275,6 +286,7 @@ build_tinykernel() {
 
 	# Stage the kernel artifacts for the packager to consume.
 	[ -f "${apk_file}" ] || die "tinykernel did not produce APK at ${apk_file}"
+	printf '%s\n' "${tk_hash}" >"${stamp_file}"
 	log "staging tinykernel from APK: ${apk_file}"
 	mkdir -p "${ALPINE_OUTPUT_DIR}/boot"
 	rm -rf "${ALPINE_OUTPUT_DIR}/boot/lib" "${ALPINE_OUTPUT_DIR}/boot/var" "${ALPINE_OUTPUT_DIR}/boot/dtbs"
