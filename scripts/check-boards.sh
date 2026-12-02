@@ -241,29 +241,28 @@ fi
 # These are the places where a rename in one script silently breaks another.
 # Cheap to check, very expensive to discover on a device.
 
-BUILD_SH="$ROOT/../scripts/build.sh"
-POST_BUILD_SH="$ROOT/../scripts/post-build.sh"
-SYS_IMAGE_SH="$ROOT/../scripts/system-image.sh"
-SD_IMAGE_SH="$ROOT/../scripts/sd-image.sh"
+BUILD_COMPONENTS_SH="$ROOT/../scripts/build-components.sh"
+BUILD_EROF_SH="$ROOT/../scripts/build-erofs.sh"
+BUILD_IMAGE_SH="$ROOT/../scripts/build-image.sh"
 
-for s in "$BUILD_SH" "$POST_BUILD_SH" "$SYS_IMAGE_SH" "$SD_IMAGE_SH"; do
+for s in "$BUILD_COMPONENTS_SH" "$BUILD_EROF_SH" "$BUILD_IMAGE_SH"; do
 	[ -f "$s" ] || fail "missing build script $s"
 done
 
-if [ -f "$BUILD_SH" ]; then
+if [ -f "$BUILD_COMPONENTS_SH" ]; then
 	# build_local_apks hardcodes the package list it builds; packages.txt
 	# declares the list that is installed. If they diverge, apk installs a
 	# package nobody built.
 	# NOTE: [[:space:]] not \s -- BSD sed (macOS) does not understand \s, and a
 	# silently-empty match here would make this check vacuous.
-	built="$(sed -n 's/^[[:space:]]*ALPINE_PKGS="\(.*\)"$/\1/p' "$BUILD_SH" |
+	built="$(sed -n 's/^[[:space:]]*ALPINE_PKGS="\(.*\)"$/\1/p' "$BUILD_COMPONENTS_SH" |
 		tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
 	claimed="$(sed -n '/^# --- Local packages/,$p' "$PKGS" |
 		grep -vE '^[[:space:]]*#|^[[:space:]]*$' | tr '\n' ' ' | sed 's/^ //; s/ $//')"
 	if [ -n "$claimed" ] && [ -z "$built" ]; then
-		fail "could not read ALPINE_PKGS from build.sh; the package-list cross-check did not run"
+		fail "could not read ALPINE_PKGS from build-components.sh; the package-list cross-check did not run"
 	elif [ -n "$built" ] && [ "$built" != "$claimed" ]; then
-		fail "packages.txt Local packages ('$claimed') != build.sh ALPINE_PKGS ('$built')"
+		fail "packages.txt Local packages ('$claimed') != build-components.sh ALPINE_PKGS ('$built')"
 	fi
 fi
 
@@ -271,13 +270,13 @@ fi
 # .minime/kernel, .minime/initramfs and .minime/overlays. If a rename changes
 # it in one place, the device boots to nothing.
 # Comment lines are stripped before grepping, otherwise the explanatory comment
-# at the top of scripts/sd-image.sh satisfies the check on its own.
-if [ -f "$ROOT/common/boot.cmd" ] && [ -f "$SD_IMAGE_SH" ]; then
+# at the top of scripts/build-image.sh satisfies the check on its own.
+if [ -f "$ROOT/common/boot.cmd" ] && [ -f "$BUILD_IMAGE_SH" ]; then
 	if ! grep -v '^[[:space:]]*#' "$ROOT/common/boot.cmd" | grep -q '\.minime/kernel'; then
 		fail "boot.cmd no longer references .minime/kernel; the staging path changed and the boot path must be re-verified on hardware"
 	fi
-	if ! grep -v '^[[:space:]]*#' "$SD_IMAGE_SH" | grep -q '\.minime/'; then
-		fail "scripts/sd-image.sh no longer stages to .minime/; it must match boot.cmd"
+	if ! grep -v '^[[:space:]]*#' "$BUILD_IMAGE_SH" | grep -q '\.minime/'; then
+		fail "scripts/build-image.sh no longer stages to .minime/; it must match boot.cmd"
 	fi
 fi
 

@@ -1,18 +1,10 @@
 #!/bin/sh
-# Verify every Alpine package this project installs actually exists.
+# Verify every Alpine package this project installs exists in APKINDEX.
 #
-# This exists because a typo in a package name only surfaces as a container
-# build failure several minutes into a CI run, after the runner has been
-# paid for. `apk add` is the only thing that knows the answer, so check the
-# real APKINDEX instead of guessing.
-#
-# Sources checked:
-#   - every `apk add` package list in the builder Dockerfile
-#   - packages.txt, the shared rootfs selection
-#   - makedepends/builddeps in the APKBUILDs we vendor
+# Checks apk add lists in Dockerfiles, packages.txt and vendored APKBUILD
+# dependencies. A typo discovered here costs seconds, not a container build.
 #
 # Usage: check-packages.sh [--cached]
-#   --cached  reuse a previously downloaded APKINDEX in $ALPINE_PKG_CACHE
 
 set -eu
 
@@ -45,7 +37,7 @@ fetch_index() {
 	fi
 
 	out="${ALPINE_PKG_CACHE}/IDX-${BRANCH}-${repo}-${ARCH}"
-	# Only the APKINDEX member is needed; the signature is Alpine's to verify.
+	# Only APKINDEX is needed; Alpine verifies the signature.
 	tar xzf "${tgz}" -C "${ALPINE_PKG_CACHE}" APKINDEX 2>/dev/null || return 0
 	mv "${ALPINE_PKG_CACHE}/APKINDEX" "${out}"
 	index_files="${index_files} ${out}"
@@ -61,14 +53,13 @@ if [ "${n_index}" -eq 0 ]; then
 	exit 1
 fi
 
-# Every "P:<name>" record in the index, one per line.
-# shellcheck disable=SC2086 # index_files is an intentional word list here.
+# One "P:<name>" record per package.
+# shellcheck disable=SC2086 # index_files is an intentional word list.
 available="$(cat ${index_files} 2>/dev/null | sed -n 's/^P://p' | sort -u)"
 
 echo "check-packages: ${BRANCH}/${ARCH} repos [${REPOS}]"
 
-# Packages this repo builds from its own aports. These are not in any Alpine
-# index by design, so they are checked against our aports instead.
+# Local aports packages are not in Alpine's index by design.
 local_pkgs="$(grep -h '^pkgname=' "${MINIME_ROOT}"/aports/*/APKBUILD 2>/dev/null |
 	sed 's/^pkgname=//' | grep -v '^$' | sort -u || true)"
 if [ -n "${local_pkgs}" ]; then
@@ -79,8 +70,7 @@ fi
 # Collect the package names this project asks apk to install.
 wanted=""
 
-# apk add / apk del lists inside Dockerfiles: continuation lines starting with
-# a tab, with flags and comments stripped.
+# apk add/del lists in Dockerfiles, continuation lines and flags stripped.
 for df in "${MINIME_ROOT}"/container/Dockerfile "${MINIME_ROOT}"/aports/*/Dockerfile; do
 	[ -f "${df}" ] || continue
 	list="$(awk '
@@ -110,7 +100,7 @@ ${list}"
 	fi
 done
 
-# The shared rootfs selection, one package per line.
+# Rootfs package selection.
 if [ -f "${MINIME_ROOT}/packages.txt" ]; then
 	list="$(sed 's/#.*//' "${MINIME_ROOT}/packages.txt" | tr '\n\t ' '\n' | grep -v '^$' || true)"
 	if [ -n "${list}" ]; then
@@ -132,7 +122,7 @@ done
 
 wanted="$(printf '%s\n' "${wanted}" | sed 's/[<>=~][0-9][^ ]*$//' | grep -v '^$' | sort -u || true)"
 
-# Split into packages Alpine must provide and packages we build ourselves.
+	# Split Alpine-provided from locally built packages.
 alpine_wanted=""
 local_wanted=""
 for pkg in ${wanted}; do
@@ -167,9 +157,7 @@ if [ -n "${missing}" ]; then
 	printf '%s\n' "${missing}" >&2
 	echo "" >&2
 	echo "check-packages: ${n_wanted} checked, $(printf '%s\n' "${missing}" | grep -c . || true) missing" >&2
-	echo "" >&2
-	echo "Look the real name up before editing the Dockerfile; guessing costs a" >&2
-	echo "full container build in CI to discover the same thing again." >&2
+	echo "Check the real package name before editing the Dockerfile." >&2
 	exit 1
 fi
 
