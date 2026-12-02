@@ -104,6 +104,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build
+        env:
+          # ScreenScraper developer account, injected into the launcher at link
+          # time on the runner. Empty on fork PRs, which builds a keyless image.
+          SCREENSCRAPER_DEV_ID: ${{ secrets.SCREENSCRAPER_DEV_ID }}
+          SCREENSCRAPER_DEV_PASSWORD: ${{ secrets.SCREENSCRAPER_DEV_PASSWORD }}
         run: task build BOARD=${{ matrix.board }}
 
       - name: Fix cache permissions

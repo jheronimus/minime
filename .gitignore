@@ -4,6 +4,8 @@ docs/
 .cache/
 .freebuff/
 deploy.cfg
+# ScreenScraper developer credentials, baked into the launcher at build time
+screenscraper.keys
 AGENTS.md
 .agents/
 bios/
