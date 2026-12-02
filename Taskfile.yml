@@ -12,13 +12,19 @@ tasks:
       - task --list
 
   build:
-    desc: Build flashable SD card image (BOARD=h700|rk3566)
+    desc: Build flashable SD card image in the builder container (BOARD=h700|rk3566)
     vars:
       BOARD: '{{.BOARD | default .DEFAULT_BOARD}}'
     cmds:
-      - mkdir -p build
-      - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-I /lib/ld-musl-aarch64.so.1" -o build/minime-linux-arm64 ./launcher
-      - make build BOARD={{.BOARD}}
+      - ./scripts/build.sh --board {{.BOARD}}
+
+  clean:
+    desc: Remove release and per-board build outputs (BOARD=h700|rk3566)
+    vars:
+      BOARD: '{{.BOARD | default .DEFAULT_BOARD}}'
+    cmds:
+      - rm -rf '{{.TASKFILE_DIR}}/releases'
+      - rm -rf '{{.TASKFILE_DIR}}/out/{{.BOARD}}'
 
   simulate:
     desc: Rebuild native binary and launch simulator
@@ -150,9 +156,10 @@ tasks:
       - |
         set -eu
         shellcheck -s sh \
-          scripts/check-boards.sh \
-          scripts/check-packages.sh \
           scripts/build.sh \
-          scripts/post-build.sh \
-          scripts/system-image.sh \
-          scripts/sd-image.sh
+          scripts/build-launcher.sh \
+          scripts/build-components.sh \
+          scripts/build-erofs.sh \
+          scripts/build-image.sh \
+          scripts/check-boards.sh \
+          scripts/check-packages.sh
