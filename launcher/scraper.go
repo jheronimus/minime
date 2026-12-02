@@ -25,9 +25,8 @@ import (
 // WebAPI forum) plus the per-user account entered in the Online accounts menu.
 //
 // The developer pair is never committed. scripts/build-launcher.sh injects it
-// at link time (-ldflags -X) from a gitignored screenscraper.keys file locally
-// or from repository secrets in CI. The scraper stays idle while either is
-// empty, so a keyless build still works.
+// at link time (-ldflags -X) from repository secrets in CI. The scraper stays
+// idle while either is empty, so a keyless local build still works.
 var (
 	ssDevID       = ""
 	ssDevPassword = ""
