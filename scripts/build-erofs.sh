@@ -1,63 +1,34 @@
 #!/bin/sh
 # shellcheck shell=sh
-# System-image script: turn an assembled rootfs into the two artifacts the
-# packager consumes -- system.erofs (the immutable root) and initramfs.img (the
-# cpio that mounts the SD card and switch_roots into it).
-#
-# Derived from Minime's packages/components/alpine/scripts/system-image.sh.
-# Changes: the bootsplash copy is now optional (we do not build it).
+# Container: build system.erofs and initramfs.img from the assembled rootfs.
 
 set -eu
 
-usage() {
-	echo "Usage: ${0##*/} -b BOARD_NAME" >&2
-}
-
-BOARD_NAME=""
-opts="$(getopt -n "${0##*/}" -o b: -- "$@")" || exit $?
-eval set -- "$opts"
-while true; do
+BOARD="h700"
+while [ $# -gt 0 ]; do
 	case "$1" in
-	-b)
-		BOARD_NAME="$2"
+	-b | --board)
+		BOARD="$2"
 		shift 2
 		;;
-	--)
-		shift
-		break
-		;;
-	*)
-		usage
-		exit 1
-		;;
+	*) shift ;;
 	esac
 done
 
-if [ -z "$BOARD_NAME" ]; then
-	echo "ERROR: -b option is required for system-image script." >&2
-	exit 1
-fi
-
-TARGET_DIR="${TARGET_DIR:-${ALPINE_ROOTFS_DIR}}"
-BINARIES_DIR="${BINARIES_DIR:-${TARGET_OUT}}"
-
-if [ -z "${TARGET_DIR}" ] || [ ! -d "${TARGET_DIR}" ]; then
-	echo "ERROR: TARGET_DIR missing or invalid." >&2
-	exit 1
-fi
-if [ -z "${BINARIES_DIR}" ]; then
-	echo "ERROR: BINARIES_DIR missing." >&2
-	exit 1
-fi
-
 MINIME_ROOT="${MINIME_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+ALPINE_OUTPUT_DIR="${ALPINE_OUTPUT_DIR:-/alpine-output}"
+TARGET_DIR="${ALPINE_ROOTFS_DIR:-${ALPINE_OUTPUT_DIR}/rootfs}"
+BINARIES_DIR="${MINIME_ROOT}/out/${BOARD}"
 
+[ -d "${TARGET_DIR}" ] || {
+	echo "ERROR: rootfs ${TARGET_DIR} is missing" >&2
+	exit 1
+}
 mkdir -p "${BINARIES_DIR}"
 
-# Stage system.erofs rootfs. Tar the rootfs excluding proc/sys/dev (which may
-# still contain mount artifacts from assemble_rootfs), then extract to a clean
-# staging directory so mkfs.erofs sees only real files.
-echo "Building system.erofs for Alpine..."
+# Build system.erofs. Tar the rootfs without proc/sys/dev leftovers, extract
+# into a clean directory, and make it the immutable root.
+echo "Building system.erofs..."
 EROF_STAGE=$(mktemp -d)
 umount -f -R "${TARGET_DIR}/proc" 2>/dev/null || umount -lf "${TARGET_DIR}/proc" 2>/dev/null || true
 umount -f -R "${TARGET_DIR}/sys" 2>/dev/null || umount -lf "${TARGET_DIR}/sys" 2>/dev/null || true
@@ -68,7 +39,8 @@ mkdir -p "${EROF_STAGE}/mnt/sdcard"
 mkfs.erofs -z lz4hc "${BINARIES_DIR}/system.erofs" "${EROF_STAGE}"
 rm -rf "${EROF_STAGE}"
 
-# Assemble the custom boot-stage initramfs.
+# The initramfs mounts the SD card and switch_roots into the EROFS root. It
+# needs a static busybox, fsck.fat, the musl loader and the init script.
 echo "Assembling initramfs..."
 INITRD_STAGE=$(mktemp -d)
 mkdir -p "${INITRD_STAGE}/bin" "${INITRD_STAGE}/sbin" "${INITRD_STAGE}/lib" "${INITRD_STAGE}/usr" \
@@ -79,14 +51,11 @@ ln -sf lib "${INITRD_STAGE}/lib64"
 ln -sf ../lib "${INITRD_STAGE}/usr/lib"
 ln -sf ../lib "${INITRD_STAGE}/usr/lib64"
 
-# Alpine's standard busybox is dynamically linked against musl; the initramfs
-# runs before any dynamic linker is available on /mnt/system. Use
-# busybox-static instead (installs to /bin/busybox.static).
 BUSYBOX_STATIC="${TARGET_DIR}/bin/busybox.static"
-if [ ! -f "${BUSYBOX_STATIC}" ]; then
-	echo "ERROR: busybox.static not found at ${BUSYBOX_STATIC} - add busybox-static to packages.txt" >&2
+[ -f "${BUSYBOX_STATIC}" ] || {
+	echo "ERROR: busybox.static not found - add busybox-static to packages.txt" >&2
 	exit 1
-fi
+}
 cp -f "${BUSYBOX_STATIC}" "${INITRD_STAGE}/bin/busybox"
 for app in sh mount mountpoint umount sleep reboot cp mkdir rm cat echo dd grep sync chroot date blkid; do
 	ln -sf busybox "${INITRD_STAGE}/bin/${app}"
@@ -100,10 +69,10 @@ for candidate in "${TARGET_DIR}/sbin/fsck.fat" "${TARGET_DIR}/usr/sbin/fsck.fat"
 		break
 	fi
 done
-if [ -z "${FSCK_FAT}" ]; then
+[ -n "${FSCK_FAT}" ] || {
 	echo "ERROR: fsck.fat not found - add dosfstools to packages.txt" >&2
 	exit 1
-fi
+}
 cp -a "${FSCK_FAT}" "${INITRD_STAGE}/sbin/fsck.fat"
 cp -d "${TARGET_DIR}/lib/ld-"*.so* "${INITRD_STAGE}/lib/" 2>/dev/null || true
 cp -d "${TARGET_DIR}/lib/libc."* "${INITRD_STAGE}/lib/" 2>/dev/null || true
@@ -116,4 +85,4 @@ fi
 (cd "${INITRD_STAGE}" && find . | cpio -H newc -o >"${BINARIES_DIR}/initramfs.img")
 rm -rf "${INITRD_STAGE}"
 
-echo "Alpine system-image stage complete."
+echo "erofs stage complete for ${BOARD}."

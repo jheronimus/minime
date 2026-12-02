@@ -127,7 +127,7 @@ RUN chown -R builder:builder /home/builder/.abuild \
 		'BUILDDIR="/alpine-output/build"' \
 		>> /home/builder/.abuild/abuild.conf
 
-# Cache + output directories the Makefile mounts from the host.
+# Cache + output directories the build task mounts from the host.
 RUN mkdir -p /alpine-output /alpine-ccache /alpine-dl/src \
 	&& chown -R builder:builder /alpine-output /alpine-ccache /alpine-dl
 
