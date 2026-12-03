@@ -59,6 +59,7 @@ func TestRewindBufferRoundTrip(t *testing.T) {
 
 	// Newest entry encodes S24 as a delta from S23, so walking back yields
 	// S23, S22, ... down to S0 (the keyframe pop re-lands on S0).
+	rw.StartWalk()
 	for want := 23; want >= 0; want-- {
 		if !rw.StepBack() {
 			t.Fatalf("StepBack %d: expected state, buffer empty", want)
@@ -93,6 +94,7 @@ func TestRewindBufferEviction(t *testing.T) {
 	// Walk back and verify every restored state is strictly older than the
 	// previous one, matching the pushed suffix.
 	prevTag := byte(100)
+	rw.StartWalk()
 	for rw.StepBack() {
 		tag := core.state[0]
 		if tag >= prevTag {
@@ -176,6 +178,7 @@ func TestRewindBufferCommitWrapsRing(t *testing.T) {
 	// keyframes: consecutive tags down to the oldest survivor.
 	steps := 0
 	want := tag
+	rw.StartWalk()
 	for rw.StepBack() {
 		if got := core.state[0]; got != want {
 			t.Fatalf("restored tag %d, want %d", got, want)
@@ -245,6 +248,7 @@ func TestRewindBufferWalkAcrossWrap(t *testing.T) {
 	// strictly older tag.
 	prev := byte(255)
 	steps := 0
+	rw.StartWalk()
 	for rw.StepBack() {
 		got := core.state[0]
 		if got >= prev {
@@ -270,6 +274,7 @@ func TestRewindBufferResumeAfterWalk(t *testing.T) {
 	}
 
 	// Walk back three entries: E9→S8, E8→S7, E7→S6.
+	rw.StartWalk()
 	for _, want := range []byte{8, 7, 6} {
 		if !rw.StepBack() {
 			t.Fatalf("walk: expected state %d", want)
@@ -282,7 +287,7 @@ func TestRewindBufferResumeAfterWalk(t *testing.T) {
 	// Forward playback re-anchors the encoder to the walk endpoint (S6);
 	// new captures delta against it and the chain stays decodeable across
 	// the resume boundary, re-joining the untouched older history.
-	rw.SyncEncoder()
+	rw.EndWalk()
 	for i := 10; i <= 12; i++ {
 		s := make([]byte, 4096)
 		s[0] = byte(i)
@@ -290,6 +295,7 @@ func TestRewindBufferResumeAfterWalk(t *testing.T) {
 	}
 
 	want := []byte{11, 10, 6, 5, 4, 3, 2, 1, 0}
+	rw.StartWalk()
 	for _, w := range want {
 		if !rw.StepBack() {
 			t.Fatalf("resume walk: expected state %d", w)
@@ -323,6 +329,7 @@ func TestRewindBufferResetInvalidatesQueued(t *testing.T) {
 	fresh[0] = 42
 	captureInto(rw, fresh)
 
+	rw.StartWalk()
 	if !rw.StepBack() {
 		t.Fatal("expected post-reset state")
 	}
@@ -643,6 +650,7 @@ func TestRewindBufferZeroSizeState(t *testing.T) {
 
 	rw.Capture(rw.stateSize)
 	rw.Drain()
+	rw.StartWalk()
 	if rw.StepBack() {
 		t.Fatal("zero-size states must not be buffered")
 	}

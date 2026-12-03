@@ -413,6 +413,7 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	// The failed install returns to the dialog with the error surfaced.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
+		m.Update() // applies the result the install worker posts
 		if m.page == menuPageUpdateConfirm && !m.isBusy() && m.getStatus() != "" {
 			break
 		}

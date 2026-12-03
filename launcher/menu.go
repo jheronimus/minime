@@ -82,6 +82,10 @@ type Menu struct {
 	pendingUpdate *UpdateInfo
 	upProgress    UpdateProgress // live OTA progress while installing
 
+	// dispatch hands results from background workers to the Update goroutine,
+	// the only writer of navigation state (page, cursor, OSK request).
+	dispatch chan func()
+
 	// Virtual keyboard: widget state lives in ui.go, the request is menu flow.
 	oskReq oskRequest
 	kb     osk
@@ -148,6 +152,7 @@ func NewMenu(platform *PlatformService, input *InputService, wifi WiFiBackend, b
 		wifi:         wifi,
 		bt:           bt,
 		scanInterval: 5 * time.Second,
+		dispatch:     make(chan func(), 16),
 	}
 }
 
@@ -259,8 +264,28 @@ func (m *Menu) pollButtons() (pressed uint32) {
 		DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight)
 }
 
+// onMain schedules fn to run on the next Update. Background workers report
+// results this way instead of mutating navigation state that Update and Draw
+// read on the main goroutine.
+func (m *Menu) onMain(fn func()) {
+	m.dispatch <- fn
+}
+
+// runDispatched applies the results posted by background workers.
+func (m *Menu) runDispatched() {
+	for {
+		select {
+		case fn := <-m.dispatch:
+			fn()
+		default:
+			return
+		}
+	}
+}
+
 // Update advances menu navigation, background scanning, and async actions.
 func (m *Menu) Update() MenuAction {
+	m.runDispatched()
 	if !m.open {
 		return MenuActionNone
 	}
@@ -810,7 +835,9 @@ func (m *Menu) connectWiFi(net WiFiNetwork, passphrase string) {
 			return
 		}
 		if errors.Is(err, ErrWrongPassphrase) {
-			m.openOSK(m.wifiOSK(net, "Wrong passphrase"))
+			m.onMain(func() {
+				m.openOSK(m.wifiOSK(net, "Wrong passphrase"))
+			})
 			return
 		}
 		// Silently drop stale/unavailable network and refresh scan.
@@ -932,9 +959,11 @@ func (m *Menu) startUpdateCheck() {
 		m.mu.Lock()
 		m.pendingUpdate = &info
 		m.mu.Unlock()
-		m.setStatus("")
-		m.cursor = 0
-		m.page = menuPageUpdateConfirm
+		m.onMain(func() {
+			m.setStatus("")
+			m.cursor = 0
+			m.page = menuPageUpdateConfirm
+		})
 	}()
 }
 
@@ -975,9 +1004,11 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 				m.mu.Lock()
 				m.upProgress = UpdateProgress{}
 				m.mu.Unlock()
-				m.page = menuPageUpdateConfirm
-				m.cursor = 0
-				m.setStatus("Update failed: " + err.Error())
+				m.onMain(func() {
+					m.page = menuPageUpdateConfirm
+					m.cursor = 0
+					m.setStatus("Update failed: " + err.Error())
+				})
 				return
 			}
 			m.mu.Lock()
