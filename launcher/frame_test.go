@@ -573,7 +573,7 @@ func TestFrameControllerRewindTick(t *testing.T) {
 	for k := 1; k <= 3*rewindCadenceFrames; k++ {
 		core.state = make([]byte, 256)
 		core.state[0] = byte(k)
-		fc.runFrame()
+		fc.runFrame(true)
 	}
 	fc.rewind.Drain()
 	core.runs = 0
@@ -673,7 +673,7 @@ func TestGambatteSavestateRoundTrip(t *testing.T) {
 	defer func() { _ = session.Close() }()
 
 	for range 10 {
-		session.frame.Tick()
+		session.frame.Tick(true)
 	}
 	saved := append([]byte(nil), session.latestFrame.RGBA...)
 	slot, err := session.SaveState()
@@ -682,7 +682,7 @@ func TestGambatteSavestateRoundTrip(t *testing.T) {
 	}
 
 	for range 30 {
-		session.frame.Tick()
+		session.frame.Tick(true)
 	}
 	if bytes.Equal(saved, session.latestFrame.RGBA) {
 		t.Fatal("expected the frame to advance away from the saved state")
@@ -691,7 +691,7 @@ func TestGambatteSavestateRoundTrip(t *testing.T) {
 	if err := session.LoadState(slot); err != nil {
 		t.Fatalf("LoadState: %v", err)
 	}
-	session.frame.Tick() // render the restored state's frame
+	session.frame.Tick(true) // render the restored state's frame
 	if !bytes.Equal(saved, session.latestFrame.RGBA) {
 		t.Fatal("restored frame does not match the saved frame")
 	}

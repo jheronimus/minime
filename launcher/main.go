@@ -89,6 +89,9 @@ func (a *app) launch(req *LaunchRequest, slot int) {
 	a.session = session
 	a.menu.SetCoreOptions(session)
 	a.menu.SetSavestates(session)
+	// One core frame per presented frame. The app owns the loop when a game is
+	// running, so pacing is set here, not only in GameSession.Run.
+	ebiten.SetTPS(ebiten.SyncWithFPS)
 }
 
 func (a *app) closeSession() {
@@ -552,6 +555,25 @@ func main() {
 		}
 		a.closeSession()
 	}()
+
+	// MINIME_LAUNCH_SYSTEM/MINIME_LAUNCH_ROM boot straight into a game for
+	// on-device profiling and smoke tests; unset in normal runs.
+	if rom := os.Getenv("MINIME_LAUNCH_ROM"); rom != "" {
+		system := os.Getenv("MINIME_LAUNCH_SYSTEM")
+		corePath, err := ResolveCorePath(system)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "launch: %v\n", err)
+			os.Exit(1)
+		}
+		if a.splash != nil {
+			a.splash.Close()
+			a.splash = nil
+		}
+		a.launch(&LaunchRequest{CorePath: corePath, ROMPath: rom}, -1)
+		if a.session == nil {
+			os.Exit(1)
+		}
+	}
 
 	if err := ebiten.RunGame(a); err != nil && !errors.Is(err, ebiten.Termination) {
 		fmt.Fprintf(os.Stderr, "launcher error: %v\n", err)

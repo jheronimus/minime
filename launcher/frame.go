@@ -656,6 +656,15 @@ type FrameConfig struct {
 	SuspendAudio func()
 	RestoreAudio func()
 	SetTPS       func(tps int)
+
+	// Prof is the session's frame profiler, shared so core and pipeline stage
+	// timings print on one line. Nil builds a private one.
+	Prof *frameProfiler
+
+	// BaseTPS is the tick setting to restore after fast-forward. It is
+	// ebiten.SyncWithFPS during play: one core frame per presented frame, with
+	// no fixed-timestep catch-up running extra core frames inside an overrun.
+	BaseTPS int
 }
 
 // FrameController drives the per-tick frame flow for a running game: core
@@ -677,6 +686,15 @@ type FrameController struct {
 	rewind *RewindBuffer
 	tick   int
 
+	// cadence is the current rewind capture/playback spacing in core frames,
+	// widened for cores whose serialized state is large enough that a capture
+	// is a visible hitch on the emulation thread.
+	cadence int
+
+	baseTPS int
+
+	prof *frameProfiler
+
 	ffHold     bool
 	rewindHold bool
 	stepPause  int // ticks remaining before the next rewind step
@@ -689,7 +707,7 @@ type FrameController struct {
 
 // NewFrameController builds the frame-flow controller for a running game.
 func NewFrameController(cfg FrameConfig) *FrameController {
-	return &FrameController{
+	fc := &FrameController{
 		core:          cfg.Core,
 		input:         cfg.Input,
 		snapshot:      cfg.Snapshot,
@@ -701,7 +719,14 @@ func NewFrameController(cfg FrameConfig) *FrameController {
 		saveDir:       cfg.SaveDir,
 		rewind:        NewRewindBuffer(cfg.Core),
 		lastSavedSlot: -1,
+		cadence:       rewindCadenceFrames,
+		baseTPS:       cfg.BaseTPS,
+		prof:          cfg.Prof,
 	}
+	if fc.prof == nil {
+		fc.prof = newFrameProfiler()
+	}
+	return fc
 }
 
 // SetFPS updates the core refresh rate used to restore TPS after
@@ -718,8 +743,11 @@ func (fc *FrameController) FastForwarding() bool {
 
 // Tick advances one emulation frame: it runs the core (or steps rewind back)
 // according to the Menu+L1/R1 holds and captures rewind states at the
-// cadence.
-func (fc *FrameController) Tick() {
+// cadence. present reports whether this frame will be shown; Ebiten runs extra
+// Update calls after an overrun to catch up, and those frames advance the core
+// (so timing and audio stay real-time) but skip the frame conversion and the
+// rewind capture, which are only useful for a frame that reaches the screen.
+func (fc *FrameController) Tick(present bool) {
 	rewindHeld, ffHeld := holdKeys(fc.rawMask())
 
 	if rewindHeld {
@@ -731,11 +759,11 @@ func (fc *FrameController) Tick() {
 
 	if ffHeld {
 		fc.enterFastForward()
-		fc.runFrame()
+		fc.runFrame(present)
 		return
 	}
 	fc.exitFastForward()
-	fc.runFrame()
+	fc.runFrame(present)
 }
 
 func (fc *FrameController) rawMask() uint32 {
@@ -757,13 +785,37 @@ func holdKeys(mask uint32) (rewindHeld, ffHeld bool) {
 	return rewindHeld, ffHeld
 }
 
-func (fc *FrameController) runFrame() {
+func (fc *FrameController) runFrame(present bool) {
+	start := fc.prof.now()
 	fc.core.Run()
+	fc.prof.record(&fc.prof.core, start)
+
+	fc.cadence = fc.rewindCadence()
 	fc.tick++
-	if fc.tick >= rewindCadenceFrames {
+	if fc.tick >= fc.cadence {
 		fc.tick = 0
-		fc.rewind.Capture()
+		if present {
+			start = fc.prof.now()
+			fc.rewind.Capture()
+			fc.prof.record(&fc.prof.capture, start)
+		}
 	}
+}
+
+// rewindCadence returns the capture spacing for the current state size. A
+// capture serializes the whole machine state on the emulation thread, so a
+// large-state core (mGBA, PCSX) pays several milliseconds every cadence; the
+// default 16 frames turned that into a visible hitch. Widening the spacing
+// trades rewind granularity for a steady frame rate.
+func (fc *FrameController) rewindCadence() int {
+	size := int(fc.core.SerializeSize())
+	switch {
+	case size >= 4<<20:
+		return rewindCadenceFrames * 3
+	case size >= 1<<20:
+		return rewindCadenceFrames * 2
+	}
+	return rewindCadenceFrames
 }
 
 func (fc *FrameController) enterFastForward() {
@@ -782,8 +834,8 @@ func (fc *FrameController) exitFastForward() {
 		return
 	}
 	fc.ffHold = false
-	if fc.fps > 0 && fc.setTPS != nil {
-		fc.setTPS(int(fc.fps + 0.5))
+	if fc.setTPS != nil {
+		fc.setTPS(fc.baseTPS)
 	}
 	fc.flushAudio()
 }
@@ -794,7 +846,7 @@ func (fc *FrameController) enterRewind() {
 	}
 	fc.rewindHold = true
 	// The newest buffered state is already a cadence behind; step immediately.
-	fc.stepPause = rewindCadenceFrames - 1
+	fc.stepPause = fc.cadence - 1
 	// No commit may land mid-walk or the decode chain would break.
 	fc.rewind.Drain()
 	fc.pauseAudio()
@@ -813,7 +865,7 @@ func (fc *FrameController) exitRewind() {
 // current frame between steps so rewind plays at native speed.
 func (fc *FrameController) stepRewind() {
 	fc.stepPause++
-	if fc.stepPause < rewindCadenceFrames {
+	if fc.stepPause < fc.cadence {
 		return
 	}
 	fc.stepPause = 0

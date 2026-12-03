@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"io"
 	"sync"
 
@@ -41,10 +42,13 @@ func (s *AudioService) NewPlayer(r io.Reader) *oto.Player {
 
 const (
 	outputSampleRate = 48000
-	// 80ms capacity buffer at 48kHz stereo 16-bit (48000 * 4 * 0.080 ≈ 15360 bytes).
-	audioBufferCapacity = 16384
-	// Target watermark is 50% capacity (~40ms latency).
-	targetWatermark = audioBufferCapacity / 2
+	// 170ms capacity buffer at 48kHz stereo 16-bit. A power of two so the ring
+	// index is a mask, and large enough to ride out a rewind capture or a
+	// dropped frame without an audible gap.
+	audioBufferCapacity = 32768
+	audioRingMask       = audioBufferCapacity - 1
+	// Target watermark is 64ms of latency at 48kHz stereo.
+	targetWatermark = 12288
 )
 
 // AudioBuffer provides a thread-safe ring buffer feeding the audio output
@@ -145,20 +149,20 @@ func (ab *AudioBuffer) WriteSamples(samples []int16) {
 	}
 }
 
-// pushFrame appends a single 16-bit stereo frame (4 bytes) to the circular buffer.
-// If the buffer is full, it drops the oldest frame to preserve bounded audio latency.
+// pushFrame appends a single 16-bit stereo frame (4 bytes) to the circular
+// buffer with one 32-bit store. If the buffer is full, it drops the oldest
+// frame to preserve bounded audio latency.
 func (ab *AudioBuffer) pushFrame(left, right int16) {
-	if ab.size+4 > len(ab.data) {
-		ab.head = (ab.head + 4) % len(ab.data)
+	if ab.size+4 > audioBufferCapacity {
+		ab.head = (ab.head + 4) & audioRingMask
 		ab.size -= 4
 	}
 
-	ab.data[ab.tail] = byte(left)
-	ab.data[(ab.tail+1)%len(ab.data)] = byte(left >> 8)
-	ab.data[(ab.tail+2)%len(ab.data)] = byte(right)
-	ab.data[(ab.tail+3)%len(ab.data)] = byte(right >> 8)
+	frame := uint32(uint16(left)) | uint32(uint16(right))<<16
+	idx := ab.tail & audioRingMask
+	binary.LittleEndian.PutUint32(ab.data[idx:idx+4], frame)
 
-	ab.tail = (ab.tail + 4) % len(ab.data)
+	ab.tail = (ab.tail + 4) & audioRingMask
 	ab.size += 4
 }
 
@@ -177,7 +181,7 @@ func (ab *AudioBuffer) Read(dest []byte) (int, error) {
 	if first < toRead {
 		copy(dest[first:toRead], ab.data[:toRead-first])
 	}
-	ab.head = (ab.head + toRead) % len(ab.data)
+	ab.head = (ab.head + toRead) & audioRingMask
 	ab.size -= toRead
 
 	return toRead, nil
