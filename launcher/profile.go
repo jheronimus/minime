@@ -6,6 +6,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -31,12 +33,22 @@ func profilerEnabled() bool {
 	return os.Getenv("MINIME_PROFILE") != ""
 }
 
-// frameProfiler accumulates one second of stage timings. All fields are
-// touched on the emulation goroutine only: libretro callbacks fire
-// synchronously inside core.Run, so video, audio and input cost arrive on the
-// same goroutine that clocks the frame.
+// audioSinkEnabled is false under MINIME_NOAUDIO: an A/B switch that drops
+// core samples before they reach the audio device, so a stall in the audio
+// thread can be told apart from frame work.
+var audioSinkEnabled = os.Getenv("MINIME_NOAUDIO") == ""
+
+// presentEnabled is false under MINIME_NOPRESENT, the matching A/B switch for
+// the scaled screen blit in Draw.
+var presentEnabled = os.Getenv("MINIME_NOPRESENT") == ""
+
+// frameProfiler accumulates one second of stage timings. The mutex is only
+// taken while profiling is enabled: stages arrive from the emulation goroutine
+// (core, callbacks, frame period) and from the app loop (upload and present),
+// and the window report runs on the emulation goroutine.
 type frameProfiler struct {
 	enabled bool
+	mu      sync.Mutex
 
 	frames  int64
 	started time.Time
@@ -60,6 +72,29 @@ type frameProfiler struct {
 	upload  stage // ebiten.Image.WritePixels
 	present stage // scaled DrawImage into the screen
 	input   stage // retro_input_state callbacks (inside core.Run)
+
+	// update is the whole of app.Update, so wait (= period - update - draw)
+	// isolates the time the engine spends outside the game: command flush and
+	// the KMS page-flip wait.
+	update stage
+	// hotkeys is the global hotkey poll inside app.Update, tick the whole of
+	// GameSession.Update, size the per-frame core serialize-size probe. tick
+	// minus the sum of the stages is time spent in the frame controller itself.
+	hotkeys  stage
+	tickSpan stage
+	size     stage
+	env      stage
+
+	// Frame interval histogram: how many frames landed in each bucket. A steady
+	// 59-60 shows up as everything under 18ms; dropped frames accumulate in the
+	// 28ms+ buckets.
+	buckets [5]int64
+
+	// GC counters, differenced per window: a pause longer than the remaining
+	// frame budget is exactly what turns one slow frame into a missed vblank.
+	gcNum   int64
+	gcPause time.Duration
+	gcLast  time.Duration
 }
 
 func newFrameProfiler() *frameProfiler {
@@ -75,6 +110,8 @@ func (p *frameProfiler) report() {
 	if !p.enabled || p.frames == 0 {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	elapsed := time.Since(p.started)
 	if elapsed < time.Second {
 		return
@@ -85,17 +122,41 @@ func (p *frameProfiler) report() {
 	}
 	// Video, audio and input callbacks fire inside core.Run, so core includes
 	// them; subtract to leave the emulation-only time.
-	emu := per(p.core) - per(p.convert) - per(p.audio) - per(p.input)
+	emu := per(p.core) - per(p.convert) - per(p.audio) - per(p.input) - per(p.env)
 	cpuUsed := emu + per(p.convert) + per(p.audio) + per(p.capture) + per(p.upload) + per(p.draw)
 	period := per(p.period)
 	secs := elapsed.Seconds()
 	fmt.Fprintf(os.Stderr,
-		"perf frames=%d fps=%.1f tps=%.1f target_tps=%d | calls update/s=%.1f draw/s=%.1f | emu=%.2fms convert=%.2fms audio=%.2fms input=%.2fms capture=%.2fms write=%.2fms draw=%.2fms | cpu=%.2fms frame=%.2fms other=%.2fms\n",
+		"perf frames=%d fps=%.1f tps=%.1f target_tps=%d | calls update/s=%.1f draw/s=%.1f | emu=%.2fms emu_max=%.2fms convert=%.2fms audio=%.2fms input=%.2fms capture=%.2fms write=%.2fms draw=%.2fms | cpu=%.2fms frame=%.2fms other=%.2fms | update=%.2fms wait=%.2fms\n",
 		p.frames, ebiten.ActualFPS(), ebiten.ActualTPS(), ebiten.TPS(),
 		float64(p.updates)/secs, float64(p.draws)/secs,
-		emu, per(p.convert), per(p.audio), per(p.input), per(p.capture), per(p.upload), per(p.draw),
+		emu, float64(p.core.max.Microseconds())/1000, per(p.convert), per(p.audio), per(p.input), per(p.capture), per(p.upload), per(p.draw),
 		cpuUsed, period, period-cpuUsed,
+		per(p.update), period-per(p.update)-per(p.draw),
 	)
+	fmt.Fprintf(os.Stderr,
+		"perf split: hotkeys=%.2fms tick=%.2fms size=%.2fms | in_tick=%.2fms\n",
+		per(p.hotkeys), per(p.tickSpan), per(p.size),
+		per(p.tickSpan)-emu-per(p.convert)-per(p.audio)-per(p.input)-per(p.env)-per(p.capture)-per(p.upload)-per(p.draw),
+	)
+	fmt.Fprintf(os.Stderr, "perf env: cost=%.2fms calls/frame=%.1f\n",
+		per(p.env), float64(p.env.calls)/frames)
+	p.hotkeys, p.tickSpan, p.size, p.env = stage{}, stage{}, stage{}, stage{}
+	// GC delta over this window: count, total pause, longest single pause.
+	var gs debug.GCStats
+	gs.Pause = make([]time.Duration, 1)
+	debug.ReadGCStats(&gs)
+	gcNum := int64(gs.NumGC) - p.gcNum
+	gcPause := gs.PauseTotal - p.gcPause
+	gcLast := gs.Pause[0]
+	p.gcNum, p.gcPause, p.gcLast = int64(gs.NumGC), gs.PauseTotal, gcLast
+	fmt.Fprintf(os.Stderr,
+		"perf dist: <18ms=%d <21ms=%d <28ms=%d <45ms=%d >=45ms=%d | gc=%d gc_pause=%.1fms gc_last=%.2fms\n",
+		p.buckets[0], p.buckets[1], p.buckets[2], p.buckets[3], p.buckets[4],
+		gcNum, float64(gcPause.Microseconds())/1000, float64(gcLast.Microseconds())/1000,
+	)
+	p.buckets = [5]int64{}
+	p.update = stage{}
 	p.updates, p.draws = 0, 0
 	if p.input.calls > 0 {
 		fmt.Fprintf(os.Stderr,
@@ -126,7 +187,10 @@ func (p *frameProfiler) record(s *stage, start time.Time) {
 	if p == nil || !p.enabled || start.IsZero() {
 		return
 	}
-	s.add(time.Since(start))
+	d := time.Since(start)
+	p.mu.Lock()
+	s.add(d)
+	p.mu.Unlock()
 }
 
 // tick closes out one Update/Draw cycle: it records the frame period and
@@ -135,9 +199,24 @@ func (p *frameProfiler) tick() {
 	if p == nil || !p.enabled {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	now := time.Now()
 	if !p.lastTick.IsZero() {
-		p.period.add(now.Sub(p.lastTick))
+		d := now.Sub(p.lastTick)
+		p.period.add(d)
+		switch {
+		case d < 18*time.Millisecond:
+			p.buckets[0]++
+		case d < 21*time.Millisecond:
+			p.buckets[1]++
+		case d < 28*time.Millisecond:
+			p.buckets[2]++
+		case d < 45*time.Millisecond:
+			p.buckets[3]++
+		default:
+			p.buckets[4]++
+		}
 	}
 	p.lastTick = now
 }

@@ -6,10 +6,16 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/oto/v3"
@@ -42,17 +48,23 @@ type GameSession struct {
 	videoConv   VideoConverter
 	prof        *frameProfiler
 
-	fps         float64
-	aspectRatio float64
-	latestFrame Frame
-	tempDir     string
+	fps     float64
+	tempDir string
 
-	// drawn reports whether the last Update's frame reached the screen; Ebiten
-	// runs extra Updates to catch up after an overrun and those must not do
-	// per-present work. inputState is latched once per core frame by the core's
-	// input poll so button queries are a shift instead of a device scan.
-	drawn      bool
-	presenting bool
+	// The core runs on its own goroutine and hands finished frames to the app
+	// loop through frames; aspect is published for the presenter because the
+	// core's environment callbacks set it from the emulation goroutine.
+	frames      *frameQueue
+	aspect      atomic.Uint64
+	latestFrame Frame
+	frameMu     sync.Mutex
+
+	coreStop chan struct{}
+	coreDone chan struct{}
+	running  bool
+
+	// inputState is latched once per core frame by the core's input poll so
+	// button queries are a shift instead of a device scan.
 	inputState uint16
 
 	// Core options. coreOptions holds current values and is the single source
@@ -70,10 +82,22 @@ type GameSession struct {
 
 func (s *GameSession) applyGeometry(geom GameGeometry) {
 	if geom.AspectRatio > 0 {
-		s.aspectRatio = geom.AspectRatio
+		s.aspect.Store(math.Float64bits(geom.AspectRatio))
 	} else if geom.BaseWidth > 0 && geom.BaseHeight > 0 {
-		s.aspectRatio = float64(geom.BaseWidth) / float64(geom.BaseHeight)
+		s.aspect.Store(math.Float64bits(float64(geom.BaseWidth) / float64(geom.BaseHeight)))
 	}
+}
+
+// aspectRatio is the geometry the core most recently published.
+func (s *GameSession) aspectRatio() float64 {
+	return math.Float64frombits(s.aspect.Load())
+}
+
+// snapshot returns the frame the core converted most recently.
+func (s *GameSession) snapshot() Frame {
+	s.frameMu.Lock()
+	defer s.frameMu.Unlock()
+	return s.latestFrame
 }
 
 // NewGameSession loads the core and ROM, binding all subsystems for execution.
@@ -139,11 +163,17 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		settings:    cfg.Settings,
 		coreOptions: make(map[string]string),
 		prof:        newFrameProfiler(),
+		frames:      newFrameQueue(),
 	}
 
 	pixelFormat := PixelFormat0RGB1555
 
-	core.SetEnvironment(func(cmd uint32, data unsafe.Pointer) bool {
+	core.SetEnvironment(func(cmd uint32, data unsafe.Pointer) (ret bool) {
+		// Cores issue environment calls from inside retro_run; their cost would
+		// otherwise be charged to emulation. Recorded so the emu figure is the
+		// core's own work.
+		start := s.prof.now()
+		defer func() { s.prof.record(&s.prof.env, start) }()
 		if data == nil {
 			return false
 		}
@@ -214,7 +244,6 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 				if s.frame != nil {
 					s.frame.SetFPS(av.Timing.FPS)
 				}
-				ebiten.SetTPS(ebiten.SyncWithFPS)
 			}
 			return true
 		case EnvironmentGetVariableUpdate:
@@ -245,16 +274,21 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		if data == nil || width <= 0 || height <= 0 {
 			return
 		}
-		// A catch-up frame never reaches the screen; converting it would only
-		// spend a sixth of the frame budget on pixels nobody sees.
-		if !s.presenting {
-			return
-		}
 		start := s.prof.now()
-		s.latestFrame = s.videoConv.Convert(data, int(width), int(height), int(pitch), pixelFormat)
+		slot, buf := s.frames.Begin(int(width), int(height))
+		if slot >= 0 {
+			frame := s.videoConv.convertInto(buf, data, int(width), int(height), int(pitch), pixelFormat)
+			s.frames.End(slot, int(width), int(height))
+			s.frameMu.Lock()
+			s.latestFrame = frame
+			s.frameMu.Unlock()
+		}
 		s.prof.record(&s.prof.convert, start)
 	})
 	core.SetAudioSample(func(left, right int16) {
+		if !audioSinkEnabled {
+			return
+		}
 		start := s.prof.now()
 		s.audioBuf.WriteSamples([]int16{left, right})
 		s.prof.record(&s.prof.audio, start)
@@ -262,6 +296,9 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	core.SetAudioSampleBatch(func(buf []byte, frames int32) int32 {
 		if len(buf) == 0 || frames <= 0 {
 			return 0
+		}
+		if !audioSinkEnabled {
+			return int32(len(buf))
 		}
 		samples := unsafe.Slice((*int16)(unsafe.Pointer(&buf[0])), int(frames)*2)
 		start := s.prof.now()
@@ -351,9 +388,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		FPS:      s.fps,
 		Title:    title,
 		SaveDir:  cfg.SaveDir,
-		Snapshot: func() Frame { return s.latestFrame },
-		SetTPS:   ebiten.SetTPS,
-		BaseTPS:  ebiten.SyncWithFPS,
+		Snapshot: s.snapshot,
 		Prof:     s.prof,
 
 		SuspendAudio: s.suspendPlayback,
@@ -380,9 +415,9 @@ func (s *GameSession) Run() error {
 	ebiten.SetWindowTitle("Minime")
 	ebiten.SetWindowSize(w, h)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
-	// One core frame per presented frame: the display paces emulation and a
-	// slow frame costs one dropped frame, never a second core run.
+	// The app loop only presents; the core paces itself on its own goroutine.
 	ebiten.SetTPS(ebiten.SyncWithFPS)
+	s.Start()
 
 	if err := ebiten.RunGame(s); err != nil && !errors.Is(err, ebiten.Termination) {
 		return fmt.Errorf("game loop: %w", err)
@@ -395,17 +430,91 @@ func (s *GameSession) Title() string {
 	return s.title
 }
 
-// Pause halts audio playback and switches TPS to 60 for menu navigation.
+// Start begins emulation on its own goroutine. Everything that touches the
+// core from the app loop (menu options, savestates) must happen before Start
+// or between Pause and Resume.
+func (s *GameSession) Start() {
+	if s.running {
+		return
+	}
+	s.coreStop = make(chan struct{})
+	s.coreDone = make(chan struct{})
+	s.running = true
+	go func(stop <-chan struct{}, done chan struct{}) {
+		defer close(done)
+		s.coreLoop(stop)
+	}(s.coreStop, s.coreDone)
+}
+
+// stopCore waits for the emulation goroutine to finish its current frame.
+func (s *GameSession) stopCore() {
+	if !s.running {
+		return
+	}
+	close(s.coreStop)
+	<-s.coreDone
+	s.running = false
+}
+
+// coreLoop runs the core on its own clock. The presenter samples the newest
+// completed frame, so a frame that overruns its period costs one repeated
+// picture instead of a stall of the whole pipeline.
+func (s *GameSession) coreLoop(stop <-chan struct{}) {
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
+
+	next := time.Now()
+	for {
+		s.prof.updates++
+		s.prof.tick()
+		s.frame.Tick()
+		s.prof.frames++
+		s.prof.report()
+
+		period := time.Duration(float64(time.Second) / s.frame.Rate())
+		if period <= 0 {
+			period = time.Second / 60
+		}
+		next = next.Add(period)
+		now := time.Now()
+		if now.After(next.Add(period)) {
+			// More than a frame behind: restart the clock rather than bursting
+			// core frames to catch up.
+			next = now
+		}
+		if wait := next.Sub(now); wait > 0 {
+			timer.Reset(wait)
+			select {
+			case <-stop:
+				return
+			case <-timer.C:
+			}
+		}
+		select {
+		case <-stop:
+			return
+		default:
+		}
+	}
+}
+
+// Pause stops emulation so the menu can touch core state, and switches the app
+// loop to 60 Hz for navigation.
 func (s *GameSession) Pause() {
+	s.stopCore()
 	s.frame.OnPause()
 	s.PauseAudio()
 	ebiten.SetTPS(60)
 }
 
-// Resume restores frame pacing and audio playback after closing the menu.
+// Resume restarts emulation and audio playback after the menu closes.
 func (s *GameSession) Resume() {
 	ebiten.SetTPS(ebiten.SyncWithFPS)
 	s.ResumeAudio()
+	s.Start()
 }
 
 // PauseAudio halts playback without touching pacing; used around suspend.
@@ -509,32 +618,29 @@ func (s *GameSession) ResetOption(key string) {
 	}
 }
 
-// Update implements ebiten.Game.
+// Update implements ebiten.Game. Emulation runs on its own goroutine, so the
+// app loop has nothing to advance here.
 func (s *GameSession) Update() error {
 	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
 		return ebiten.Termination
 	}
-	// Exactly one core frame per presented frame: the first Update after a Draw
-	// is the visible one, any further Updates in the same window are Ebiten's
-	// catch-up ticks and skip per-present work. Without this, a frame that
-	// overruns makes the next frame run two core frames and the loop never
-	// recovers.
-	s.presenting = s.drawn
-	s.drawn = false
-	s.prof.updates++
-	s.prof.tick()
-	s.frame.Tick(s.presenting)
-	s.prof.frames++
-	s.prof.report()
 	return nil
 }
 
-// Draw implements ebiten.Game.
+// Draw implements ebiten.Game: upload the newest completed frame, if one
+// arrived, and present it.
 func (s *GameSession) Draw(screen *ebiten.Image) {
-	s.drawn = true
+	// MINIME_NOPRESENT is a profiling A/B switch: it leaves the GPU blit out of
+	// the frame so the fixed present cost can be measured on its own.
+	if !presentEnabled {
+		return
+	}
 	s.prof.draws++
 	start := s.prof.now()
-	s.renderer.Draw(screen, s.latestFrame, s.aspectRatio)
+	if frame, ok := s.frames.Take(); ok {
+		s.renderer.Upload(frame)
+	}
+	s.renderer.Present(screen, s.aspectRatio())
 	s.prof.record(&s.prof.draw, start)
 }
 
@@ -548,6 +654,7 @@ func (s *GameSession) Layout(w, h int) (int, int) {
 
 // Close gracefully releases session resources.
 func (s *GameSession) Close() error {
+	s.stopCore()
 	if s.frame != nil {
 		s.frame.Close()
 	}
@@ -587,12 +694,17 @@ func gameTitle(romPath string) string {
 	return strings.TrimSuffix(filepath.Base(romPath), filepath.Ext(romPath))
 }
 
+// tempROMDirPrefix names the ROM extraction directories. The owner's pid is part
+// of the name so a sweep can tell a stale directory from one a running instance
+// still needs.
+const tempROMDirPrefix = "minime-rom-"
+
 func extractZipToTemp(romPath string) (string, string, error) {
 	data, virtualPath, err := loadROMFile(romPath)
 	if err != nil {
 		return "", "", err
 	}
-	dir, err := os.MkdirTemp("", "minime-rom-*")
+	dir, err := os.MkdirTemp("", fmt.Sprintf("%s%d-*", tempROMDirPrefix, os.Getpid()))
 	if err != nil {
 		return "", "", err
 	}
@@ -602,6 +714,55 @@ func extractZipToTemp(romPath string) (string, string, error) {
 		return "", "", err
 	}
 	return outPath, dir, nil
+}
+
+// sweepStaleTempROMs removes extraction directories left behind by a run that
+// was killed before it could clean up. Without it a 32 MB /tmp fills after a few
+// power losses. Directories are tagged with their owner's pid, so a live
+// instance is never disturbed; an untagged directory predates the tag and is
+// stale by definition.
+func sweepStaleTempROMs() {
+	tmp := os.TempDir()
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || !strings.HasPrefix(name, tempROMDirPrefix) {
+			continue
+		}
+		if pid, ok := tempROMOwner(name); ok && (pid == os.Getpid() || processAlive(pid)) {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(tmp, name))
+	}
+}
+
+// tempROMOwner extracts the pid from a minime-rom-<pid>-<random> directory name.
+func tempROMOwner(name string) (int, bool) {
+	pidText, _, ok := strings.Cut(strings.TrimPrefix(name, tempROMDirPrefix), "-")
+	if !ok {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(pidText)
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+// processAlive reports whether pid names a process this user may signal.
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	err = p.Signal(syscall.Signal(0))
+	return err == nil || errors.Is(err, os.ErrPermission)
 }
 
 // coreName derives the core identifier used for settings storage from a core
