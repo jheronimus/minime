@@ -4,12 +4,16 @@ go 1.27.4
 
 require (
 	github.com/ebitengine/oto/v3 v3.5.1
-	github.com/ebitengine/purego v0.11.3-0.20261101135610-3fc0c5fee75d
+	github.com/ebitengine/purego v0.11.3
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/godbus/dbus/v5 v5.2.4
-	github.com/hajimehoshi/ebiten/v2 v2.11.0-alpha.0.20261102160022-e486c3c0c6d4
+	github.com/hajimehoshi/ebiten/v2 v2.11.0-alpha.0.20261203164804-a3944b4e49da
 	github.com/klauspost/compress v1.20.5
 	github.com/pierrec/lz4/v4 v4.1.34
+	github.com/srwiley/oksvg v0.0.0-20261128223155-6cfcc1719ad0
+	github.com/srwiley/rasterx v0.0.0-20261128054241-78f2104be592
+	golang.org/x/image v0.47.0
+	golang.org/x/sys v0.49.0
 )
 
 require (
@@ -17,10 +21,6 @@ require (
 	github.com/ebitengine/hideconsole v1.0.0 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/jfreymuth/pulse v0.1.3 // indirect
-	github.com/srwiley/oksvg v0.0.0-20261128223155-6cfcc1719ad0 // indirect
-	github.com/srwiley/rasterx v0.0.0-20261128054241-78f2104be592 // indirect
-	golang.org/x/image v0.47.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
