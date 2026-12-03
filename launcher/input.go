@@ -56,6 +56,7 @@ type inputEvent struct {
 // InputService manages input from both Linux evdev devices and desktop keyboard/gamepad.
 type InputService struct {
 	buttonMask   atomic.Uint32
+	published    atomic.Uint32 // mask the app loop blessed for the emulation goroutine
 	menuChorded  atomic.Bool
 	prevMenuHeld bool // desktop-only chord state, app-goroutine confined
 	prevXHeld    bool // desktop-only chord state, app-goroutine confined
@@ -120,10 +121,19 @@ func (is *InputService) RawState() uint32 {
 	return mask
 }
 
-// State returns the current 16-bit RetroPad button bitmask.
+// Publish snapshots the effective input mask for the emulation goroutine.
+// RawState reaches into Ebiten's input API, which belongs to the game thread,
+// so the app loop publishes once per frame and off-thread readers use the
+// published value.
+func (is *InputService) Publish() { is.published.Store(is.RawState()) }
+
+// Snapshot returns the mask last published by the app loop.
+func (is *InputService) Snapshot() uint32 { return is.published.Load() }
+
+// State returns the published 16-bit RetroPad button bitmask.
 // Game inputs are suppressed while ActionMenu is held so hotkey combos don't leak to the core.
 func (is *InputService) State() uint16 {
-	mask := is.RawState()
+	mask := is.Snapshot()
 	if (mask & (1 << ActionMenu)) != 0 {
 		return 0
 	}

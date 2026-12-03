@@ -173,11 +173,14 @@ func (rw *RewindBuffer) work() {
 }
 
 // Capture serializes the current core state into a free pool slot and queues
-// it for compression. Call on the emulation goroutine after core.Run.
-func (rw *RewindBuffer) Capture() {
+// it for compression. size is the size the caller already probed this frame:
+// retro_serialize_size is a core call that can cost milliseconds (mGBA spends
+// ~5.5 ms in it), so it must not run on the frame path more than necessary.
+// Call on the emulation goroutine after core.Run.
+func (rw *RewindBuffer) Capture(size int) {
 	// Cores may report a new size before their first run or mid-session
 	// (e.g. mgba); (re)build the buffers whenever the size drifts.
-	if size := int(rw.runner.SerializeSize()); size != rw.stateSize {
+	if size != rw.stateSize {
 		rw.Drain()
 		rw.Reset()
 		rw.allocate(size)
@@ -655,16 +658,10 @@ type FrameConfig struct {
 	// hold never plays; restoreAudio drops and resumes normal-speed playback.
 	SuspendAudio func()
 	RestoreAudio func()
-	SetTPS       func(tps int)
 
 	// Prof is the session's frame profiler, shared so core and pipeline stage
 	// timings print on one line. Nil builds a private one.
 	Prof *frameProfiler
-
-	// BaseTPS is the tick setting to restore after fast-forward. It is
-	// ebiten.SyncWithFPS during play: one core frame per presented frame, with
-	// no fixed-timestep catch-up running extra core frames inside an overrun.
-	BaseTPS int
 }
 
 // FrameController drives the per-tick frame flow for a running game: core
@@ -677,7 +674,6 @@ type FrameController struct {
 
 	suspendAudio func()
 	restoreAudio func()
-	setTPS       func(tps int)
 
 	fps     float64
 	title   string
@@ -691,7 +687,11 @@ type FrameController struct {
 	// is a visible hitch on the emulation thread.
 	cadence int
 
-	baseTPS int
+	// cachedStateSize is the core's serialized state size, refreshed by
+	// stateSize every stateSizeProbeFrames ticks. Probing it per frame is
+	// expensive for some cores (mGBA: ~5.5 ms).
+	cachedStateSize int
+	sizeProbe       int
 
 	prof *frameProfiler
 
@@ -713,14 +713,12 @@ func NewFrameController(cfg FrameConfig) *FrameController {
 		snapshot:      cfg.Snapshot,
 		suspendAudio:  cfg.SuspendAudio,
 		restoreAudio:  cfg.RestoreAudio,
-		setTPS:        cfg.SetTPS,
 		fps:           cfg.FPS,
 		title:         cfg.Title,
 		saveDir:       cfg.SaveDir,
 		rewind:        NewRewindBuffer(cfg.Core),
 		lastSavedSlot: -1,
 		cadence:       rewindCadenceFrames,
-		baseTPS:       cfg.BaseTPS,
 		prof:          cfg.Prof,
 	}
 	if fc.prof == nil {
@@ -741,13 +739,22 @@ func (fc *FrameController) FastForwarding() bool {
 	return fc.ffHold
 }
 
+// Rate returns the core rate the emulation loop should pace itself to: the
+// core's own refresh rate, or a multiple of it while fast-forward is held.
+func (fc *FrameController) Rate() float64 {
+	fps := fc.fps
+	if fps <= 0 {
+		fps = 60
+	}
+	if fc.ffHold {
+		return fps * fastForwardSpeed
+	}
+	return fps
+}
+
 // Tick advances one emulation frame: it runs the core (or steps rewind back)
-// according to the Menu+L1/R1 holds and captures rewind states at the
-// cadence. present reports whether this frame will be shown; Ebiten runs extra
-// Update calls after an overrun to catch up, and those frames advance the core
-// (so timing and audio stay real-time) but skip the frame conversion and the
-// rewind capture, which are only useful for a frame that reaches the screen.
-func (fc *FrameController) Tick(present bool) {
+// according to the Menu+L1/R1 holds and captures rewind states at the cadence.
+func (fc *FrameController) Tick() {
 	rewindHeld, ffHeld := holdKeys(fc.rawMask())
 
 	if rewindHeld {
@@ -759,18 +766,19 @@ func (fc *FrameController) Tick(present bool) {
 
 	if ffHeld {
 		fc.enterFastForward()
-		fc.runFrame(present)
+		fc.runFrame()
 		return
 	}
 	fc.exitFastForward()
-	fc.runFrame(present)
+	fc.runFrame()
 }
 
 func (fc *FrameController) rawMask() uint32 {
 	if fc.input == nil {
 		return 0
 	}
-	return fc.input.RawState()
+	// The published mask, not RawState: this runs on the emulation goroutine.
+	return fc.input.Snapshot()
 }
 
 // holdKeys reports the active hold-mode hotkeys: Menu+L1 rewinds, Menu+R1
@@ -785,21 +793,39 @@ func holdKeys(mask uint32) (rewindHeld, ffHeld bool) {
 	return rewindHeld, ffHeld
 }
 
-func (fc *FrameController) runFrame(present bool) {
+func (fc *FrameController) runFrame() {
 	start := fc.prof.now()
 	fc.core.Run()
 	fc.prof.record(&fc.prof.core, start)
 
-	fc.cadence = fc.rewindCadence()
+	size := fc.stateSize()
+	fc.cadence = rewindCadence(size)
 	fc.tick++
 	if fc.tick >= fc.cadence {
 		fc.tick = 0
-		if present {
-			start = fc.prof.now()
-			fc.rewind.Capture()
-			fc.prof.record(&fc.prof.capture, start)
-		}
+		start = fc.prof.now()
+		fc.rewind.Capture(size)
+		fc.prof.record(&fc.prof.capture, start)
 	}
+}
+
+// stateSizeProbeFrames spaces out the core size probe. The size is stable for
+// a running game, but cores such as mGBA can report a new one mid-session, so
+// it is refreshed about once a second instead of every frame: a probe is a
+// call into the core and costs up to several milliseconds.
+const stateSizeProbeFrames = 60
+
+// stateSize returns the cached serialized state size, re-probing the core
+// when the cache expires.
+func (fc *FrameController) stateSize() int {
+	if fc.sizeProbe <= 0 {
+		start := fc.prof.now()
+		fc.cachedStateSize = int(fc.core.SerializeSize())
+		fc.prof.record(&fc.prof.size, start)
+		fc.sizeProbe = stateSizeProbeFrames
+	}
+	fc.sizeProbe--
+	return fc.cachedStateSize
 }
 
 // rewindCadence returns the capture spacing for the current state size. A
@@ -807,8 +833,7 @@ func (fc *FrameController) runFrame(present bool) {
 // large-state core (mGBA, PCSX) pays several milliseconds every cadence; the
 // default 16 frames turned that into a visible hitch. Widening the spacing
 // trades rewind granularity for a steady frame rate.
-func (fc *FrameController) rewindCadence() int {
-	size := int(fc.core.SerializeSize())
+func rewindCadence(size int) int {
 	switch {
 	case size >= 4<<20:
 		return rewindCadenceFrames * 3
@@ -822,10 +847,8 @@ func (fc *FrameController) enterFastForward() {
 	if fc.ffHold {
 		return
 	}
+	// Rate reports the multiplied rate while the hold is engaged.
 	fc.ffHold = true
-	if fc.fps > 0 && fc.setTPS != nil {
-		fc.setTPS(int(fc.fps * fastForwardSpeed))
-	}
 	fc.pauseAudio()
 }
 
@@ -834,9 +857,6 @@ func (fc *FrameController) exitFastForward() {
 		return
 	}
 	fc.ffHold = false
-	if fc.setTPS != nil {
-		fc.setTPS(fc.baseTPS)
-	}
 	fc.flushAudio()
 }
 

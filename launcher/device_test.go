@@ -18,6 +18,7 @@ func TestInputServiceHotkeys(t *testing.T) {
 
 	// While Menu is held, RetroPad buttons are suppressed from State().
 	input.processEvent(inputEvent{Type: evKey, Code: 45, Value: 1}) // KEY_X -> A
+	input.Publish()
 	if got := input.State(); got != 0 {
 		t.Errorf("expected State() == 0 while ActionMenu held, got %#x", got)
 	}
@@ -27,6 +28,7 @@ func TestInputServiceHotkeys(t *testing.T) {
 
 	// Releasing Menu after chord restores RetroPad State() and does NOT emit HotkeyMenu.
 	input.processEvent(inputEvent{Type: evKey, Code: keyMenu, Value: 0})
+	input.Publish()
 	if got := input.State(); got != (1 << DeviceIDJoypadA) {
 		t.Errorf("expected State() == %#x after ActionMenu release, got %#x", 1<<DeviceIDJoypadA, got)
 	}

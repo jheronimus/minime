@@ -41,7 +41,7 @@ func (c *stubCore) Unserialize(data []byte, size uint) error {
 func captureInto(rw *RewindBuffer, state []byte) {
 	core := rw.runner.(*stubCore)
 	core.state = append([]byte(nil), state...)
-	rw.Capture()
+	rw.Capture(len(state))
 	rw.Drain()
 }
 
@@ -315,7 +315,7 @@ func TestRewindBufferResetInvalidatesQueued(t *testing.T) {
 	old := make([]byte, 4096)
 	old[0] = 200
 	core.state = old
-	rw.Capture() // queued, not yet committed
+	rw.Capture(rw.stateSize) // queued, not yet committed
 
 	rw.Reset()
 
@@ -573,7 +573,7 @@ func TestFrameControllerRewindTick(t *testing.T) {
 	for k := 1; k <= 3*rewindCadenceFrames; k++ {
 		core.state = make([]byte, 256)
 		core.state[0] = byte(k)
-		fc.runFrame(true)
+		fc.runFrame()
 	}
 	fc.rewind.Drain()
 	core.runs = 0
@@ -641,7 +641,7 @@ func TestRewindBufferZeroSizeState(t *testing.T) {
 	rw := NewRewindBuffer(core)
 	defer rw.Close()
 
-	rw.Capture()
+	rw.Capture(rw.stateSize)
 	rw.Drain()
 	if rw.StepBack() {
 		t.Fatal("zero-size states must not be buffered")
@@ -673,7 +673,7 @@ func TestGambatteSavestateRoundTrip(t *testing.T) {
 	defer func() { _ = session.Close() }()
 
 	for range 10 {
-		session.frame.Tick(true)
+		session.frame.Tick()
 	}
 	saved := append([]byte(nil), session.latestFrame.RGBA...)
 	slot, err := session.SaveState()
@@ -682,7 +682,7 @@ func TestGambatteSavestateRoundTrip(t *testing.T) {
 	}
 
 	for range 30 {
-		session.frame.Tick(true)
+		session.frame.Tick()
 	}
 	if bytes.Equal(saved, session.latestFrame.RGBA) {
 		t.Fatal("expected the frame to advance away from the saved state")
@@ -691,7 +691,7 @@ func TestGambatteSavestateRoundTrip(t *testing.T) {
 	if err := session.LoadState(slot); err != nil {
 		t.Fatalf("LoadState: %v", err)
 	}
-	session.frame.Tick(true) // render the restored state's frame
+	session.frame.Tick() // render the restored state's frame
 	if !bytes.Equal(saved, session.latestFrame.RGBA) {
 		t.Fatal("restored frame does not match the saved frame")
 	}
@@ -721,7 +721,7 @@ func TestRewindBufferAfterClose(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		rw.Capture()
+		rw.Capture(rw.stateSize)
 	}()
 	select {
 	case <-done:

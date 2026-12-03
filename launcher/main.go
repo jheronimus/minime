@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -29,6 +32,9 @@ type app struct {
 	repeater buttonRepeater
 	osd      osd
 	showFPS  bool
+
+	// stop is cancelled when the service asks the process to shut down.
+	stop context.Context
 
 	// Bluetooth toast: last observed count of connected devices.
 	btConnected int
@@ -89,9 +95,10 @@ func (a *app) launch(req *LaunchRequest, slot int) {
 	a.session = session
 	a.menu.SetCoreOptions(session)
 	a.menu.SetSavestates(session)
-	// One core frame per presented frame. The app owns the loop when a game is
-	// running, so pacing is set here, not only in GameSession.Run.
+	// The app loop presents the newest frame; the session paces the core on its
+	// own goroutine from here on.
 	ebiten.SetTPS(ebiten.SyncWithFPS)
+	session.Start()
 }
 
 func (a *app) closeSession() {
@@ -133,6 +140,9 @@ func (a *app) pollGlobalHotkeys() {
 		return
 	}
 	a.input.Poll()
+	// The emulation goroutine reads this snapshot instead of the Ebiten input
+	// API, which belongs to the app thread.
+	a.input.Publish()
 
 	for {
 		select {
@@ -214,6 +224,26 @@ func (a *app) pollBluetoothToast() {
 }
 
 func (a *app) Update() error {
+	var prof *frameProfiler
+	if a.session != nil {
+		prof = a.session.prof
+	}
+	if prof == nil || !prof.enabled {
+		return a.update()
+	}
+	start := time.Now()
+	err := a.update()
+	prof.record(&prof.update, start)
+	return err
+}
+
+func (a *app) update() error {
+	// An init system stop or Ctrl-C ends the loop through Ebiten so the session
+	// closes its core, player and extracted ROM instead of being killed.
+	if a.stop != nil && a.stop.Err() != nil {
+		return ebiten.Termination
+	}
+
 	if a.splash != nil {
 		if a.splash.Update() {
 			isShutdown := a.splash.shutdown
@@ -229,7 +259,13 @@ func (a *app) Update() error {
 		return nil
 	}
 
-	a.pollGlobalHotkeys()
+	if a.session != nil && a.session.prof.enabled {
+		start := time.Now()
+		a.pollGlobalHotkeys()
+		a.session.prof.record(&a.session.prof.hotkeys, start)
+	} else {
+		a.pollGlobalHotkeys()
+	}
 	a.pollBluetoothToast()
 
 	if a.menu != nil && a.menu.IsOpen() {
@@ -445,6 +481,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Reclaim ROM extractions from a run that was killed before it could clean
+	// up; without this a 32 MB /tmp fills after a handful of power losses.
+	sweepStaleTempROMs()
+
+	stop, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
 	settings := NewSettingsStore(DefaultSettingsPath())
 	useTheme(interfaceThemes[themeIndexByName(settings.Snapshot().InterfaceTheme)].theme)
 
@@ -548,6 +591,7 @@ func main() {
 		settings: settings,
 		sfx:      sfx,
 		splash:   splash,
+		stop:     stop,
 	}
 	defer func() {
 		if a.splash != nil {
