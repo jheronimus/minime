@@ -40,11 +40,20 @@ type GameSession struct {
 	audioBuf    *AudioBuffer
 	audioPlayer *oto.Player
 	videoConv   VideoConverter
+	prof        *frameProfiler
 
 	fps         float64
 	aspectRatio float64
 	latestFrame Frame
 	tempDir     string
+
+	// drawn reports whether the last Update's frame reached the screen; Ebiten
+	// runs extra Updates to catch up after an overrun and those must not do
+	// per-present work. inputState is latched once per core frame by the core's
+	// input poll so button queries are a shift instead of a device scan.
+	drawn      bool
+	presenting bool
+	inputState uint16
 
 	// Core options. coreOptions holds current values and is the single source
 	// of truth served to the core; optionDefs/optionHidden mirror the
@@ -129,6 +138,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		coreName:    coreName(cfg.CorePath),
 		settings:    cfg.Settings,
 		coreOptions: make(map[string]string),
+		prof:        newFrameProfiler(),
 	}
 
 	pixelFormat := PixelFormat0RGB1555
@@ -160,9 +170,13 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			}
 			return true
 		case EnvironmentSetCoreOptions, EnvironmentSetCoreOptionsIntl:
-			defs := GetCoreOptionDefinitions(data)
+			// Intl data is a {us, local} header, not a definition array, so each
+			// command must be parsed with its own layout.
+			var defs []CoreOptionDefinition
 			if cmd == EnvironmentSetCoreOptionsIntl {
 				defs = GetCoreOptionsIntl(data)
+			} else {
+				defs = GetCoreOptionDefinitions(data)
 			}
 			for _, d := range defs {
 				s.coreOptions[d.Key()] = d.DefaultValue()
@@ -200,7 +214,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 				if s.frame != nil {
 					s.frame.SetFPS(av.Timing.FPS)
 				}
-				ebiten.SetTPS(int(s.fps + 0.5))
+				ebiten.SetTPS(ebiten.SyncWithFPS)
 			}
 			return true
 		case EnvironmentGetVariableUpdate:
@@ -213,6 +227,9 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 				ff = s.frame.FastForwarding()
 			}
 			SetBool(data, ff)
+			return true
+		case EnvironmentGetInputBitmasks:
+			SetBool(data, true)
 			return true
 		case EnvironmentGetCoreOptionsVersion:
 			SetUint(data, 1)
@@ -228,25 +245,51 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		if data == nil || width <= 0 || height <= 0 {
 			return
 		}
+		// A catch-up frame never reaches the screen; converting it would only
+		// spend a sixth of the frame budget on pixels nobody sees.
+		if !s.presenting {
+			return
+		}
+		start := s.prof.now()
 		s.latestFrame = s.videoConv.Convert(data, int(width), int(height), int(pitch), pixelFormat)
+		s.prof.record(&s.prof.convert, start)
 	})
 	core.SetAudioSample(func(left, right int16) {
+		start := s.prof.now()
 		s.audioBuf.WriteSamples([]int16{left, right})
+		s.prof.record(&s.prof.audio, start)
 	})
 	core.SetAudioSampleBatch(func(buf []byte, frames int32) int32 {
 		if len(buf) == 0 || frames <= 0 {
 			return 0
 		}
 		samples := unsafe.Slice((*int16)(unsafe.Pointer(&buf[0])), int(frames)*2)
+		start := s.prof.now()
 		s.audioBuf.WriteSamples(samples)
+		s.prof.record(&s.prof.audio, start)
 		return int32(len(buf))
 	})
-	core.SetInputPoll(func() {})
+	core.SetInputPoll(func() {
+		if s.input == nil {
+			return
+		}
+		start := s.prof.now()
+		s.inputState = s.input.State()
+		s.prof.record(&s.prof.input, start)
+	})
 	core.SetInputState(func(port uint, device uint32, index, id uint) int16 {
-		if s.input == nil || port != 0 || device != DeviceJoypad || id > 15 {
+		if s.input == nil || port != 0 || device != DeviceJoypad {
 			return 0
 		}
-		if (s.input.State() & (1 << id)) != 0 {
+		// Cores that know the frontend supports bitmasks ask for all 16 buttons
+		// in one query instead of one callback per button.
+		if id == uint(DeviceIDJoypadMask) {
+			return int16(s.inputState)
+		}
+		if id > 15 {
+			return 0
+		}
+		if (s.inputState & (1 << id)) != 0 {
 			return 1
 		}
 		return 0
@@ -300,6 +343,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		}
 	}
 
+	s.renderer.prof = s.prof
+
 	s.frame = NewFrameController(FrameConfig{
 		Core:     core,
 		Input:    cfg.Input,
@@ -308,6 +353,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		SaveDir:  cfg.SaveDir,
 		Snapshot: func() Frame { return s.latestFrame },
 		SetTPS:   ebiten.SetTPS,
+		BaseTPS:  ebiten.SyncWithFPS,
+		Prof:     s.prof,
 
 		SuspendAudio: s.suspendPlayback,
 		RestoreAudio: s.restorePlayback,
@@ -333,7 +380,9 @@ func (s *GameSession) Run() error {
 	ebiten.SetWindowTitle("Minime")
 	ebiten.SetWindowSize(w, h)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
-	ebiten.SetTPS(int(s.fps + 0.5))
+	// One core frame per presented frame: the display paces emulation and a
+	// slow frame costs one dropped frame, never a second core run.
+	ebiten.SetTPS(ebiten.SyncWithFPS)
 
 	if err := ebiten.RunGame(s); err != nil && !errors.Is(err, ebiten.Termination) {
 		return fmt.Errorf("game loop: %w", err)
@@ -353,11 +402,9 @@ func (s *GameSession) Pause() {
 	ebiten.SetTPS(60)
 }
 
-// Resume restores core TPS and audio playback after closing the menu.
+// Resume restores frame pacing and audio playback after closing the menu.
 func (s *GameSession) Resume() {
-	if s.fps > 0 {
-		ebiten.SetTPS(int(s.fps + 0.5))
-	}
+	ebiten.SetTPS(ebiten.SyncWithFPS)
 	s.ResumeAudio()
 }
 
@@ -467,13 +514,28 @@ func (s *GameSession) Update() error {
 	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
 		return ebiten.Termination
 	}
-	s.frame.Tick()
+	// Exactly one core frame per presented frame: the first Update after a Draw
+	// is the visible one, any further Updates in the same window are Ebiten's
+	// catch-up ticks and skip per-present work. Without this, a frame that
+	// overruns makes the next frame run two core frames and the loop never
+	// recovers.
+	s.presenting = s.drawn
+	s.drawn = false
+	s.prof.updates++
+	s.prof.tick()
+	s.frame.Tick(s.presenting)
+	s.prof.frames++
+	s.prof.report()
 	return nil
 }
 
 // Draw implements ebiten.Game.
 func (s *GameSession) Draw(screen *ebiten.Image) {
+	s.drawn = true
+	s.prof.draws++
+	start := s.prof.now()
 	s.renderer.Draw(screen, s.latestFrame, s.aspectRatio)
+	s.prof.record(&s.prof.draw, start)
 }
 
 // Layout implements ebiten.Game.
