@@ -79,8 +79,8 @@ type RewindBuffer struct {
 
 	stateSize  int
 	pool       [][]byte // serialize slots handed to the worker
-	prevEnc    []byte   // encoder anchor: last committed state (worker + SyncEncoder)
-	prevDec    []byte   // decode chain reference (walks only)
+	prevEnc    []byte   // encoder anchor: last committed state (worker + EndWalk)
+	prevDec    []byte   // decode chain seed (walk start only)
 	xorRef     []byte   // worker-private copy of prevEnc taken at encode start
 	delta      []byte   // decompressed entry staging
 	scratch    []byte   // compressed output staging
@@ -89,6 +89,15 @@ type RewindBuffer struct {
 	hasPrevDec bool
 	reseed     bool // anchor moved: next walk must seed prevDec from prevEnc
 	inFlight   int  // captures queued or being compressed
+
+	// walkBufs ping-pong the states decoded by the walk worker: the worker
+	// writes one while the emulation goroutine unserializes the other.
+	walkBufs [2][]byte
+	walkLast int // index of the last state handed to the core, -1 before the first
+	walkStop chan struct{}
+	walkReq  chan struct{}
+	walkRes  chan walkResult
+	walkDone chan struct{}
 
 	freeSlots chan int
 	queue     chan rewindCapture
@@ -108,6 +117,12 @@ type rewindEntry struct {
 type rewindCapture struct {
 	slot int
 	gen  uint64
+}
+
+// walkResult reports the walkBufs index holding the next decoded state, or -1
+// when the history is exhausted.
+type walkResult struct {
+	idx int
 }
 
 // NewRewindBuffer builds a rewind buffer for the runner with the default
@@ -150,6 +165,8 @@ func (rw *RewindBuffer) allocate(size int) {
 	rw.delta = make([]byte, size)
 	rw.scratch = make([]byte, lz4.CompressBlockBound(size))
 	rw.compBuf = make([]byte, lz4.CompressBlockBound(size))
+	rw.walkBufs = [2][]byte{make([]byte, size), make([]byte, size)}
+	rw.walkLast = -1
 }
 
 func (rw *RewindBuffer) work() {
@@ -317,6 +334,14 @@ func (rw *RewindBuffer) dropOldestLocked() bool {
 	return true
 }
 
+// peekNewestLocked returns the newest entry without removing it.
+func (rw *RewindBuffer) peekNewestLocked() (rewindEntry, bool) {
+	if rw.entryCount == 0 {
+		return rewindEntry{}, false
+	}
+	return rw.entries[(rw.entryHead-1+len(rw.entries))%len(rw.entries)], true
+}
+
 // popNewestLocked removes and returns the newest entry.
 func (rw *RewindBuffer) popNewestLocked() (rewindEntry, bool) {
 	if rw.entryCount == 0 {
@@ -347,58 +372,161 @@ func (rw *RewindBuffer) entrySrcLocked(e rewindEntry) []byte {
 	return rw.compBuf[:e.size]
 }
 
-// StepBack restores the newest buffered state into the core and reports
-// whether a state was available. Call on the emulation goroutine; follow with
-// core.Run to render the restored frame.
-func (rw *RewindBuffer) StepBack() bool {
-	for {
-		rw.mu.Lock()
-		if rw.reseed && rw.hasPrevEnc {
-			copy(rw.prevDec, rw.prevEnc)
-			rw.hasPrevDec = true
-		}
-		entry, ok := rw.popNewestLocked()
-		if !ok {
-			rw.mu.Unlock()
-			return false
-		}
-		rw.reseed = false
-		n, err := lz4.UncompressBlock(rw.entrySrcLocked(entry), rw.delta)
-		rw.mu.Unlock()
+// StartWalk begins a rewind walk. Queued captures are drained first so no
+// commit can land mid-walk, then the walk worker decodes buffered states ahead
+// of playback: decompression and the delta XOR run off the emulation
+// goroutine, which keeps only the core Unserialize on the frame path. Call on
+// the emulation goroutine.
+func (rw *RewindBuffer) StartWalk() {
+	rw.EndWalk()
+	rw.Drain()
+	rw.mu.Lock()
+	if rw.reseed && rw.hasPrevEnc {
+		copy(rw.prevDec, rw.prevEnc)
+		rw.hasPrevDec = true
+	}
+	rw.reseed = false
+	rw.walkLast = -1
+	stop := make(chan struct{})
+	req := make(chan struct{}, 1)
+	res := make(chan walkResult, 1)
+	done := make(chan struct{})
+	rw.walkStop, rw.walkReq, rw.walkRes, rw.walkDone = stop, req, res, done
+	rw.mu.Unlock()
+	go func() {
+		defer close(done)
+		rw.walkDecode(stop, req, res)
+	}()
+	req <- struct{}{}
+}
 
-		if err != nil || n != rw.stateSize {
-			continue // corrupt entry: drop it and try the next one older
+// walkDecode decodes one state per request, alternating between the two walk
+// buffers so the state the emulation goroutine is unserializing is never
+// overwritten. It exits when the history is exhausted or the walk stops, and
+// closes res so a later StepBack reports no state instead of blocking.
+func (rw *RewindBuffer) walkDecode(stop <-chan struct{}, req <-chan struct{}, res chan<- walkResult) {
+	defer close(res)
+	src := -1 // buffer holding the state the next delta applies to
+	for {
+		select {
+		case <-stop:
+			return
+		case <-req:
 		}
-		if entry.isKeyframe || !rw.hasPrevDec {
-			// Keyframes are exact states. A delta without a reference is
-			// treated as a full state, matching the reference fallback.
-			copy(rw.prevDec, rw.delta)
-			rw.hasPrevDec = true
-		} else {
-			// state_(N-1) = delta XOR state_N, decoded in place.
-			xorInto(rw.prevDec, rw.prevDec, rw.delta)
-		}
-		if err := rw.runner.Unserialize(rw.prevDec, uint(rw.stateSize)); err != nil {
+
+		// Peek rather than pop: an entry is only consumed when the core
+		// actually unserializes it, so a step ahead that is never played
+		// leaves the remaining history intact for the resume anchor.
+		var entry rewindEntry
+		valid := false
+		for !valid {
 			rw.mu.Lock()
-			rw.dropOldestLocked()
+			var ok bool
+			entry, ok = rw.peekNewestLocked()
+			if ok {
+				n, err := lz4.UncompressBlock(rw.entrySrcLocked(entry), rw.delta)
+				if err != nil || n != rw.stateSize {
+					rw.popNewestLocked() // corrupt entry: drop it, try the next older
+				} else {
+					valid = true
+				}
+			}
+			empty := rw.entryCount == 0
 			rw.mu.Unlock()
-			return false
+			if !ok || empty {
+				break
+			}
 		}
-		return true
+		if !valid {
+			select {
+			case res <- walkResult{idx: -1}:
+			case <-stop:
+			}
+			return
+		}
+
+		dst := 0
+		if src == 0 {
+			dst = 1
+		}
+		rw.mu.Lock()
+		switch {
+		case entry.isKeyframe:
+			copy(rw.walkBufs[dst], rw.delta)
+		case src >= 0:
+			// state_(N-1) = delta XOR state_N
+			xorInto(rw.walkBufs[dst], rw.walkBufs[src], rw.delta)
+		case rw.hasPrevDec:
+			xorInto(rw.walkBufs[dst], rw.prevDec, rw.delta)
+		default:
+			// A delta without a reference is treated as a full state,
+			// matching the reference fallback.
+			copy(rw.walkBufs[dst], rw.delta)
+		}
+		rw.hasPrevDec = true
+		rw.mu.Unlock()
+		src = dst
+
+		select {
+		case res <- walkResult{idx: dst}:
+		case <-stop:
+			return
+		}
 	}
 }
 
-// SyncEncoder re-anchors the encoder to the last decoded state after a rewind
-// walk. The walk endpoint is exactly the source state of the next unpopped
-// entry, so the remaining history stays decodeable.
-func (rw *RewindBuffer) SyncEncoder() {
+// StepBack unserializes the next decoded state into the core and reports
+// whether one was available. Only the core call happens here: the state was
+// already decompressed and delta-decoded by the walk worker. Call on the
+// emulation goroutine during a walk, then core.Run to render the frame.
+func (rw *RewindBuffer) StepBack() bool {
 	rw.mu.Lock()
-	defer rw.mu.Unlock()
-	if rw.hasPrevDec {
-		copy(rw.prevEnc, rw.prevDec)
+	res, req := rw.walkRes, rw.walkReq
+	rw.mu.Unlock()
+	if res == nil {
+		return false
+	}
+	r, ok := <-res
+	if !ok || r.idx < 0 {
+		return false
+	}
+	rw.mu.Lock()
+	state, size := rw.walkBufs[r.idx], rw.stateSize
+	rw.mu.Unlock()
+	if err := rw.runner.Unserialize(state, uint(size)); err != nil {
+		return false
+	}
+	rw.mu.Lock()
+	rw.popNewestLocked() // the entry just entered the core is now consumed
+	rw.walkLast = r.idx
+	rw.mu.Unlock()
+	// Ask for the next state now: the worker decodes it during the frames
+	// held between steps.
+	req <- struct{}{}
+	return true
+}
+
+// EndWalk stops the decode worker and re-anchors the encoder to the last
+// state actually restored, which is exactly the source state of the next
+// unpopped entry, so the remaining history stays decodeable.
+func (rw *RewindBuffer) EndWalk() {
+	rw.mu.Lock()
+	stop, done, last := rw.walkStop, rw.walkDone, rw.walkLast
+	rw.walkStop, rw.walkReq, rw.walkRes, rw.walkDone = nil, nil, nil, nil
+	rw.walkLast = -1
+	rw.mu.Unlock()
+	if stop == nil {
+		return
+	}
+	close(stop)
+	<-done
+	rw.mu.Lock()
+	if last >= 0 {
+		copy(rw.prevEnc, rw.walkBufs[last])
 		rw.hasPrevEnc = true
 	}
 	rw.reseed = true
+	rw.mu.Unlock()
 }
 
 // Reset drops all buffered history; the next capture becomes a keyframe.
@@ -433,6 +561,7 @@ func (rw *RewindBuffer) Drain() {
 // never closed, so a Capture racing Close parks on quit instead of panicking
 // on a send to a closed channel.
 func (rw *RewindBuffer) Close() {
+	rw.EndWalk()
 	if rw.queue == nil {
 		return
 	}
@@ -867,8 +996,9 @@ func (fc *FrameController) enterRewind() {
 	fc.rewindHold = true
 	// The newest buffered state is already a cadence behind; step immediately.
 	fc.stepPause = fc.cadence - 1
-	// No commit may land mid-walk or the decode chain would break.
-	fc.rewind.Drain()
+	// Start the decode worker: it drains pending commits and then decodes
+	// states ahead of playback, off the emulation goroutine.
+	fc.rewind.StartWalk()
 	fc.pauseAudio()
 }
 
@@ -877,7 +1007,7 @@ func (fc *FrameController) exitRewind() {
 		return
 	}
 	fc.rewindHold = false
-	fc.rewind.SyncEncoder()
+	fc.rewind.EndWalk()
 	fc.flushAudio()
 }
 
@@ -898,13 +1028,17 @@ func (fc *FrameController) stepRewind() {
 // and audio playback while paused (menu, suspend).
 func (fc *FrameController) OnPause() {
 	fc.ffHold = false
-	fc.rewindHold = false
+	if fc.rewindHold {
+		fc.rewindHold = false
+		fc.rewind.EndWalk()
+	}
 	fc.flushAudio()
 }
 
-// Close stops the rewind capture worker.
+// Close stops the rewind capture and decode workers.
 func (fc *FrameController) Close() {
 	if fc.rewind != nil {
+		fc.rewind.EndWalk()
 		fc.rewind.Close()
 	}
 }
