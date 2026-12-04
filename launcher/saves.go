@@ -1,4 +1,4 @@
-// frame.go drives the per-tick frame flow of a running game: fast-forward and
+// saves.go drives the per-tick frame flow of a running game: fast-forward and
 // rewind holds, savestate slots with thumbnails, and the rewind state buffer.
 //
 // The rewind buffer is a Go port of the minarch rewind design: captures
@@ -651,6 +651,20 @@ func FindSavestates(saveDir, title string) []SavestateSlot {
 	return slots
 }
 
+// nextEmptySlot returns the first empty slot after the given slot, wrapping at
+// the end. When every slot is occupied it returns the slot after 'after' — the
+// rotation target. 'after' may be -1 for "before the first slot".
+func nextEmptySlot(slots []SavestateSlot, after int) int {
+	n := len(slots)
+	for i := 1; i <= n; i++ {
+		slot := (after + i + n) % n
+		if !slots[slot].Exists {
+			return slot
+		}
+	}
+	return (after + 1 + n) % n
+}
+
 // newestSavestate returns the most recently written existing slot, or nil
 // when the game has no savestates.
 func newestSavestate(slots []SavestateSlot) *SavestateSlot {
@@ -828,31 +842,38 @@ type FrameController struct {
 	rewindHold bool
 	stepPause  int // ticks remaining before the next rewind step
 
-	// lastSavedSlot is the slot written by the most recent save this session,
-	// or -1 before the first save. Successive saves rotate from it in memory:
-	// rapid saves must never race the filesystem's mtime resolution.
-	lastSavedSlot int
+	// activeSlot is the slot the shortcut save action writes to and the menu
+	// scrolls to: the first empty slot after the last used one. It advances
+	// after every save so successive saves never land on the same slot.
+	activeSlot int
 }
 
 // NewFrameController builds the frame-flow controller for a running game.
 func NewFrameController(cfg FrameConfig) *FrameController {
 	fc := &FrameController{
-		core:          cfg.Core,
-		input:         cfg.Input,
-		snapshot:      cfg.Snapshot,
-		suspendAudio:  cfg.SuspendAudio,
-		restoreAudio:  cfg.RestoreAudio,
-		fps:           cfg.FPS,
-		title:         cfg.Title,
-		saveDir:       cfg.SaveDir,
-		rewind:        NewRewindBuffer(cfg.Core),
-		lastSavedSlot: -1,
-		cadence:       rewindCadenceFrames,
-		prof:          cfg.Prof,
+		core:         cfg.Core,
+		input:        cfg.Input,
+		snapshot:     cfg.Snapshot,
+		suspendAudio: cfg.SuspendAudio,
+		restoreAudio: cfg.RestoreAudio,
+		fps:          cfg.FPS,
+		title:        cfg.Title,
+		saveDir:      cfg.SaveDir,
+		rewind:       NewRewindBuffer(cfg.Core),
+		cadence:      rewindCadenceFrames,
+		prof:         cfg.Prof,
 	}
 	if fc.prof == nil {
 		fc.prof = newFrameProfiler()
 	}
+	// Start saving after the newest state on disk, so a fresh session adds
+	// states instead of overwriting one that already exists.
+	slots := fc.Slots()
+	after := -1
+	if newest := newestSavestate(slots); newest != nil {
+		after = newest.Slot
+	}
+	fc.activeSlot = nextEmptySlot(slots, after)
 	return fc
 }
 
@@ -1055,23 +1076,41 @@ func (fc *FrameController) flushAudio() {
 
 // --- Savestate backend ---
 
-// SaveSavestate serializes the core into the next auto-rotated slot and
-// captures a thumbnail, returning the slot used. Slots iterate forward so the
-// latest save is never overwritten: within a session rotation is tracked in
-// memory, and the first save of a session continues after the newest state
-// already on disk.
-func (fc *FrameController) SaveSavestate() (int, error) {
-	slot := 0
-	if fc.lastSavedSlot >= 0 {
-		slot = (fc.lastSavedSlot + 1) % savestateSlotCount
-	} else if newest := newestSavestate(fc.Slots()); newest != nil {
-		slot = (newest.Slot + 1) % savestateSlotCount
+// ActiveSlot returns the slot shortcut saves write to: the first empty slot
+// after the last used one.
+func (fc *FrameController) ActiveSlot() int {
+	return fc.activeSlot
+}
+
+// SetActiveSlot moves the shortcut save target, used by the save-slot cycle
+// shortcuts.
+func (fc *FrameController) SetActiveSlot(slot int) {
+	if slot < 0 || slot >= savestateSlotCount {
+		return
 	}
+	fc.activeSlot = slot
+}
+
+// NewestSlot returns the most recently written existing slot, or -1 when the
+// game has no savestates. Shortcut load restores it.
+func (fc *FrameController) NewestSlot() int {
+	if newest := newestSavestate(fc.Slots()); newest != nil {
+		return newest.Slot
+	}
+	return -1
+}
+
+// SaveSavestate serializes the core into the active slot and captures a
+// thumbnail, returning the slot used. The active slot then advances to the
+// next empty one, so successive shortcut saves never overwrite a state.
+func (fc *FrameController) SaveSavestate() (int, error) {
+	slot := fc.activeSlot
 	return slot, fc.SaveSavestateSlot(slot)
 }
 
-// SaveSavestateSlot serializes the core into a specific slot, for the
-// shortcut-driven save action where the user picked the slot.
+// SaveSavestateSlot serializes the core into a specific slot, for menu saves
+// where the user picked the slot. It never prompts for overwrite: the caller
+// owns that decision.
 func (fc *FrameController) SaveSavestateSlot(slot int) error {
 	if slot < 0 || slot >= savestateSlotCount {
 		return fmt.Errorf("savestate slot %d out of range", slot)
@@ -1088,7 +1127,9 @@ func (fc *FrameController) SaveSavestateSlot(slot int) error {
 			return fmt.Errorf("capture thumbnail: %w", err)
 		}
 	}
-	fc.lastSavedSlot = slot
+	// Whatever slot was written becomes the last used one, so the next save
+	// goes into the first empty slot after it.
+	fc.activeSlot = nextEmptySlot(fc.Slots(), slot)
 	return nil
 }
 
