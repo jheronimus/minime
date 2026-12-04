@@ -1,7 +1,6 @@
 package main
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/md5"
 	"crypto/sha1"
@@ -9,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/url"
@@ -45,6 +45,12 @@ var (
 // before the entry is retried.
 const ssMissingRetryAfter = 7 * 24 * time.Hour
 
+// ssMarkerVersion stamps negative-cache entries written by the current
+// matching logic. Markers from older builds (which marked repacked zips
+// missing because their hash tuple was inconsistent) are ignored so the
+// library is retried immediately after an upgrade.
+const ssMarkerVersion = "v2"
+
 // ssRegions is the artwork region priority order.
 var ssRegions = []string{"wor", "us", "eu", "jp"}
 
@@ -79,6 +85,7 @@ var systemScreenscraperIDs = map[string]int{
 // Sentinel errors surfaced by the API client, matched by the worker.
 var (
 	ErrNotFound        = errors.New("screenscraper: game not found")
+	ErrBadRequest      = errors.New("screenscraper: bad request")
 	ErrRateLimited     = errors.New("screenscraper: rate limited")
 	ErrQuotaExceeded   = errors.New("screenscraper: daily quota exceeded")
 	ErrServerSaturated = errors.New("screenscraper: server overloaded")
@@ -104,19 +111,22 @@ type ssGameResp struct {
 	} `json:"response"`
 }
 
-// ssROMHash carries the checksums sent with a jeuInfos query.
+// ssROMHash carries the identity sent with a jeuInfos query. Name and Size
+// describe the file the user launched; the hashes describe the same bytes, so
+// every value in the query is a consistent fingerprint of one artifact.
 type ssROMHash struct {
+	Name string
 	SHA1 string
 	MD5  string
-	CRC  string // CRC32 of the payload inside a .zip, empty otherwise
+	CRC  string
 	Size int64
 }
 
 // ssHashROM computes the checksums ScreenScraper should match for a local
-// file. Cue/M3U playlists are hashed through their largest referenced track,
-// and zips additionally report the inner file's CRC (read from the central
-// directory, no decompression) because zip containers themselves are not
-// reliably indexed.
+// file. Cue/M3U playlists are hashed through their largest referenced track
+// (the actual game data). Everything is hashed as stored: mixing a zip
+// container's SHA1 with an inner entry's CRC produces a fingerprint no
+// database row can match, which silently sent most zipped ROMs to ErrNotFound.
 func ssHashROM(path string) (ssROMHash, error) {
 	target := path
 	if ext := filepath.Ext(path); strings.EqualFold(ext, ".cue") || strings.EqualFold(ext, ".m3u") {
@@ -131,21 +141,19 @@ func ssHashROM(path string) (ssROMHash, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	sha1w, md5w := sha1.New(), md5.New()
-	size, err := io.Copy(io.MultiWriter(sha1w, md5w), f)
+	sha1w, md5w, crcw := sha1.New(), md5.New(), crc32.NewIEEE()
+	size, err := io.Copy(io.MultiWriter(sha1w, md5w, crcw), f)
 	if err != nil {
 		return ssROMHash{}, err
 	}
 
-	h := ssROMHash{
-		SHA1: hex.EncodeToString(sha1w.Sum(nil)),
-		MD5:  hex.EncodeToString(md5w.Sum(nil)),
+	return ssROMHash{
+		Name: filepath.Base(path),
+		SHA1: strings.ToUpper(hex.EncodeToString(sha1w.Sum(nil))),
+		MD5:  strings.ToUpper(hex.EncodeToString(md5w.Sum(nil))),
+		CRC:  fmt.Sprintf("%08X", crcw.Sum32()),
 		Size: size,
-	}
-	if strings.EqualFold(filepath.Ext(path), ".zip") {
-		h.CRC = ssZipInnerCRC(path)
-	}
-	return h, nil
+	}, nil
 }
 
 // ssLargestPlaylistFile resolves a .cue/.m3u playlist to the largest file it
@@ -174,38 +182,23 @@ func ssLargestPlaylistFile(path string) string {
 	return best
 }
 
-// ssZipInnerCRC returns the hex CRC32 of the largest file inside a zip, read
-// from the central directory.
-func ssZipInnerCRC(path string) string {
-	zr, err := zip.OpenReader(path)
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = zr.Close() }()
-
-	bestCRC, bestSize := uint32(0), int64(-1)
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() || int64(f.UncompressedSize64) <= bestSize {
-			continue
-		}
-		bestCRC, bestSize = f.CRC32, int64(f.UncompressedSize64)
-	}
-	if bestSize < 0 {
-		return ""
-	}
-	return fmt.Sprintf("%08x", bestCRC)
-}
-
-// ssGameInfo queries ScreenScraper for the game matching a local ROM file and
-// returns its available media entries.
+// ssGameInfo queries ScreenScraper for the game matching a local ROM file by
+// hash and returns its available media entries.
 func ssGameInfo(ctx context.Context, user, pass, system, path string) ([]ssMedia, error) {
-	sysID, ok := systemScreenscraperIDs[system]
-	if !ok {
-		return nil, fmt.Errorf("screenscraper: no system id for %q", system)
-	}
 	h, err := ssHashROM(path)
 	if err != nil {
 		return nil, fmt.Errorf("screenscraper: hashing %s: %w", filepath.Base(path), err)
+	}
+	return ssLookup(ctx, user, pass, system, h, true)
+}
+
+// ssLookup performs one jeuInfos query. With byHash the request carries the
+// complete CRC/MD5/SHA1/size fingerprint; without it only the filename, size
+// and system are sent so ScreenScraper can match by name.
+func ssLookup(ctx context.Context, user, pass, system string, h ssROMHash, byHash bool) ([]ssMedia, error) {
+	sysID, ok := systemScreenscraperIDs[system]
+	if !ok {
+		return nil, fmt.Errorf("screenscraper: no system id for %q", system)
 	}
 
 	u, err := url.Parse(ssBaseURL)
@@ -219,15 +212,15 @@ func ssGameInfo(ctx context.Context, user, pass, system, path string) ([]ssMedia
 	q.Set("softname", ssSoftName)
 	q.Set("ssid", user)
 	q.Set("sspassword", pass)
-	q.Set("sha1", h.SHA1)
-	q.Set("md5", h.MD5)
-	if h.CRC != "" {
+	q.Set("romtype", "rom")
+	q.Set("romnom", h.Name)
+	q.Set("romtaille", strconv.FormatInt(h.Size, 10))
+	q.Set("systemeid", strconv.Itoa(sysID))
+	if byHash {
+		q.Set("sha1", h.SHA1)
+		q.Set("md5", h.MD5)
 		q.Set("crc", h.CRC)
 	}
-	q.Set("romtaille", strconv.FormatInt(h.Size, 10))
-	q.Set("romtype", "rom")
-	q.Set("romnom", filepath.Base(path))
-	q.Set("systemeid", strconv.Itoa(sysID))
 	u.RawQuery = q.Encode()
 
 	body, err := ssGet(ctx, u.String())
@@ -268,7 +261,7 @@ func ssGet(ctx context.Context, rawURL string) ([]byte, error) {
 	case http.StatusOK:
 		return body, nil
 	case http.StatusBadRequest:
-		return nil, fmt.Errorf("screenscraper: bad request: %s", ssTrimBody(body))
+		return nil, fmt.Errorf("%w: %s", ErrBadRequest, ssTrimBody(body))
 	case http.StatusUnauthorized: // server saturated, retry later
 		return nil, ErrServerSaturated
 	case http.StatusForbidden:
@@ -302,16 +295,27 @@ func ssTrimBody(b []byte) string {
 // ssPickMedia returns the URL and format of the highest-priority media of the
 // requested type, preferring regions wor → us → eu → jp over any region.
 func ssPickMedia(medias []ssMedia, mediaType string) (url, format string, ok bool) {
+	return ssPickMediaTypes(medias, mediaType)
+}
+
+// ssPickMediaTypes is ssPickMedia with synonyms: ScreenScraper files HD and
+// alternate wheel art under wheel-hd, wheel-carbon and wheel-steel, so only
+// asking for "wheel" silently misses games that carry just one of those.
+func ssPickMediaTypes(medias []ssMedia, mediaTypes ...string) (url, format string, ok bool) {
 	for _, region := range ssRegions {
-		for _, m := range medias {
-			if m.Parent == "jeu" && m.Type == mediaType && m.Region == region && m.URL != "" {
-				return m.URL, m.Format, true
+		for _, mediaType := range mediaTypes {
+			for _, m := range medias {
+				if m.Parent == "jeu" && m.Type == mediaType && m.Region == region && m.URL != "" {
+					return m.URL, m.Format, true
+				}
 			}
 		}
 	}
-	for _, m := range medias {
-		if m.Parent == "jeu" && m.Type == mediaType && m.URL != "" {
-			return m.URL, m.Format, true
+	for _, mediaType := range mediaTypes {
+		for _, m := range medias {
+			if m.Parent == "jeu" && m.Type == mediaType && m.URL != "" {
+				return m.URL, m.Format, true
+			}
 		}
 	}
 	return "", "", false
@@ -361,25 +365,49 @@ func ssMediaDir(romsDir, system string) string {
 	return filepath.Join(romsDir, system, ".info", "media")
 }
 
-// artPaths lists the candidate image files for a game in display preference
-// order: screenshot first, then the wheel logo. This function owns the
-// on-disk art naming contract for the whole package: the scraper writes to
-// these paths and the browser reads from them, so neither side may guess a
-// layout the other doesn't know.
-func artPaths(romsDir, system, title string) []string {
+// artBgPaths lists the screenshot candidates for a game: the dimmed
+// background layer of the game card. This function owns the on-disk art
+// naming contract for the whole package: the scraper writes to these paths
+// and the browser reads from them, so neither side may guess a layout the
+// other doesn't know.
+func artBgPaths(romsDir, system, title string) []string {
 	dir := ssMediaDir(romsDir, system)
 	return []string{
 		filepath.Join(dir, title+".png"),
 		filepath.Join(dir, title+".jpg"),
 		filepath.Join(dir, title+".jpeg"),
+	}
+}
+
+// artLogoPaths lists the wheel-logo candidates drawn over the screenshot.
+func artLogoPaths(romsDir, system, title string) []string {
+	dir := ssMediaDir(romsDir, system)
+	return []string{
 		filepath.Join(dir, title+"_wheel.png"),
 		filepath.Join(dir, title+"_wheel.jpg"),
+		filepath.Join(dir, title+"_wheel.jpeg"),
 	}
 }
 
 // ssMissingPath is the negative-cache marker for a game without API data.
 func ssMissingPath(romsDir, system, title string) string {
 	return filepath.Join(ssMediaDir(romsDir, system), title+".missing")
+}
+
+// ssScrapedPath marks a game the API answered for, even when it had no media
+// for one of the layers. Without it a game that genuinely has no wheel would
+// be looked up again on every rescan and burn quota.
+func ssScrapedPath(romsDir, system, title string) string {
+	return filepath.Join(ssMediaDir(romsDir, system), title+".scraped")
+}
+
+func anyPathExists(paths []string) bool {
+	for _, p := range paths {
+		if fileExists(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // ssArtName builds an art filename with an extension matching the source
@@ -589,18 +617,33 @@ func (s *Scraper) next() (ssJob, bool) {
 	return ssJob{}, false
 }
 
-// needsArt reports whether a game lacks art and isn't inside the
-// negative-cache window for a previous "not found" answer.
+// needsArt reports whether a game still lacks one of the two card layers and
+// isn't inside a negative-cache window. A screenshot alone is not complete:
+// libraries scraped by older builds get one backfill lookup for the wheel.
 func (s *Scraper) needsArt(g GameEntry) bool {
-	for _, p := range artPaths(s.romsDir, g.System, g.Title) {
-		if _, err := os.Stat(p); err == nil {
-			return false
-		}
+	bg := anyPathExists(artBgPaths(s.romsDir, g.System, g.Title))
+	logo := anyPathExists(artLogoPaths(s.romsDir, g.System, g.Title))
+	if bg && logo {
+		return false
 	}
-	if fi, err := os.Stat(ssMissingPath(s.romsDir, g.System, g.Title)); err == nil {
-		return time.Since(fi.ModTime()) >= ssMissingRetryAfter
+	if (bg || logo) && fileExists(ssScrapedPath(s.romsDir, g.System, g.Title)) {
+		return false
+	}
+	marker := ssMissingPath(s.romsDir, g.System, g.Title)
+	if fi, err := os.Stat(marker); err == nil {
+		data, _ := os.ReadFile(marker)
+		if strings.HasPrefix(string(data), ssMarkerVersion+"\n") {
+			return time.Since(fi.ModTime()) >= ssMissingRetryAfter
+		}
+		// Pre-v2 marker: the old lookup could not match zipped ROMs, so
+		// leave it for dead and retry now.
 	}
 	return true
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // requeue puts a job back at the front of the pending queue.
@@ -610,8 +653,9 @@ func (s *Scraper) requeue(job ssJob) {
 	s.mu.Unlock()
 }
 
-// scrapeOne fetches and saves the artwork of a single game. The screenshot is
-// the display art and the wheel logo is stored as fallback.
+// scrapeOne fetches and saves the artwork of a single game: the screenshot
+// background and the wheel logo. A hash miss is retried by filename before it
+// becomes a negative-cache entry.
 func (s *Scraper) scrapeOne(g GameEntry) error {
 	if len(g.Versions) == 0 {
 		return nil
@@ -621,10 +665,35 @@ func (s *Scraper) scrapeOne(g GameEntry) error {
 	defer cancel()
 
 	user, pass := s.creds()
+	rom, err := ssHashROM(g.Versions[0].Path)
+	if err != nil {
+		return fmt.Errorf("screenscraper: hashing %s: %w", filepath.Base(g.Versions[0].Path), err)
+	}
+
 	s.pace()
-	medias, err := ssGameInfo(ctx, user, pass, g.System, g.Versions[0].Path)
+	medias, err := ssLookup(ctx, user, pass, g.System, rom, true)
+	// A miss can arrive as 404, plain text, a rejected request, or a 200 with
+	// an empty jeu. Treat them the same: retry by exact filename and size,
+	// which rescues repacked archives and trimmed/headered dumps the hashes
+	// don't know.
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrBadRequest) || (err == nil && len(medias) == 0) {
+		s.pace()
+		medias, err = ssLookup(ctx, user, pass, g.System, rom, false)
+		// If the API rejects a name-only query too, cache the game as
+		// missing instead of retrying a request it will never accept.
+		if errors.Is(err, ErrBadRequest) {
+			return ErrNotFound
+		}
+	}
 	if err != nil {
 		return err
+	}
+
+	ssURL, ssFormat, hasSS := ssPickMedia(medias, "ss")
+	wheelURL, wheelFormat, hasWheel := ssPickMediaTypes(medias,
+		"wheel", "wheel-hd", "wheel-carbon", "wheel-steel")
+	if !hasSS && !hasWheel {
+		return ErrNotFound
 	}
 
 	dir := ssMediaDir(s.romsDir, g.System)
@@ -632,22 +701,33 @@ func (s *Scraper) scrapeOne(g GameEntry) error {
 		return fmt.Errorf("screenscraper: creating media dir: %w", err)
 	}
 
-	saved := false
-	if u, format, ok := ssPickMedia(medias, "ss"); ok {
+	saved, failed := false, false
+	if hasSS {
 		s.pace()
-		if err := ssDownload(ctx, u, filepath.Join(dir, ssArtName(g.Title, format))); err == nil {
+		if err := ssDownload(ctx, ssURL, filepath.Join(dir, ssArtName(g.Title, ssFormat))); err == nil {
 			saved = true
+		} else {
+			failed = true
 		}
 	}
-	if u, format, ok := ssPickMedia(medias, "wheel"); ok {
+	if hasWheel {
 		s.pace()
-		if err := ssDownload(ctx, u, filepath.Join(dir, ssArtName(g.Title+"_wheel", format))); err == nil {
+		if err := ssDownload(ctx, wheelURL, filepath.Join(dir, ssArtName(g.Title+"_wheel", wheelFormat))); err == nil {
 			saved = true
+		} else {
+			failed = true
 		}
 	}
 	if saved && s.onArt != nil {
 		s.onArt(g.System, g.Title)
 	}
+	if failed {
+		return fmt.Errorf("screenscraper: downloading art for %s failed", g.Title)
+	}
+
+	// The API answered. Remember it even when it had no wheel, so a game
+	// without one is not looked up again on every rescan.
+	s.markScraped(g)
 	return nil
 }
 
@@ -688,7 +768,17 @@ func (s *Scraper) markMissing(g GameEntry) {
 		return
 	}
 	stamp := time.Now().Format(time.RFC3339)
-	_ = os.WriteFile(ssMissingPath(s.romsDir, g.System, g.Title), []byte(stamp+"\n"), 0644)
+	_ = os.WriteFile(ssMissingPath(s.romsDir, g.System, g.Title), []byte(ssMarkerVersion+"\n"+stamp+"\n"), 0644)
+}
+
+// markScraped records that the API answered for a game, independent of
+// whether it carried both artwork layers.
+func (s *Scraper) markScraped(g GameEntry) {
+	if err := os.MkdirAll(ssMediaDir(s.romsDir, g.System), 0755); err != nil {
+		return
+	}
+	stamp := time.Now().Format(time.RFC3339)
+	_ = os.WriteFile(ssScrapedPath(s.romsDir, g.System, g.Title), []byte(stamp+"\n"), 0644)
 }
 
 // report surfaces a rare scraping event in the browser status bar.

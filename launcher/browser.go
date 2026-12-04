@@ -346,17 +346,20 @@ const (
 
 type artSlot struct {
 	state artState
-	img   *ebiten.Image
+	img   *ebiten.Image // screenshot background
+	logo  *ebiten.Image // wheel logo drawn over the background
 }
 
 type artJob struct {
-	key   string
-	paths []string
+	key       string
+	bgPaths   []string
+	logoPaths []string
 }
 
 type artResult struct {
-	key string
-	img image.Image
+	key  string
+	bg   image.Image
+	logo image.Image
 }
 
 // Browser manages the ROM list, version picker, and fsnotify filewatch.
@@ -697,9 +700,16 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 			Title:   g.Title,
 			Focused: off == 0,
 		}
-		if slot.state == artReady && slot.img != nil {
-			opts.Image = slot.img
-			opts.Fit = fitCover
+		if slot.state == artReady {
+			if slot.img != nil {
+				opts.Image = slot.img
+				opts.Fit = fitCover
+			} else {
+				opts.Emblem = true
+			}
+			// The wheel replaces the text title: a fully scraped game shows
+			// its logo, while a screenshot-only game keeps the label.
+			opts.Logo = slot.logo
 		} else {
 			opts.Emblem = true
 		}
@@ -778,7 +788,11 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
 		b.artMu.Unlock()
 
 		select {
-		case b.artJobs <- artJob{key: key, paths: artPaths(b.romsDir, g.System, g.Title)}:
+		case b.artJobs <- artJob{
+			key:       key,
+			bgPaths:   artBgPaths(b.romsDir, g.System, g.Title),
+			logoPaths: artLogoPaths(b.romsDir, g.System, g.Title),
+		}:
 			slot.state = artLoading
 		default:
 		}
@@ -811,8 +825,11 @@ func (b *Browser) drainArt() {
 			slot := b.art[res.key]
 			if slot != nil {
 				slot.state = artReady
-				if res.img != nil {
-					slot.img = ebiten.NewImageFromImage(res.img)
+				if res.bg != nil {
+					slot.img = ebiten.NewImageFromImage(res.bg)
+				}
+				if res.logo != nil {
+					slot.logo = ebiten.NewImageFromImage(res.logo)
 				}
 			}
 			b.artMu.Unlock()
@@ -829,9 +846,10 @@ func (b *Browser) artLoop() {
 		case <-b.stopCh:
 			return
 		case job := <-b.artJobs:
-			img := decodeFirstImage(job.paths)
+			bg := decodeFirstImage(job.bgPaths)
+			logo := decodeFirstImage(job.logoPaths)
 			select {
-			case b.artReady <- artResult{key: job.key, img: img}:
+			case b.artReady <- artResult{key: job.key, bg: bg, logo: logo}:
 			case <-b.stopCh:
 				return
 			}
