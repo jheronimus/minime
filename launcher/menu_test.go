@@ -492,12 +492,20 @@ func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
 // stubSavestates records savestate backend calls for menu page tests.
 type stubSavestates struct {
 	slots   []SavestateSlot
-	saved   int
+	active  int
+	saved   []int
 	loaded  []int
 	deleted []int
 }
 
-func (s *stubSavestates) SaveState() (int, error) { s.saved++; return 2, nil }
+func (s *stubSavestates) SaveStateSlot(slot int) error {
+	s.saved = append(s.saved, slot)
+	s.slots[slot].Exists = true
+	s.active = (slot + 1) % len(s.slots)
+	return nil
+}
+
+func (s *stubSavestates) ActiveStateSlot() int { return s.active }
 
 func (s *stubSavestates) Slots() []SavestateSlot { return s.slots }
 
@@ -514,9 +522,12 @@ func (s *stubSavestates) DeleteState(slot int) error {
 func (s *stubSavestates) Thumbnail(int) (image.Image, bool) { return nil, false }
 
 func TestMenuSavestateStrip(t *testing.T) {
-	backend := &stubSavestates{slots: []SavestateSlot{
-		{Slot: 0, Exists: true, ModTime: time.Now()},
-	}}
+	slots := make([]SavestateSlot, savestateSlotCount)
+	for i := range slots {
+		slots[i].Slot = i
+	}
+	slots[0] = SavestateSlot{Slot: 0, Exists: true, ModTime: time.Now()}
+	backend := &stubSavestates{slots: slots, active: 1}
 	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.SetSavestates(backend)
 
@@ -531,16 +542,35 @@ func TestMenuSavestateStrip(t *testing.T) {
 	}
 
 	m.Open(true, "Test")
-	// Opening in-game snapshots the slots for the strip.
+	// Opening in-game snapshots the slots and scrolls to the first empty one.
 	if len(m.ssSlots) != len(backend.slots) {
 		t.Fatalf("expected %d slots, got %d", len(backend.slots), len(m.ssSlots))
 	}
+	if m.ssSlot != 1 {
+		t.Fatalf("expected strip to open on the active empty slot 1, got %d", m.ssSlot)
+	}
 
-	// Up from the first row focuses the strip; A loads the occupied slot and
-	// closes the menu for resume.
+	// Up from the first row focuses the strip; A on the empty slot saves into
+	// it, and the strip scrolls on to the next empty slot.
 	m.updateMain(1 << DeviceIDJoypadUp)
 	if m.cursor != -1 {
 		t.Fatalf("expected strip focus, cursor=%d", m.cursor)
+	}
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone {
+		t.Fatalf("expected save to stay in the menu, act=%v", act)
+	}
+	if len(backend.saved) != 1 || backend.saved[0] != 1 {
+		t.Fatalf("expected SaveStateSlot(1), got %v", backend.saved)
+	}
+	if m.ssSlot != 2 {
+		t.Fatalf("expected strip to scroll to slot 2, got %d", m.ssSlot)
+	}
+
+	// A on an occupied slot loads it and closes the menu for resume.
+	m.updateMain(1 << DeviceIDJoypadLeft)
+	m.updateMain(1 << DeviceIDJoypadLeft)
+	if m.ssSlot != 0 {
+		t.Fatalf("expected strip slot 0, got %d", m.ssSlot)
 	}
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionClose || m.IsOpen() {
 		t.Fatalf("expected MenuActionClose on load, act=%v open=%v", act, m.IsOpen())
@@ -549,25 +579,30 @@ func TestMenuSavestateStrip(t *testing.T) {
 		t.Fatalf("expected LoadState(0), got %v", backend.loaded)
 	}
 
-	// Left/Right cycle the strip slot; A on an empty slot saves.
+	// Y on an occupied slot asks before overwriting; B keeps the state.
 	m.Open(true, "Test")
 	m.updateMain(1 << DeviceIDJoypadUp)
-	m.updateMain(1 << DeviceIDJoypadRight)
-	m.updateMain(1 << DeviceIDJoypadRight)
-	if m.ssSlot != 2 {
-		t.Fatalf("expected strip slot 2, got %d", m.ssSlot)
+	m.updateMain(1 << DeviceIDJoypadLeft)
+	if m.ssSlot != 1 {
+		t.Fatalf("expected strip slot 1, got %d", m.ssSlot)
 	}
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone {
-		t.Fatalf("expected save to stay in the menu, act=%v", act)
+	m.updateMain(1 << DeviceIDJoypadY)
+	if m.ssConfirmSlot != 1 {
+		t.Fatalf("expected overwrite prompt for slot 1, got %d", m.ssConfirmSlot)
 	}
-	if backend.saved != 1 {
-		t.Fatalf("expected one SaveState call, got %d", backend.saved)
+	if len(backend.saved) != 1 {
+		t.Fatalf("Y must not save before confirmation, got %v", backend.saved)
+	}
+	m.updateMain(1 << DeviceIDJoypadB)
+	if m.ssConfirmSlot != -1 {
+		t.Fatalf("expected prompt dismissed, got %d", m.ssConfirmSlot)
 	}
 
-	// Y saves into the auto slot as well.
+	// Confirming the prompt overwrites the selected slot.
 	m.updateMain(1 << DeviceIDJoypadY)
-	if backend.saved != 2 {
-		t.Fatalf("expected two SaveState calls, got %d", backend.saved)
+	m.updateMain(1 << DeviceIDJoypadA)
+	if len(backend.saved) != 2 || backend.saved[1] != 1 {
+		t.Fatalf("expected overwrite of slot 1, got %v", backend.saved)
 	}
 
 	// X deletes the occupied slot.

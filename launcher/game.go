@@ -677,12 +677,30 @@ func (s *GameSession) Close() error {
 
 // --- SavestatesBackend, consumed by the menu ---
 
-// SaveState serializes the game into the next auto-rotated slot.
+// SaveState serializes the game into the active slot, then advances the
+// active slot to the next empty one.
 func (s *GameSession) SaveState() (int, error) { return s.frame.SaveSavestate() }
 
-// SaveStateSlot serializes the game into the given slot, used by the
-// shortcut save action where the player picked the slot.
+// SaveStateSlot serializes the game into the given slot, used by menu saves
+// where the player picked the slot.
 func (s *GameSession) SaveStateSlot(slot int) error { return s.frame.SaveSavestateSlot(slot) }
+
+// SaveOnQuit stores the current state in the active slot before teardown.
+func (s *GameSession) SaveOnQuit() error {
+	s.Pause()
+	_, err := s.frame.SaveSavestate()
+	return err
+}
+
+// ActiveStateSlot returns the slot shortcut saves write to.
+func (s *GameSession) ActiveStateSlot() int { return s.frame.ActiveSlot() }
+
+// SetActiveStateSlot moves the shortcut save target.
+func (s *GameSession) SetActiveStateSlot(slot int) { s.frame.SetActiveSlot(slot) }
+
+// NewestStateSlot returns the most recently written slot, or -1 when the game
+// has no savestates.
+func (s *GameSession) NewestStateSlot() int { return s.frame.NewestSlot() }
 
 // Screenshot writes the last presented frame as a PNG under
 // saves/screenshots and returns the file path.

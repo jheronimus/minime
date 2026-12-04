@@ -50,7 +50,7 @@ const (
 
 // Shortcut describes one default button chord and the action it performs.
 // defaultShortcuts is the single definition of the defaults: chord dispatch,
-// the emulation holds in frame.go and the key tester all read this table, so
+// the emulation holds in saves.go and the key tester all read this table, so
 // a future rebind UI only needs to replace the table (and persist it).
 type Shortcut struct {
 	Action ShortcutAction

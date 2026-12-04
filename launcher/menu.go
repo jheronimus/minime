@@ -56,6 +56,13 @@ type Menu struct {
 	ssImgs  map[int]*ebiten.Image
 	ssSlot  int // strip slot cursor
 
+	// Overwrite-save confirmation: the slot awaiting consent, the dialog
+	// cursor, and whether accepting/cancelling resumes the paused game (the
+	// prompt was raised by a gameplay shortcut rather than the strip).
+	ssConfirmSlot   int
+	ssConfirmCursor int
+	ssConfirmResume bool
+
 	// accounts powers the Online accounts page; nil until bound.
 	settings *SettingsStore
 	scraper  *Scraper
@@ -111,7 +118,8 @@ func (m *Menu) SetCoreOptions(b CoreOptionsBackend) {
 // SavestatesBackend exposes the running game's savestate slots to the menu. It
 // is implemented by GameSession and nil while no game is running.
 type SavestatesBackend interface {
-	SaveState() (int, error)
+	SaveStateSlot(slot int) error
+	ActiveStateSlot() int
 	Slots() []SavestateSlot
 	LoadState(slot int) error
 	DeleteState(slot int) error
@@ -172,12 +180,17 @@ func (m *Menu) Open(inGame bool, title string) {
 	m.title = title
 	m.page = menuPageMain
 	m.cursor = 0
-	m.ssSlot = 0
+	m.ssConfirmSlot = -1
 	m.repeater.reset(m.currentMask())
 	m.setStatus("")
 
 	if inGame {
 		m.refreshSavestates()
+		// Scroll the strip so the first empty slot (the shortcut save target)
+		// is focused, however many states the game already has.
+		if m.savestates != nil {
+			m.ssSlot = m.savestates.ActiveStateSlot()
+		}
 	}
 	if m.wifi != nil {
 		m.wifi.PrewarmScan()
@@ -573,6 +586,9 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 	if m.isBusy() {
 		return MenuActionNone
 	}
+	if m.ssConfirmSlot >= 0 {
+		return m.updateSaveConfirm(pressed)
+	}
 	items := m.mainItems()
 
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
@@ -600,7 +616,7 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 			return m.stripActivate()
 		}
 		if pressed&(1<<DeviceIDJoypadY) != 0 {
-			m.saveState()
+			m.saveSelected()
 		}
 		if pressed&(1<<DeviceIDJoypadX) != 0 {
 			m.deleteState(m.ssSlot)
@@ -670,7 +686,7 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 }
 
 // stripActivate loads the focused save-state slot when it exists, otherwise
-// saves a new state into the auto slot.
+// saves into that empty slot.
 func (m *Menu) stripActivate() MenuAction {
 	slot := m.ssSlot
 	if slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
@@ -681,18 +697,78 @@ func (m *Menu) stripActivate() MenuAction {
 		m.Close()
 		return MenuActionClose
 	}
-	m.saveState()
+	m.saveState(slot)
 	return MenuActionNone
 }
 
-// saveState writes a new savestate into the auto slot and refreshes the strip.
-func (m *Menu) saveState() {
-	if saved, err := m.savestates.SaveState(); err != nil {
+// saveSelected saves into the strip's focused slot, asking before overwriting
+// an existing state.
+func (m *Menu) saveSelected() {
+	slot := m.ssSlot
+	if slot >= 0 && slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
+		m.requestOverwrite(slot, false)
+		return
+	}
+	m.saveState(slot)
+}
+
+// saveState writes the current state into the given slot and refreshes the
+// strip, scrolling it to the next empty slot.
+func (m *Menu) saveState(slot int) {
+	if err := m.savestates.SaveStateSlot(slot); err != nil {
 		m.setStatus("Save failed: " + err.Error())
 	} else {
-		m.setStatus(fmt.Sprintf("Saved state slot %d", saved+1))
+		m.setStatus(fmt.Sprintf("Saved state slot %d", slot+1))
 	}
 	m.refreshSavestates()
+	if m.savestates != nil {
+		m.ssSlot = m.savestates.ActiveStateSlot()
+	}
+}
+
+// requestOverwrite raises the overwrite confirmation for an occupied slot.
+// resumeAfter is set when the prompt came from a shortcut outside the menu.
+func (m *Menu) requestOverwrite(slot int, resumeAfter bool) {
+	m.ssConfirmSlot = slot
+	m.ssConfirmCursor = 0
+	m.ssConfirmResume = resumeAfter
+	m.sfx.PlayNav()
+}
+
+// PromptOverwriteSave asks whether to overwrite an occupied slot, resuming the
+// game once the prompt is answered. Used by the shortcut save action, where
+// the menu is opened solely to host the confirmation.
+func (m *Menu) PromptOverwriteSave(slot int) {
+	m.requestOverwrite(slot, true)
+}
+
+// updateSaveConfirm routes the overwrite dialog: A overwrites, B cancels.
+func (m *Menu) updateSaveConfirm(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
+		m.ssConfirmCursor = 1 - m.ssConfirmCursor
+		m.sfx.PlayNav()
+	}
+
+	confirmed := pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 && m.ssConfirmCursor == 0
+	cancelled := pressed&(1<<DeviceIDJoypadB) != 0 ||
+		(pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 && m.ssConfirmCursor == 1)
+	if !confirmed && !cancelled {
+		return MenuActionNone
+	}
+
+	slot := m.ssConfirmSlot
+	resume := m.ssConfirmResume
+	m.ssConfirmSlot = -1
+	if confirmed {
+		m.saveState(slot)
+	} else {
+		m.sfx.PlayBack()
+	}
+	if resume {
+		m.Close()
+		return MenuActionClose
+	}
+	return MenuActionNone
 }
 
 // deleteState removes the given savestate slot and refreshes the strip.
@@ -1284,6 +1360,10 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		m.drawKeyTest(screen, w, h)
 	}
 
+	if m.page == menuPageMain && m.ssConfirmSlot >= 0 {
+		m.drawSaveConfirm(screen)
+	}
+
 	// Contextual key hints below the card; a transient status message takes
 	// the hints' place while set.
 	if st := m.getStatus(); st != "" {
@@ -1323,6 +1403,9 @@ func (m *Menu) cardTitle() string {
 
 // footerHints returns the contextual key hints for the current context.
 func (m *Menu) footerHints() []KeyHint {
+	if m.ssConfirmSlot >= 0 {
+		return []KeyHint{{"A", "Select"}, {"B", "Cancel"}}
+	}
 	switch m.page {
 	case menuPageOSK:
 		return []KeyHint{{"A", "Type"}, {"B", "Cancel"}, {"Y", "Layer"}, {"X", "Close"}}
@@ -1527,6 +1610,16 @@ func (m *Menu) drawOSK(screen *ebiten.Image, w, h int) {
 	)
 	content := m.drawCard(screen, w, h, oskCardW, oskH+cardBottomPad)
 	m.kb.draw(screen, content, m.oskReq.masked)
+}
+
+// drawSaveConfirm asks whether an occupied savestate slot may be overwritten.
+func (m *Menu) drawSaveConfirm(screen *ebiten.Image) {
+	drawDialog(screen, DialogOptions{
+		Title:    "Overwrite Save?",
+		Subtitle: fmt.Sprintf("Slot %d already has a save state.", m.ssConfirmSlot+1),
+		Actions:  []string{"Overwrite", "Cancel"},
+		Selected: m.ssConfirmCursor,
+	})
 }
 
 func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, h int) {
