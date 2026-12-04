@@ -1177,6 +1177,17 @@ func buttonLabel(bit uint32) string {
 	return ""
 }
 
+// drawKeyCap draws one Key Tester keycap, filled in accent while pressed.
+func drawKeyCap(dst *ebiten.Image, r image.Rectangle, label string, pressed bool) {
+	fill, fg := theme.surfaceMuted, theme.text
+	if pressed {
+		fill, fg = theme.accent, theme.onAccent
+	}
+	drawSurface(dst, r, SurfaceOptions{Radius: radiusThumb, Fill: fill})
+	drawText(dst, label, float64((r.Min.X+r.Max.X)/2), float64(vcenterY(r.Min.Y, r.Dy(), textTiny, weightSemiBold)),
+		TextOptions{Size: textTiny, Weight: weightSemiBold, Color: fg, Align: alignCenter})
+}
+
 // drawPageDots draws count round dots centered on centerX with the active one
 // in accent.
 func drawPageDots(dst *ebiten.Image, centerX, y, count, active int) {
@@ -1343,6 +1354,18 @@ func scrollWindow(cursor, viewH, rowH int) (start, maxRows int) {
 	maxRows = max(1, viewH/rowH)
 	start = max(0, cursor-maxRows+1)
 	return start, maxRows
+}
+
+// scrollRows returns the first visible row and how many rows to draw when a
+// count-row list only has room for maxRows. The window follows the cursor so
+// the selection never leaves the card.
+func scrollRows(cursor, count, maxRows int) (start, visible int) {
+	if count <= 0 {
+		return 0, 0
+	}
+	maxRows = max(1, min(maxRows, count))
+	start = max(0, cursor-maxRows+1)
+	return start, min(maxRows, count-start)
 }
 
 // --- On-screen keyboard ---

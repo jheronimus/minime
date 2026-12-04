@@ -106,6 +106,30 @@ func TestMoveCursorH(t *testing.T) {
 	}
 }
 
+func TestScrollRows(t *testing.T) {
+	tests := []struct {
+		name             string
+		cursor, count    int
+		maxRows          int
+		wantStart, wantN int
+	}{
+		{"fits", 2, 5, 7, 0, 5},
+		{"top of overflow", 0, 10, 4, 0, 4},
+		{"follows cursor", 7, 10, 4, 4, 4},
+		{"last row", 9, 10, 4, 6, 4},
+		{"clamps window", 9, 10, 10, 0, 10},
+		{"single row", 3, 5, 0, 3, 1},
+		{"empty", 0, 0, 4, 0, 0},
+	}
+	for _, tt := range tests {
+		start, visible := scrollRows(tt.cursor, tt.count, tt.maxRows)
+		if start != tt.wantStart || visible != tt.wantN {
+			t.Errorf("%s: scrollRows(%d, %d, %d) = (%d, %d), want (%d, %d)",
+				tt.name, tt.cursor, tt.count, tt.maxRows, start, visible, tt.wantStart, tt.wantN)
+		}
+	}
+}
+
 func TestButtonLabel(t *testing.T) {
 	tests := map[uint32]string{
 		DeviceIDJoypadA:      "A",
