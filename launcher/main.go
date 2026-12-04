@@ -33,10 +33,9 @@ type app struct {
 	osd      osd
 	showFPS  bool
 
-	// Shortcut-driven gameplay state: the slot save/load target and whether
-	// the pause shortcut froze the session (the menu's pause is separate).
-	saveSlot int
-	paused   bool
+	// paused reports whether the pause shortcut froze the session (the menu's
+	// pause is separate).
+	paused bool
 
 	// stop is cancelled when the service asks the process to shut down.
 	stop context.Context
@@ -110,12 +109,20 @@ func (a *app) closeSession() {
 	if a.session == nil {
 		return
 	}
+	// Quitting the game banks the current state in the next empty slot, so
+	// leaving a game never loses progress that was not saved by hand.
+	if err := a.session.SaveOnQuit(); err != nil {
+		a.osd.show(NoticeOptions{
+			Title:     "Save Failed",
+			Subtitle:  err.Error(),
+			Placement: noticeTopLeft,
+		})
+	}
 	a.menu.SetCoreOptions(nil)
 	a.menu.SetSavestates(nil)
 	_ = a.session.Close()
 	a.session = nil
 	a.paused = false
-	a.saveSlot = 0
 	ebiten.SetTPS(60)
 }
 
@@ -249,9 +256,19 @@ func (a *app) pausedForTouch(fn func() error) error {
 	return err
 }
 
-// saveStateSlot serializes the running game into the selected slot.
+// saveStateSlot serializes the running game into the active slot. Saving into
+// an occupied slot asks for confirmation first, hosted by the pause menu.
 func (a *app) saveStateSlot() {
-	slot := a.saveSlot
+	slot := a.session.ActiveStateSlot()
+	slots := a.session.Slots()
+	if slot >= 0 && slot < len(slots) && slots[slot].Exists {
+		if a.menu != nil {
+			a.session.Pause()
+			a.menu.Open(true, a.session.Title())
+			a.menu.PromptOverwriteSave(slot)
+			return
+		}
+	}
 	if err := a.pausedForTouch(func() error { return a.session.SaveStateSlot(slot) }); err != nil {
 		a.osd.show(NoticeOptions{
 			Title:     "Save Failed",
@@ -268,9 +285,16 @@ func (a *app) saveStateSlot() {
 	})
 }
 
-// loadStateSlot restores the selected slot into the running game.
+// loadStateSlot restores the most recent savestate into the running game.
 func (a *app) loadStateSlot() {
-	slot := a.saveSlot
+	slot := a.session.NewestStateSlot()
+	if slot < 0 {
+		a.osd.show(NoticeOptions{
+			Title:     "No Save States",
+			Placement: noticeTopLeft,
+		})
+		return
+	}
 	if err := a.pausedForTouch(func() error { return a.session.LoadState(slot) }); err != nil {
 		a.osd.show(NoticeOptions{
 			Title:     "Load Failed",
@@ -287,12 +311,13 @@ func (a *app) loadStateSlot() {
 	})
 }
 
-// cycleSaveSlot moves the save/load target by dir and shows the new slot.
+// cycleSaveSlot moves the shortcut save target by dir and shows the new slot.
 func (a *app) cycleSaveSlot(dir int) {
-	a.saveSlot = (a.saveSlot + dir + savestateSlotCount) % savestateSlotCount
+	slot := (a.session.ActiveStateSlot() + dir + savestateSlotCount) % savestateSlotCount
+	a.session.SetActiveStateSlot(slot)
 	a.osd.show(NoticeOptions{
 		Title:     "Save Slot",
-		Subtitle:  fmt.Sprintf("Slot %d", a.saveSlot+1),
+		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
 		Placement: noticeBottomCenter,
 	})
 }

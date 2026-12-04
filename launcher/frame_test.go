@@ -434,12 +434,8 @@ func TestSavestateSlotRotation(t *testing.T) {
 		}
 		return Frame{Width: 4, Height: 4, RGBA: rgba}
 	}
-	fc := NewFrameController(FrameConfig{
-		Core: core, Title: "Rotation Game", SaveDir: dir, Snapshot: snapshot,
-	})
-	defer fc.Close()
-
-	// Pre-existing states: st3 older, st5 newest.
+	// Pre-existing states: st3 older, st5 newest. They are written before the
+	// controller is built, which is when it picks the active (empty) slot.
 	old := filepath.Join(dir, "Rotation Game.st3")
 	if err := os.WriteFile(old, []byte("old"), 0644); err != nil {
 		t.Fatal(err)
@@ -449,6 +445,14 @@ func TestSavestateSlotRotation(t *testing.T) {
 	}
 	if err := writeStateFile(filepath.Join(dir, "Rotation Game.st5"), core.state); err != nil {
 		t.Fatal(err)
+	}
+
+	fc := NewFrameController(FrameConfig{
+		Core: core, Title: "Rotation Game", SaveDir: dir, Snapshot: snapshot,
+	})
+	defer fc.Close()
+	if fc.ActiveSlot() != 6 {
+		t.Fatalf("expected active slot 6 after newest st5, got %d", fc.ActiveSlot())
 	}
 
 	slot, err := fc.SaveSavestate()
