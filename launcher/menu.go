@@ -34,6 +34,7 @@ const (
 	menuPageGameSettings
 	menuPageAccounts
 	menuPageInterface
+	menuPageKeyTest
 )
 
 // Menu is the single context-aware overlay for both system and in-game
@@ -315,6 +316,8 @@ func (m *Menu) Update() MenuAction {
 		return m.updateAccounts(pressed)
 	case menuPageInterface:
 		return m.updateInterface(pressed)
+	case menuPageKeyTest:
+		return m.updateKeyTest(pressed)
 	}
 	return MenuActionNone
 }
@@ -329,6 +332,7 @@ const (
 	mainItemBT
 	mainItemUpdate
 	mainItemAccounts
+	mainItemKeyTest
 	mainItemQuitGame
 	mainItemPoweroff
 )
@@ -398,6 +402,7 @@ func (m *Menu) mainItems() []mainItem {
 		{id: mainItemBT, label: "Bluetooth", value: btVal},
 		{id: mainItemAccounts, label: "Online Accounts", value: m.accountsValue()},
 		{id: mainItemInterface, label: "Interface", value: themeVal},
+		{id: mainItemKeyTest, label: "Key Tester"},
 		{id: mainItemUpdate, label: "System Update", value: updateVal},
 		{id: mainItemPoweroff, label: "Power Off"},
 	}
@@ -497,6 +502,64 @@ func (m *Menu) drawInterface(screen *ebiten.Image, w, h int) {
 	drawRow(screen, rowRect(content, 1), RowOptions{Label: "Interface Sounds", Value: soundsVal, Stepper: true, Selected: m.cursor == 1})
 }
 
+// --- Key Tester ---
+
+// testKey is one keycap on the Key Tester page.
+type testKey struct {
+	label string
+	bit   uint32
+}
+
+// testGroups mirrors MinUI's minput layout: every physical button grouped by
+// where it sits on the handheld. Pressed state comes from the same raw mask
+// the input service dispatches shortcuts from.
+var testGroups = []struct {
+	label string
+	keys  []testKey
+}{
+	{"Left", []testKey{{"L1", 1 << DeviceIDJoypadL}, {"L2", 1 << DeviceIDJoypadL2}}},
+	{"Right", []testKey{{"R1", 1 << DeviceIDJoypadR}, {"R2", 1 << DeviceIDJoypadR2}}},
+	{"D-pad", []testKey{{"▲", 1 << DeviceIDJoypadUp}, {"▼", 1 << DeviceIDJoypadDown}, {"◀", 1 << DeviceIDJoypadLeft}, {"▶", 1 << DeviceIDJoypadRight}}},
+	{"Face", []testKey{{"X", 1 << DeviceIDJoypadX}, {"B", 1 << DeviceIDJoypadB}, {"Y", 1 << DeviceIDJoypadY}, {"A", 1 << DeviceIDJoypadA}}},
+	{"Volume", []testKey{{"VOL-", 1 << ActionVolumeDown}, {"VOL+", 1 << ActionVolumeUp}}},
+	{"System", []testKey{{"MENU", 1 << ActionMenu}}},
+	{"Meta", []testKey{{"SELECT", 1 << DeviceIDJoypadSelect}, {"START", 1 << DeviceIDJoypadStart}}},
+	{"Sticks", []testKey{{"L3", 1 << DeviceIDJoypadL3}, {"R3", 1 << DeviceIDJoypadR3}}},
+}
+
+const testRowH = 34
+
+// enterKeyTest opens the button tester, which exists only in launcher mode.
+func (m *Menu) enterKeyTest() {
+	m.page = menuPageKeyTest
+	m.cursor = 0
+	m.setStatus("")
+}
+
+func (m *Menu) updateKeyTest(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.backToMain()
+	}
+	return MenuActionNone
+}
+
+func (m *Menu) drawKeyTest(screen *ebiten.Image, w, h int) {
+	content := m.drawCard(screen, w, h, 520, len(testGroups)*testRowH+cardBottomPad)
+	raw := m.currentMask()
+	for i, g := range testGroups {
+		r := image.Rect(content.Min.X, content.Min.Y+i*testRowH, content.Max.X, content.Min.Y+(i+1)*testRowH)
+		drawText(screen, g.label, float64(r.Min.X+16), float64(vcenterY(r.Min.Y, r.Dy(), textSmall, weightRegular)),
+			TextOptions{Size: textSmall, Color: theme.textMuted})
+		x := r.Min.X + 150
+		y := r.Min.Y + (r.Dy()-30)/2
+		for _, k := range g.keys {
+			kw := max(38, int(textWidth(k.label, textTiny, weightSemiBold))+18)
+			drawKeyCap(screen, image.Rect(x, y, x+kw, y+30), k.label, raw&k.bit != 0)
+			x += kw + 8
+		}
+	}
+}
+
 // showStub raises the "Not implemented yet" toast for a placeholder feature.
 func (m *Menu) showStub(feature string) {
 	m.osd.show(NoticeOptions{
@@ -590,6 +653,9 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		case mainItemInterface:
 			m.sfx.PlayEnter()
 			m.enterInterface()
+		case mainItemKeyTest:
+			m.sfx.PlayEnter()
+			m.enterKeyTest()
 		case mainItemQuitGame:
 			m.sfx.PlayBack()
 			m.Close()
@@ -1214,6 +1280,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		m.drawAccounts(screen, w, h)
 	case menuPageInterface:
 		m.drawInterface(screen, w, h)
+	case menuPageKeyTest:
+		m.drawKeyTest(screen, w, h)
 	}
 
 	// Contextual key hints below the card; a transient status message takes
@@ -1244,6 +1312,8 @@ func (m *Menu) cardTitle() string {
 		return "Online Accounts"
 	case menuPageInterface:
 		return "Interface"
+	case menuPageKeyTest:
+		return "Key Tester"
 	}
 	if m.inGame {
 		return "Paused · " + m.title
@@ -1262,6 +1332,8 @@ func (m *Menu) footerHints() []KeyHint {
 		return []KeyHint{{"A", "Edit"}, {"B", "Back"}}
 	case menuPageWiFi, menuPageBT, menuPageInterface:
 		return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Toggle"}}
+	case menuPageKeyTest:
+		return []KeyHint{{"B", "Back"}}
 	}
 	if m.inGame {
 		return []KeyHint{{"A", "Select"}, {"B", "Resume"}, {"◀▶", "Change"}}
@@ -1311,13 +1383,20 @@ func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
 
 	// In-game rows sit on a tighter 40px pitch below the save-state strip so
 	// the whole pause menu fits one card; launcher rows use the roomy 46px.
+	// Either way the rows scroll through a window that fits the card instead
+	// of overflowing it.
 	const pitch, rowH = 46, 40
 	if m.inGame {
-		contentH := stateStripHeight + (len(items)-1)*40 + rowH + cardBottomPad
+		const gamePitch, gameRowH = 40, 36
+		avail := h - 92 - cardHeaderH - cardBottomPad - stateStripHeight
+		maxRows := max(1, (avail-gameRowH)/gamePitch+1)
+		start, visible := scrollRows(m.cursor, len(items), maxRows)
+		contentH := stateStripHeight + (visible-1)*gamePitch + gameRowH + cardBottomPad
 		content := m.drawCard(screen, w, h, 420, contentH)
 		rowsY := m.drawStateStrip(screen, content)
-		for i, it := range items {
-			drawRow(screen, image.Rect(content.Min.X, rowsY+i*40, content.Max.X, rowsY+i*40+rowH-4), RowOptions{
+		for i := start; i < start+visible; i++ {
+			it := items[i]
+			drawRow(screen, image.Rect(content.Min.X, rowsY+(i-start)*gamePitch, content.Max.X, rowsY+(i-start)*gamePitch+gameRowH), RowOptions{
 				Label:       it.label,
 				Value:       it.value,
 				Stepper:     it.stepper,
@@ -1329,9 +1408,13 @@ func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
 		return
 	}
 
-	content := m.drawCard(screen, w, h, 420, (len(items)-1)*pitch+rowH+cardBottomPad)
-	for i, it := range items {
-		drawRow(screen, image.Rect(content.Min.X, content.Min.Y+i*pitch, content.Max.X, content.Min.Y+i*pitch+rowH), RowOptions{
+	avail := h - 92 - cardHeaderH - cardBottomPad
+	maxRows := max(1, (avail-rowH)/pitch+1)
+	start, visible := scrollRows(m.cursor, len(items), maxRows)
+	content := m.drawCard(screen, w, h, 420, (visible-1)*pitch+rowH+cardBottomPad)
+	for i := start; i < start+visible; i++ {
+		it := items[i]
+		drawRow(screen, image.Rect(content.Min.X, content.Min.Y+(i-start)*pitch, content.Max.X, content.Min.Y+(i-start)*pitch+rowH), RowOptions{
 			Label:       it.label,
 			Value:       it.value,
 			Stepper:     it.stepper,

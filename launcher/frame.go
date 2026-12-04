@@ -910,15 +910,11 @@ func (fc *FrameController) rawMask() uint32 {
 	return fc.input.Snapshot()
 }
 
-// holdKeys reports the active hold-mode hotkeys: Menu+L1 rewinds, Menu+R1
-// fast-forwards. The holds are mutually exclusive; rewind wins when both are
-// held.
+// holdKeys reports the active hold-mode shortcuts from defaultShortcuts. The
+// holds are mutually exclusive; rewind wins when both are held.
 func holdKeys(mask uint32) (rewindHeld, ffHeld bool) {
-	if mask&(1<<ActionMenu) == 0 {
-		return false, false
-	}
-	rewindHeld = mask&(1<<DeviceIDJoypadL) != 0
-	ffHeld = !rewindHeld && mask&(1<<DeviceIDJoypadR) != 0
+	rewindHeld = shortcutHeld(mask, ShortcutRewind)
+	ffHeld = !rewindHeld && shortcutHeld(mask, ShortcutFastForward)
 	return rewindHeld, ffHeld
 }
 
@@ -1071,20 +1067,29 @@ func (fc *FrameController) SaveSavestate() (int, error) {
 	} else if newest := newestSavestate(fc.Slots()); newest != nil {
 		slot = (newest.Slot + 1) % savestateSlotCount
 	}
+	return slot, fc.SaveSavestateSlot(slot)
+}
+
+// SaveSavestateSlot serializes the core into a specific slot, for the
+// shortcut-driven save action where the user picked the slot.
+func (fc *FrameController) SaveSavestateSlot(slot int) error {
+	if slot < 0 || slot >= savestateSlotCount {
+		return fmt.Errorf("savestate slot %d out of range", slot)
+	}
 	raw := make([]byte, fc.core.SerializeSize())
 	if err := fc.core.SerializeInto(raw); err != nil {
-		return slot, fmt.Errorf("serialize state: %w", err)
+		return fmt.Errorf("serialize state: %w", err)
 	}
 	if err := writeStateFile(stateFilePath(fc.saveDir, fc.title, slot), raw); err != nil {
-		return slot, err
+		return err
 	}
 	if fc.snapshot != nil {
 		if err := writeThumbnail(thumbnailPath(fc.saveDir, fc.title, slot), fc.snapshot()); err != nil {
-			return slot, fmt.Errorf("capture thumbnail: %w", err)
+			return fmt.Errorf("capture thumbnail: %w", err)
 		}
 	}
 	fc.lastSavedSlot = slot
-	return slot, nil
+	return nil
 }
 
 // LoadSavestate restores a slot into the core and resets the rewind buffer.

@@ -107,7 +107,7 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
-	if len(sysItems) != 6 || sysItems[0].id != mainItemWiFi || sysItems[2].id != mainItemAccounts || sysItems[3].id != mainItemInterface || sysItems[4].id != mainItemUpdate || sysItems[5].id != mainItemPoweroff {
+	if len(sysItems) != 7 || sysItems[0].id != mainItemWiFi || sysItems[2].id != mainItemAccounts || sysItems[3].id != mainItemInterface || sysItems[4].id != mainItemKeyTest || sysItems[5].id != mainItemUpdate || sysItems[6].id != mainItemPoweroff {
 		t.Fatalf("unexpected in-system items: %+v", sysItems)
 	}
 
@@ -213,6 +213,26 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	// B returns to main.
 	if act := m.updateGameSettings(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
 		t.Fatalf("expected back on main page, page=%v act=%v", m.page, act)
+	}
+}
+
+func TestMenuKeyTesterLauncherOnly(t *testing.T) {
+	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m.Open(false, "")
+	m.cursor = 4 // Key Tester
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageKeyTest {
+		t.Fatalf("expected key tester page, page=%v act=%v", m.page, act)
+	}
+	if act := m.updateKeyTest(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
+		t.Fatalf("expected back on main, page=%v act=%v", m.page, act)
+	}
+
+	// The tester is launcher-only: the in-game menu has no entry for it.
+	m.Open(true, "Test")
+	for _, it := range m.mainItems() {
+		if it.id == mainItemKeyTest {
+			t.Fatal("key tester must not appear in the in-game menu")
+		}
 	}
 }
 
