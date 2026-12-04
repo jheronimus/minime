@@ -1,21 +1,21 @@
-# Minime
+# minimē
 
-Minimal frontend for retro handhelds written in Go/ebiten:
+A frontend for retro handhelds written in Go/ebiten inspired by "mini" consoles (think NES Classic or Turbografx-16 Mini). The goal is to do few things, but do them well — minime aims to be an appliance firmware rather than a full OS.
 
-- based on Alpine Linux. Single FAT32 partition that expands on first boot + read-only image file with the rootfs
-- implements a custom libretro frontend
-- designed for small rom collections (e.g. 30-50). All games present as a single list, no folders or filters. Romhacks and different versions of the same game get merged
-- handles Wi-Fi and Bluetooth connections (audio+gamepads)
-- supports OTA updates
-- rewind/fast forward/save states
-- scraping (WIP)
+Minimē is designed for small romsets (30-50 games). There are no filters, playlists or folders — all games are a single list, so you can jump into any game as fast as possible.
+
+Minime also implements a custom libretro runner, similar to minarch/picoarch in spirit. It allows most games to run near-instant, and also handle rewind even for PSX on H700 devices (only tested with 1GB, 512MB will probably not work).
+
+The system is based on Alpine Linux. It's a single FAT32 partition that expands on first boot, and the rootfs is a read-only image on it. This set up allows very simple OTA updates, and the whole system usually rebuilds in 3-4 minutes on Github. Uses mainline kernel, but BSP might be attempted in the future for better power management.
 
 TBD:
 
-- fine tuning of BT features
+- Bluetooth audio and gamepads
 - HDMI "big picture" mode
 - dual SD card support
 - webUI for uploading games
 - performance optimizations
+- power management improvements
+- boot speed improvements (currently about 10 seconds)
 
 Currently very early WIP.
