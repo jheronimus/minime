@@ -460,9 +460,10 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 		opts.GeoM.Translate(float64(dx), float64(dy))
 		content.DrawImage(src, opts)
 		if scrim {
+			// A light full-card gradient dims the screenshot just enough for
+			// the wheel logo and badges over it to stay legible.
 			opts = &ebiten.DrawImageOptions{}
-			opts.GeoM.Scale(float64(r.Dx()), float64(r.Dy())/2)
-			opts.GeoM.Translate(0, float64(r.Dy())/2)
+			opts.GeoM.Scale(float64(r.Dx()), float64(r.Dy()))
 			content.DrawImage(scrimSprite(), opts)
 		}
 		content.DrawImage(roundedMask(r.Dx(), r.Dy(), radius), &ebiten.DrawImageOptions{Blend: ebiten.BlendDestinationIn})
@@ -476,9 +477,10 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 	dst.DrawImage(content, opts)
 }
 
-// scrimSprite is the bottom fade used over card artwork.
+// scrimSprite is the light full-card dim used over card artwork. It keeps the
+// image recognizable while giving white wheel logos and badges contrast.
 func scrimSprite() *ebiten.Image {
-	return gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 210})
+	return gradientSprite(color.RGBA{0, 0, 0, 24}, color.RGBA{0, 0, 0, 120})
 }
 
 // pearlSprite is the placeholder-card gradient.
@@ -674,6 +676,14 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 			box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*55/100, r.Max.X-16, r.Max.Y-16)
 			b := o.Logo.Bounds()
 			scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy())
+			// A short black offset copy under the logo gives pale and dark
+			// wheel art alike a readable edge over a busy screenshot.
+			shadow := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+			shadow.GeoM.Scale(scale, scale)
+			shadow.GeoM.Translate(float64(box.Min.X+ox)+2, float64(box.Min.Y+oy)+3)
+			shadow.ColorScale.Scale(0, 0, 0, 1)
+			dst.DrawImage(o.Logo, shadow)
+
 			opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
 			opts.GeoM.Scale(scale, scale)
 			opts.GeoM.Translate(float64(box.Min.X+ox), float64(box.Min.Y+oy))

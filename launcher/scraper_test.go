@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -105,16 +106,20 @@ func TestSSGameInfoQueryParams(t *testing.T) {
 		}
 	}
 	sha1Sum := sha1.Sum(content)
-	if got := query["sha1"]; len(got) != 1 || got[0] != hex.EncodeToString(sha1Sum[:]) {
+	if got := query["sha1"]; len(got) != 1 || got[0] != strings.ToUpper(hex.EncodeToString(sha1Sum[:])) {
 		t.Errorf("sha1 = %v", got)
 	}
 	md5Sum := md5.Sum(content)
-	if got := query["md5"]; len(got) != 1 || got[0] != hex.EncodeToString(md5Sum[:]) {
+	if got := query["md5"]; len(got) != 1 || got[0] != strings.ToUpper(hex.EncodeToString(md5Sum[:])) {
 		t.Errorf("md5 = %v", got)
+	}
+	wantCRC := fmt.Sprintf("%08X", crc32.ChecksumIEEE(content))
+	if got := query["crc"]; len(got) != 1 || got[0] != wantCRC {
+		t.Errorf("crc = %v, want %s", got, wantCRC)
 	}
 }
 
-func TestSSHashROMZipCRC(t *testing.T) {
+func TestSSHashROMZipHashes(t *testing.T) {
 	inner := []byte("the real rom payload")
 	zr := filepath.Join(t.TempDir(), "game.zip")
 	f, err := os.Create(zr)
@@ -125,7 +130,7 @@ func TestSSHashROMZipCRC(t *testing.T) {
 	for i, name := range []string{"metadata.xml", "game.bin"} {
 		payload := inner
 		if i == 0 {
-			payload = []byte("<xml/>") // smaller entry, must not be picked
+			payload = []byte("<xml/>")
 		}
 		fh := &zip.FileHeader{Name: name}
 		w, err := zw.CreateHeader(fh)
@@ -147,18 +152,29 @@ func TestSSHashROMZipCRC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ssHashROM: %v", err)
 	}
-	wantCRC := fmt.Sprintf("%08x", crc32.ChecksumIEEE(inner))
-	if h.CRC != wantCRC {
-		t.Errorf("CRC = %q, want %q", h.CRC, wantCRC)
-	}
-	// Container itself is hashed for sha1/md5.
+	// Every hash must describe the same artifact: the stored zip. A mixed
+	// container/inner fingerprint can never match a database row.
 	raw, err := os.ReadFile(zr)
 	if err != nil {
 		t.Fatalf("read zip: %v", err)
 	}
 	sha1Sum := sha1.Sum(raw)
-	if h.SHA1 != hex.EncodeToString(sha1Sum[:]) {
-		t.Errorf("SHA1 should be of the zip container")
+	md5Sum := md5.Sum(raw)
+	wantCRC := fmt.Sprintf("%08X", crc32.ChecksumIEEE(raw))
+	if h.SHA1 != strings.ToUpper(hex.EncodeToString(sha1Sum[:])) {
+		t.Errorf("SHA1 = %q, want zip container hash", h.SHA1)
+	}
+	if h.MD5 != strings.ToUpper(hex.EncodeToString(md5Sum[:])) {
+		t.Errorf("MD5 = %q, want zip container hash", h.MD5)
+	}
+	if h.CRC != wantCRC {
+		t.Errorf("CRC = %q, want %q", h.CRC, wantCRC)
+	}
+	if h.Size != int64(len(raw)) {
+		t.Errorf("Size = %d, want %d", h.Size, len(raw))
+	}
+	if h.Name != "game.zip" {
+		t.Errorf("Name = %q, want game.zip", h.Name)
 	}
 }
 
@@ -181,8 +197,11 @@ func TestSSHashROMPlaylist(t *testing.T) {
 		t.Fatalf("ssHashROM: %v", err)
 	}
 	sha1Sum := sha1.Sum(big)
-	if h.SHA1 != hex.EncodeToString(sha1Sum[:]) || h.Size != int64(len(big)) {
+	if h.SHA1 != strings.ToUpper(hex.EncodeToString(sha1Sum[:])) || h.Size != int64(len(big)) {
 		t.Errorf("expected largest referenced track hashed, got %+v", h)
+	}
+	if h.CRC != fmt.Sprintf("%08X", crc32.ChecksumIEEE(big)) {
+		t.Errorf("expected CRC of the largest referenced track, got %+v", h)
 	}
 }
 
@@ -198,6 +217,7 @@ func TestSSGameInfoStatuses(t *testing.T) {
 		want   error
 	}{
 		{http.StatusNotFound, "", ErrNotFound},
+		{http.StatusBadRequest, "", ErrBadRequest},
 		{http.StatusTooManyRequests, "", ErrRateLimited},
 		{430, "", ErrQuotaExceeded},
 		{http.StatusRequestHeaderFieldsTooLarge, "", ErrQuotaExceeded},
@@ -235,6 +255,7 @@ func TestSSPickMedia(t *testing.T) {
 	medias := []ssMedia{
 		{Type: "wheel", Parent: "jeu", URL: "wheel-us", Region: "us"},
 		{Type: "wheel", Parent: "jeu", URL: "wheel-wor", Region: "wor"},
+		{Type: "wheel-hd", Parent: "jeu", URL: "wheel-hd-eu", Region: "eu"},
 		{Type: "ss", Parent: "jeu", URL: "ss-jp", Region: "jp"},
 		{Type: "ss", Parent: "jeu", URL: "ss-any", Region: ""},
 		{Type: "ss", Parent: "system", URL: "ss-system", Region: "us"},
@@ -250,6 +271,12 @@ func TestSSPickMedia(t *testing.T) {
 	}
 	if _, _, ok := ssPickMedia(medias, "box-2D"); ok {
 		t.Errorf("unknown type should not match")
+	}
+
+	// A game carrying only HD wheel art still gets a logo.
+	hdOnly := []ssMedia{{Type: "wheel-hd", Parent: "jeu", URL: "hd", Region: "wor"}}
+	if u, _, ok := ssPickMediaTypes(hdOnly, "wheel", "wheel-hd"); !ok || u != "hd" {
+		t.Errorf("wheel-hd fallback = %q ok=%v, want hd", u, ok)
 	}
 }
 
@@ -356,6 +383,100 @@ func TestScraperDownloadsArt(t *testing.T) {
 	}
 }
 
+// TestScraperNameFallback covers the case that made most zipped ROMs fail:
+// the hash query misses and the scraper must retry with the filename.
+func TestScraperNameFallback(t *testing.T) {
+	romsDir := t.TempDir()
+	rom := filepath.Join(romsDir, "sfc", "Super Game (USA).zip")
+	if err := os.MkdirAll(filepath.Dir(rom), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(rom, []byte("repacked zip bytes"), 0644); err != nil {
+		t.Fatalf("write rom: %v", err)
+	}
+
+	var hashHits, nameHits atomic.Int32
+	pngData := testPNG(t, 8, 6)
+	var srvURL string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api2/jeuInfos.php", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("sha1") != "" {
+			hashHits.Add(1)
+			// Some misses arrive as 200 with an empty jeu rather than a 404.
+			_, _ = io.WriteString(w, `{"response":{"jeu":{}}}`)
+			return
+		}
+		nameHits.Add(1)
+		_, _ = fmt.Fprintf(w, `{"response":{"jeu":{"medias":[`+
+			`{"type":"ss","parent":"jeu","url":"%s/media/ss.png","format":"png","region":"wor"},`+
+			`{"type":"wheel-hd","parent":"jeu","url":"%s/media/wheel.png","format":"png","region":"us"}]}}}`,
+			srvURL, srvURL)
+	})
+	mux.HandleFunc("/media/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(pngData)
+	})
+	srv := httptest.NewServer(mux)
+	srvURL = srv.URL
+	defer srv.Close()
+	stubScraperEnv(t, srvURL+"/api2/jeuInfos.php")
+
+	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	_ = settings.Update(func(s *Settings) {
+		s.ScreenscraperUser = new("user")
+		s.ScreenscraperPassword = new("pass")
+	})
+	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
+	defer func() { _ = s.Close() }()
+
+	s.Enqueue([]GameEntry{{Title: "Super Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}})
+	mediaDir := filepath.Join(romsDir, "sfc", ".info", "media")
+	waitFor(t, 5*time.Second, func() bool {
+		return fileExists(filepath.Join(mediaDir, "Super Game.png")) &&
+			fileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
+	})
+	if hashHits.Load() != 1 || nameHits.Load() != 1 {
+		t.Errorf("hash hits = %d, name hits = %d, want 1/1", hashHits.Load(), nameHits.Load())
+	}
+}
+
+// TestScraperBackfillsWheel makes sure a screenshot-only library is upgraded:
+// the old build left no wheel and no marker, so one lookup is still allowed.
+func TestScraperBackfillsWheel(t *testing.T) {
+	romsDir := t.TempDir()
+	rom := filepath.Join(romsDir, "sfc", "Super Game (USA).sfc")
+	if err := os.MkdirAll(filepath.Dir(rom), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(rom, []byte("romdata"), 0644); err != nil {
+		t.Fatalf("write rom: %v", err)
+	}
+	mediaDir := filepath.Join(romsDir, "sfc", ".info", "media")
+	if err := os.MkdirAll(mediaDir, 0755); err != nil {
+		t.Fatalf("mkdir media: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(mediaDir, "Super Game.png"), testPNG(t, 4, 4), 0644); err != nil {
+		t.Fatalf("write screenshot: %v", err)
+	}
+
+	s, infoHits, _, _, _ := scraperHarness(t, romsDir)
+	game := GameEntry{Title: "Super Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}
+	s.Enqueue([]GameEntry{game})
+
+	waitFor(t, 5*time.Second, func() bool {
+		return fileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
+	})
+	if n := infoHits.Load(); n != 1 {
+		t.Fatalf("info requests = %d, want 1", n)
+	}
+
+	// Once both layers exist the game is complete and is not looked up again.
+	s.Enqueue([]GameEntry{game})
+	time.Sleep(300 * time.Millisecond)
+	if n := infoHits.Load(); n != 1 {
+		t.Errorf("info requests after complete = %d, want 1", n)
+	}
+}
+
 func TestScraperDisabledWithoutCredentials(t *testing.T) {
 	romsDir := t.TempDir()
 	var infoHits atomic.Int32
@@ -412,11 +533,17 @@ func TestScraperNegativeCache(t *testing.T) {
 		return err == nil
 	})
 
+	// A hash miss retries by filename, so one game costs two lookups before
+	// it is cached as missing.
+	if n := infoHits.Load(); n != 2 {
+		t.Fatalf("info requests = %d, want 2 (hash then name)", n)
+	}
+
 	// The marker suppresses retries.
 	s.Enqueue([]GameEntry{game})
 	time.Sleep(300 * time.Millisecond)
-	if n := infoHits.Load(); n != 1 {
-		t.Errorf("info requests = %d, want 1", n)
+	if n := infoHits.Load(); n != 2 {
+		t.Errorf("info requests = %d, want 2", n)
 	}
 
 	// Stale markers are retried after the negative-cache window.
@@ -426,8 +553,43 @@ func TestScraperNegativeCache(t *testing.T) {
 	}
 	s.Enqueue([]GameEntry{game})
 	waitFor(t, 5*time.Second, func() bool {
-		return infoHits.Load() == 2
+		return infoHits.Load() == 4
 	})
+}
+
+func TestNeedsArtMarkerVersions(t *testing.T) {
+	romsDir := t.TempDir()
+	s := &Scraper{romsDir: romsDir}
+	g := GameEntry{Title: "Game", System: "sfc"}
+	dir := ssMediaDir(romsDir, "sfc")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	marker := ssMissingPath(romsDir, "sfc", "Game")
+	// A pre-v2 marker was written by the broken hash logic; it must not
+	// keep the game out of the queue after an upgrade.
+	if err := os.WriteFile(marker, []byte(time.Now().Format(time.RFC3339)+"\n"), 0644); err != nil {
+		t.Fatalf("write legacy marker: %v", err)
+	}
+	if !s.needsArt(g) {
+		t.Fatal("legacy missing marker should be ignored")
+	}
+
+	if err := os.WriteFile(marker, []byte(ssMarkerVersion+"\n"+time.Now().Format(time.RFC3339)+"\n"), 0644); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+	if s.needsArt(g) {
+		t.Fatal("fresh v2 marker should suppress the lookup")
+	}
+
+	stale := time.Now().Add(-ssMissingRetryAfter - time.Hour)
+	if err := os.Chtimes(marker, stale, stale); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	if !s.needsArt(g) {
+		t.Fatal("stale v2 marker should allow a retry")
+	}
 }
 
 func TestScraperOfflineWaitsForWiFi(t *testing.T) {
