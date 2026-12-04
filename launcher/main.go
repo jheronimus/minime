@@ -33,6 +33,11 @@ type app struct {
 	osd      osd
 	showFPS  bool
 
+	// Shortcut-driven gameplay state: the slot save/load target and whether
+	// the pause shortcut froze the session (the menu's pause is separate).
+	saveSlot int
+	paused   bool
+
 	// stop is cancelled when the service asks the process to shut down.
 	stop context.Context
 
@@ -109,12 +114,15 @@ func (a *app) closeSession() {
 	a.menu.SetSavestates(nil)
 	_ = a.session.Close()
 	a.session = nil
+	a.paused = false
+	a.saveSlot = 0
 	ebiten.SetTPS(60)
 }
 
 func (a *app) toggleMenu() {
 	if a.menu.IsOpen() {
 		a.menu.Close()
+		a.paused = false
 		if a.session != nil {
 			a.session.Resume()
 		}
@@ -123,6 +131,8 @@ func (a *app) toggleMenu() {
 	title := "System Menu"
 	if a.session != nil {
 		a.session.Pause()
+		// The menu owns the paused state while it is open.
+		a.paused = false
 		title = a.session.Title()
 	}
 	a.menu.Open(a.session != nil, title)
@@ -148,13 +158,13 @@ func (a *app) pollGlobalHotkeys() {
 		select {
 		case ev := <-a.input.Events():
 			switch ev {
-			case HotkeyMenu:
+			case ShortcutMenu:
 				a.toggleMenu()
-			case HotkeyToggleFPS:
+			case ShortcutToggleFPS:
 				a.showFPS = !a.showFPS
-			case HotkeyVolumeUp, HotkeyVolumeDown:
+			case ShortcutVolumeUp, ShortcutVolumeDown:
 				if a.platform != nil {
-					a.platform.AdjustVolume(ev == HotkeyVolumeUp)
+					a.platform.AdjustVolume(ev == ShortcutVolumeUp)
 					hotkeyDebug("volume -> %d", a.platform.Volume())
 					a.osd.show(NoticeOptions{
 						Icon:      IconVolume,
@@ -167,19 +177,43 @@ func (a *app) pollGlobalHotkeys() {
 						a.session.SetOutputVolume(a.platform.Volume())
 					}
 				}
-			case HotkeyBrightnessUp:
+			case ShortcutBrightnessUp:
 				if a.platform != nil {
 					a.platform.AdjustBrightness(true)
 					hotkeyDebug("brightness -> %d", a.platform.Brightness())
 					a.osd.show(a.brightnessNotice())
 				}
-			case HotkeyBrightnessDown:
+			case ShortcutBrightnessDown:
 				if a.platform != nil {
 					a.platform.AdjustBrightness(false)
 					hotkeyDebug("brightness -> %d", a.platform.Brightness())
 					a.osd.show(a.brightnessNotice())
 				}
-			case HotkeyPowerSuspend:
+			case ShortcutSaveState:
+				if a.gameplayActive() {
+					a.saveStateSlot()
+				}
+			case ShortcutLoadState:
+				if a.gameplayActive() {
+					a.loadStateSlot()
+				}
+			case ShortcutNextSaveSlot:
+				if a.gameplayActive() {
+					a.cycleSaveSlot(1)
+				}
+			case ShortcutPrevSaveSlot:
+				if a.gameplayActive() {
+					a.cycleSaveSlot(-1)
+				}
+			case ShortcutPause:
+				if a.gameplayActive() {
+					a.togglePause()
+				}
+			case ShortcutScreenshot:
+				if a.gameplayActive() {
+					a.takeScreenshot()
+				}
+			case ShortcutSuspend:
 				if a.platform != nil {
 					if a.session != nil {
 						a.session.PauseAudio()
@@ -194,6 +228,104 @@ func (a *app) pollGlobalHotkeys() {
 			return
 		}
 	}
+}
+
+// gameplayActive reports whether in-game shortcuts should act: a session is
+// running and the menu is not covering it.
+func (a *app) gameplayActive() bool {
+	return a.session != nil && (a.menu == nil || !a.menu.IsOpen())
+}
+
+// pausedForTouch stops emulation around a call that touches core state
+// (savestates must not race the emulation goroutine), then resumes unless the
+// player had paused the game explicitly.
+func (a *app) pausedForTouch(fn func() error) error {
+	wasPaused := a.paused
+	a.session.Pause()
+	err := fn()
+	if !wasPaused {
+		a.session.Resume()
+	}
+	return err
+}
+
+// saveStateSlot serializes the running game into the selected slot.
+func (a *app) saveStateSlot() {
+	slot := a.saveSlot
+	if err := a.pausedForTouch(func() error { return a.session.SaveStateSlot(slot) }); err != nil {
+		a.osd.show(NoticeOptions{
+			Title:     "Save Failed",
+			Subtitle:  err.Error(),
+			Placement: noticeTopLeft,
+		})
+		return
+	}
+	a.osd.show(NoticeOptions{
+		Icon:      IconCheck,
+		Title:     "State Saved",
+		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
+		Placement: noticeTopLeft,
+	})
+}
+
+// loadStateSlot restores the selected slot into the running game.
+func (a *app) loadStateSlot() {
+	slot := a.saveSlot
+	if err := a.pausedForTouch(func() error { return a.session.LoadState(slot) }); err != nil {
+		a.osd.show(NoticeOptions{
+			Title:     "Load Failed",
+			Subtitle:  err.Error(),
+			Placement: noticeTopLeft,
+		})
+		return
+	}
+	a.osd.show(NoticeOptions{
+		Icon:      IconCheck,
+		Title:     "State Loaded",
+		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
+		Placement: noticeTopLeft,
+	})
+}
+
+// cycleSaveSlot moves the save/load target by dir and shows the new slot.
+func (a *app) cycleSaveSlot(dir int) {
+	a.saveSlot = (a.saveSlot + dir + savestateSlotCount) % savestateSlotCount
+	a.osd.show(NoticeOptions{
+		Title:     "Save Slot",
+		Subtitle:  fmt.Sprintf("Slot %d", a.saveSlot+1),
+		Placement: noticeBottomCenter,
+	})
+}
+
+// togglePause freezes or resumes emulation without opening the menu.
+func (a *app) togglePause() {
+	a.paused = !a.paused
+	if a.paused {
+		a.session.Pause()
+		a.osd.show(NoticeOptions{Title: "Paused", Placement: noticeBottomCenter})
+		return
+	}
+	a.session.Resume()
+	a.osd.show(NoticeOptions{Title: "Resumed", Placement: noticeBottomCenter})
+}
+
+// takeScreenshot writes the last presented frame to saves/screenshots.
+func (a *app) takeScreenshot() {
+	path, err := a.session.Screenshot()
+	if err != nil {
+		a.osd.show(NoticeOptions{
+			Title:     "Screenshot Failed",
+			Subtitle:  err.Error(),
+			Placement: noticeTopLeft,
+		})
+		return
+	}
+	a.osd.show(NoticeOptions{
+		Icon:      IconCheck,
+		Title:     "Screenshot Saved",
+		Subtitle:  filepath.Base(path),
+		Placement: noticeTopLeft,
+	})
 }
 
 // pollBluetoothToast raises the "Bluetooth Connected" toast (mockup 04,
@@ -346,6 +478,12 @@ func (a *app) Draw(screen *ebiten.Image) {
 		a.session.Draw(screen)
 	} else {
 		a.browser.Draw(screen)
+	}
+
+	// The pause shortcut freezes the game under a small label; the menu has
+	// its own paused card, so only draw this while no overlay is open.
+	if a.paused && (a.menu == nil || !a.menu.IsOpen()) {
+		drawText(screen, "Paused", 24, 24, TextOptions{Size: textBody, Weight: weightSemiBold})
 	}
 
 	// Overlays: resume prompt and menu float over the dimmed base.

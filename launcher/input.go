@@ -14,24 +14,121 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-// Virtual action bits above RetroPad (DeviceIDJoypadR3 = 15).
+// Virtual action bits above RetroPad (DeviceIDJoypadR3 = 15). ActionMenu is
+// the Menu button; volume keys are not RetroPad buttons (the Linux listener
+// intercepts them), so they get their own bits to take part in chords such as
+// Menu+Volume for brightness.
 const (
-	ActionMenu uint32 = DeviceIDJoypadR3 + 1
+	ActionMenu       uint32 = DeviceIDJoypadR3 + 1
+	ActionVolumeUp   uint32 = ActionMenu + 1
+	ActionVolumeDown uint32 = ActionVolumeUp + 1
 )
 
-// HotkeyEvent represents an intercepted action combination (e.g. Menu + Volume).
-type HotkeyEvent int
+// ShortcutAction identifies the action a shortcut chord performs.
+type ShortcutAction int
 
 const (
-	HotkeyNone HotkeyEvent = iota
-	HotkeyMenu
-	HotkeyVolumeUp
-	HotkeyVolumeDown
-	HotkeyBrightnessUp
-	HotkeyBrightnessDown
-	HotkeyPowerSuspend
-	HotkeyToggleFPS
+	ShortcutMenu ShortcutAction = iota
+	ShortcutFastForward
+	ShortcutSaveState
+	ShortcutLoadState
+	ShortcutRewind
+	ShortcutNextSaveSlot
+	ShortcutPrevSaveSlot
+	ShortcutToggleFPS
+	ShortcutPause
+	ShortcutScreenshot
+	ShortcutVolumeUp
+	ShortcutVolumeDown
+	ShortcutBrightnessUp
+	ShortcutBrightnessDown
+
+	// ShortcutSuspend is not a user chord: the power key and the lid switch
+	// raise it directly.
+	ShortcutSuspend
 )
+
+// Shortcut describes one default button chord and the action it performs.
+// defaultShortcuts is the single definition of the defaults: chord dispatch,
+// the emulation holds in frame.go and the key tester all read this table, so
+// a future rebind UI only needs to replace the table (and persist it).
+type Shortcut struct {
+	Action ShortcutAction
+	Label  string // human-readable name for the key tester / rebind UI
+	Chord  uint32 // the button bits that must all be held
+	Hold   bool   // performs its action continuously while held
+}
+
+var defaultShortcuts = []Shortcut{
+	{ShortcutMenu, "Open menu", 1 << ActionMenu, false},
+	// Hold shortcuts first: when both are held, rewind wins.
+	{ShortcutRewind, "Rewind", 1<<ActionMenu | 1<<DeviceIDJoypadL, true},
+	{ShortcutFastForward, "Fast forward", 1<<ActionMenu | 1<<DeviceIDJoypadR, true},
+	{ShortcutSaveState, "Save state", 1<<ActionMenu | 1<<DeviceIDJoypadR2, false},
+	{ShortcutLoadState, "Load state", 1<<ActionMenu | 1<<DeviceIDJoypadL2, false},
+	{ShortcutNextSaveSlot, "Next save slot", 1<<ActionMenu | 1<<DeviceIDJoypadDown, false},
+	{ShortcutPrevSaveSlot, "Previous save slot", 1<<ActionMenu | 1<<DeviceIDJoypadUp, false},
+	{ShortcutToggleFPS, "Show FPS", 1<<ActionMenu | 1<<DeviceIDJoypadY, false},
+	{ShortcutPause, "Toggle pause", 1<<ActionMenu | 1<<DeviceIDJoypadA, false},
+	{ShortcutScreenshot, "Take screenshot", 1<<ActionMenu | 1<<DeviceIDJoypadB, false},
+	{ShortcutVolumeUp, "Volume up", 1 << ActionVolumeUp, false},
+	{ShortcutVolumeDown, "Volume down", 1 << ActionVolumeDown, false},
+	{ShortcutBrightnessUp, "Brightness up", 1<<ActionMenu | 1<<ActionVolumeUp, false},
+	{ShortcutBrightnessDown, "Brightness down", 1<<ActionMenu | 1<<ActionVolumeDown, false},
+}
+
+// shortcutKeys is the union of the non-Menu chord keys. Pressing Menu while
+// one of these is held starts a chord, so releasing Menu must not open the
+// menu.
+var shortcutKeys = func() uint32 {
+	var keys uint32
+	for _, s := range defaultShortcuts {
+		keys |= s.Chord &^ (1 << ActionMenu)
+	}
+	return keys
+}()
+
+// shortcutHeld reports whether a hold shortcut is engaged.
+func shortcutHeld(mask uint32, action ShortcutAction) bool {
+	for _, s := range defaultShortcuts {
+		if s.Action == action {
+			return s.Hold && mask&s.Chord == s.Chord
+		}
+	}
+	return false
+}
+
+// shortcutLabel names an action for logs and the future rebind UI.
+func shortcutLabel(action ShortcutAction) string {
+	if action == ShortcutSuspend {
+		return "Suspend"
+	}
+	for _, s := range defaultShortcuts {
+		if s.Action == action {
+			return s.Label
+		}
+	}
+	return "Unknown"
+}
+
+// shortcutForPress returns the chord action that pressing btn completes, given
+// prev, the mask before the press. Menu must already be held so pressing Menu
+// last never triggers a chord action.
+func shortcutForPress(prev, btn uint32) (Shortcut, bool) {
+	if prev&(1<<ActionMenu) == 0 || btn == 1<<ActionMenu {
+		return Shortcut{}, false
+	}
+	mask := prev | btn
+	for _, s := range defaultShortcuts {
+		if s.Hold || s.Action == ShortcutMenu || s.Chord&(1<<ActionMenu) == 0 {
+			continue
+		}
+		if s.Chord&btn != 0 && mask&s.Chord == s.Chord {
+			return s, true
+		}
+	}
+	return Shortcut{}, false
+}
 
 // Linux evdev constants.
 const (
@@ -55,21 +152,20 @@ type inputEvent struct {
 
 // InputService manages input from both Linux evdev devices and desktop keyboard/gamepad.
 type InputService struct {
-	buttonMask   atomic.Uint32
-	published    atomic.Uint32 // mask the app loop blessed for the emulation goroutine
-	menuChorded  atomic.Bool
-	prevMenuHeld bool // desktop-only chord state, app-goroutine confined
-	prevXHeld    bool // desktop-only chord state, app-goroutine confined
-	events       chan HotkeyEvent
-	stopCh       chan struct{}
-	closeOnce    sync.Once
-	wg           sync.WaitGroup
+	buttonMask  atomic.Uint32
+	published   atomic.Uint32 // mask the app loop blessed for the emulation goroutine
+	menuChorded atomic.Bool   // the current Menu press belongs to a chord
+	prevMask    uint32        // desktop poll state, app-goroutine confined
+	events      chan ShortcutAction
+	stopCh      chan struct{}
+	closeOnce   sync.Once
+	wg          sync.WaitGroup
 }
 
 // NewInputService initializes device input listeners.
 func NewInputService() *InputService {
 	svc := &InputService{
-		events: make(chan HotkeyEvent, 16),
+		events: make(chan ShortcutAction, 16),
 		stopCh: make(chan struct{}),
 	}
 
@@ -86,8 +182,8 @@ func NewInputService() *InputService {
 	return svc
 }
 
-// Events returns the receive-only channel for hotkey notifications.
-func (is *InputService) Events() <-chan HotkeyEvent {
+// Events returns the receive-only channel for shortcut notifications.
+func (is *InputService) Events() <-chan ShortcutAction {
 	return is.events
 }
 
@@ -140,35 +236,52 @@ func (is *InputService) State() uint16 {
 	return uint16(mask)
 }
 
-// Poll maintains the desktop Menu-chord state machine and emits hotkey
-// events. Call once per frame from the app loop; on Linux the evdev listeners
-// run the same machine in processEvent, so Poll is a no-op there.
+// Poll maintains the shortcut chord state on desktop, where Ebiten owns the
+// keyboard and gamepad input. On Linux the evdev listeners run the same table
+// through processEvent, so Poll is a no-op there.
 func (is *InputService) Poll() {
 	if runtime.GOOS == "linux" {
 		return
 	}
-	raw := is.RawState()
-	held := raw&(1<<ActionMenu) != 0
-	xHeld := raw&(1<<DeviceIDJoypadX) != 0
-	if held && xHeld && !is.prevXHeld {
-		is.menuChorded.Store(true)
-		is.emit(HotkeyToggleFPS)
-	}
-	if !is.prevMenuHeld && held {
-		is.menuChorded.Store(false)
-	}
-	if held && (raw&(1<<DeviceIDJoypadL) != 0 || raw&(1<<DeviceIDJoypadR) != 0) {
-		// Menu+L1/R1 drive the fast-forward/rewind holds, never the menu.
-		is.menuChorded.Store(true)
-	}
-	if is.prevMenuHeld && !held && !is.menuChorded.Swap(false) {
-		is.emit(HotkeyMenu)
-	}
-	is.prevMenuHeld = held
-	is.prevXHeld = xHeld
+	is.prevMask = is.pollMask(is.prevMask, is.RawState())
 }
 
-func (is *InputService) emit(ev HotkeyEvent) {
+// pollMask applies one mask transition to the shortcut state machine and
+// returns the new previous mask. Split from Poll so the desktop path is
+// testable without Ebiten's global input state.
+func (is *InputService) pollMask(prev, raw uint32) uint32 {
+	menuBefore := prev&(1<<ActionMenu) != 0
+	menuNow := raw&(1<<ActionMenu) != 0
+	if menuNow && !menuBefore {
+		// Menu pressed while another shortcut key is held is a chord
+		// modifier press, never "open the menu".
+		is.menuChorded.Store(raw&shortcutKeys != 0)
+	}
+
+	newly := raw &^ prev
+	for btn := uint32(1); btn != 0 && btn <= 1<<ActionVolumeDown; btn <<= 1 {
+		if newly&btn == 0 || btn == 1<<ActionMenu {
+			continue
+		}
+		if menuBefore {
+			// Using any button while Menu is held is a chord, so the menu
+			// must not open on release.
+			is.menuChorded.Store(true)
+		}
+		// A chord needs Menu to be held from a previous poll; keys pressed
+		// in the same poll as Menu never fire it.
+		if s, ok := shortcutForPress(prev, btn); ok {
+			is.emit(s.Action)
+		}
+	}
+
+	if menuBefore && !menuNow && !is.menuChorded.Swap(false) {
+		is.emit(ShortcutMenu)
+	}
+	return raw
+}
+
+func (is *InputService) emit(ev ShortcutAction) {
 	select {
 	case is.events <- ev:
 	default:
@@ -220,19 +333,9 @@ var hotkeyLog = sync.OnceValue(func() bool {
 	return os.Getenv("MINIME_HOTKEY_LOG") != ""
 })
 
-var hotkeyNames = map[HotkeyEvent]string{
-	HotkeyMenu:           "Menu",
-	HotkeyVolumeUp:       "VolumeUp",
-	HotkeyVolumeDown:     "VolumeDown",
-	HotkeyBrightnessUp:   "BrightnessUp",
-	HotkeyBrightnessDown: "BrightnessDown",
-	HotkeyPowerSuspend:   "Suspend",
-	HotkeyToggleFPS:      "ToggleFPS",
-}
-
 func (is *InputService) processEvent(ev inputEvent) {
 	if ev.Type == evSw && ev.Code == swLid && ev.Value == 1 {
-		is.emit(HotkeyPowerSuspend)
+		is.emit(ShortcutSuspend)
 		return
 	}
 	if ev.Type != evKey {
@@ -240,30 +343,12 @@ func (is *InputService) processEvent(ev inputEvent) {
 	}
 
 	if ev.Code == keyPower && ev.Value == 1 {
-		is.emit(HotkeyPowerSuspend)
+		is.emit(ShortcutSuspend)
 		return
 	}
 
-	if (ev.Code == keyVolumeUp || ev.Code == keyVolumeDown) && (ev.Value == 1 || ev.Value == 2) {
-		menu := (is.buttonMask.Load() & (1 << ActionMenu)) != 0
-		var action HotkeyEvent
-		switch {
-		case menu && ev.Code == keyVolumeUp:
-			is.menuChorded.Store(true)
-			action = HotkeyBrightnessUp
-		case menu:
-			is.menuChorded.Store(true)
-			action = HotkeyBrightnessDown
-		case ev.Code == keyVolumeUp:
-			action = HotkeyVolumeUp
-		default:
-			action = HotkeyVolumeDown
-		}
-		if hotkeyLog() {
-			fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d menu=%v -> %s\n",
-				ev.Code, ev.Value, menu, hotkeyNames[action])
-		}
-		is.emit(action)
+	if ev.Code == keyVolumeUp || ev.Code == keyVolumeDown {
+		is.processVolumeKey(ev)
 		return
 	}
 
@@ -275,29 +360,69 @@ func (is *InputService) processEvent(ev inputEvent) {
 	if !ok {
 		return
 	}
+
+	prev := is.buttonMask.Load()
 	if ev.Value == 1 {
 		if btn == ActionMenu {
-			// Menu press starts a fresh chord detection unless L1/R1 are
-			// already held: those are the fast-forward/rewind holds.
-			if is.buttonMask.Load()&((1<<DeviceIDJoypadL)|(1<<DeviceIDJoypadR)) == 0 {
-				is.menuChorded.Store(false)
-			}
-		} else if (is.buttonMask.Load() & (1 << ActionMenu)) != 0 {
-			// Menu chords never open the menu on release: Menu+X toggles FPS,
-			// Menu+L1/R1 are the fast-forward/rewind holds.
+			// A Menu press starts a fresh chord unless another shortcut key
+			// is already held: then it is a chord modifier press.
+			is.menuChorded.Store(prev&shortcutKeys != 0)
+		} else if prev&(1<<ActionMenu) != 0 {
+			// Any button used while Menu is held is a chord, so the menu
+			// must not open on release. Matching chords fire their action.
 			is.menuChorded.Store(true)
-			if btn == DeviceIDJoypadX {
-				is.emit(HotkeyToggleFPS)
+			if s, ok := shortcutForPress(prev, 1<<btn); ok {
+				if hotkeyLog() {
+					fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d -> %s\n", ev.Code, ev.Value, s.Label)
+				}
+				is.emit(s.Action)
 			}
 		}
 		is.buttonMask.Or(1 << btn)
-	} else {
-		is.buttonMask.And(^(1 << btn))
-		if btn == ActionMenu && !is.menuChorded.Swap(false) {
-			if hotkeyLog() {
-				fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d -> Menu\n", ev.Code, ev.Value)
-			}
-			is.emit(HotkeyMenu)
+		return
+	}
+
+	is.buttonMask.And(^(1 << btn))
+	if btn == ActionMenu && !is.menuChorded.Swap(false) {
+		if hotkeyLog() {
+			fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d -> Menu\n", ev.Code, ev.Value)
+		}
+		is.emit(ShortcutMenu)
+	}
+}
+
+// processVolumeKey maps the volume rocker to its standalone volume action and
+// to its Menu+Volume brightness chord, tracking the virtual volume bit so the
+// chord matcher sees the key as held.
+func (is *InputService) processVolumeKey(ev inputEvent) {
+	bit := uint32(1) << ActionVolumeUp
+	action, chord := ShortcutVolumeUp, ShortcutBrightnessUp
+	if ev.Code == keyVolumeDown {
+		bit = 1 << ActionVolumeDown
+		action, chord = ShortcutVolumeDown, ShortcutBrightnessDown
+	}
+
+	switch ev.Value {
+	case 0:
+		is.buttonMask.And(^bit)
+	case 1:
+		menu := is.buttonMask.Load()&(1<<ActionMenu) != 0
+		is.buttonMask.Or(bit)
+		fired := action
+		if menu {
+			is.menuChorded.Store(true)
+			fired = chord
+		}
+		if hotkeyLog() {
+			fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d menu=%v -> %s\n",
+				ev.Code, ev.Value, menu, shortcutLabel(fired))
+		}
+		is.emit(fired)
+	default:
+		// Key repeat keeps a standalone volume hold moving, but never repeats
+		// the brightness chord.
+		if is.buttonMask.Load()&(1<<ActionMenu) == 0 {
+			is.emit(action)
 		}
 	}
 }

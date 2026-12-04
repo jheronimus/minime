@@ -4,20 +4,74 @@ import (
 	"testing"
 )
 
+// TestDefaultShortcutTable pins the documented default chords. The table is
+// the single source of truth for shortcuts, so any accidental rebind shows up
+// here.
+func TestDefaultShortcutTable(t *testing.T) {
+	want := map[ShortcutAction]uint32{
+		ShortcutMenu:           1 << ActionMenu,
+		ShortcutFastForward:    1<<ActionMenu | 1<<DeviceIDJoypadR,
+		ShortcutSaveState:      1<<ActionMenu | 1<<DeviceIDJoypadR2,
+		ShortcutLoadState:      1<<ActionMenu | 1<<DeviceIDJoypadL2,
+		ShortcutRewind:         1<<ActionMenu | 1<<DeviceIDJoypadL,
+		ShortcutNextSaveSlot:   1<<ActionMenu | 1<<DeviceIDJoypadDown,
+		ShortcutPrevSaveSlot:   1<<ActionMenu | 1<<DeviceIDJoypadUp,
+		ShortcutToggleFPS:      1<<ActionMenu | 1<<DeviceIDJoypadY,
+		ShortcutPause:          1<<ActionMenu | 1<<DeviceIDJoypadA,
+		ShortcutScreenshot:     1<<ActionMenu | 1<<DeviceIDJoypadB,
+		ShortcutVolumeUp:       1 << ActionVolumeUp,
+		ShortcutVolumeDown:     1 << ActionVolumeDown,
+		ShortcutBrightnessUp:   1<<ActionMenu | 1<<ActionVolumeUp,
+		ShortcutBrightnessDown: 1<<ActionMenu | 1<<ActionVolumeDown,
+	}
+	if len(defaultShortcuts) != len(want) {
+		t.Fatalf("expected %d shortcuts, got %d", len(want), len(defaultShortcuts))
+	}
+	for _, s := range defaultShortcuts {
+		if got, ok := want[s.Action]; !ok {
+			t.Errorf("unexpected shortcut %q", s.Label)
+		} else if s.Chord != got {
+			t.Errorf("%s chord = %#x, want %#x", s.Label, s.Chord, got)
+		}
+	}
+}
+
+func drainShortcuts(input *InputService) []ShortcutAction {
+	var got []ShortcutAction
+	for {
+		select {
+		case ev := <-input.Events():
+			got = append(got, ev)
+		default:
+			return got
+		}
+	}
+}
+
+func evKeyPress(code uint16) inputEvent { return inputEvent{Type: evKey, Code: code, Value: 1} }
+func evKeyRelease(code uint16) inputEvent {
+	return inputEvent{Type: evKey, Code: code, Value: 0}
+}
+
+// TestInputServiceHotkeys follows the volume and Menu chord paths end to end.
 func TestInputServiceHotkeys(t *testing.T) {
 	input := NewInputService()
 	defer func() {
 		_ = input.Close()
 	}()
 
-	// Standalone volume press -> HotkeyVolumeUp
-	input.processEvent(inputEvent{Type: evKey, Code: keyVolumeUp, Value: 1})
-	// Menu held + volume press -> HotkeyBrightnessUp (no HotkeyMenu on release)
-	input.processEvent(inputEvent{Type: evKey, Code: keyMenu, Value: 1})
-	input.processEvent(inputEvent{Type: evKey, Code: keyVolumeUp, Value: 1})
+	// Standalone volume press -> ShortcutVolumeUp
+	input.processEvent(evKeyPress(keyVolumeUp))
+	input.processEvent(evKeyRelease(keyVolumeUp))
+	// Menu held + volume press -> ShortcutBrightnessUp (no ShortcutMenu on release)
+	input.processEvent(evKeyPress(keyMenu))
+	input.processEvent(evKeyPress(keyVolumeUp))
+	input.processEvent(evKeyRelease(keyMenu))
+	input.processEvent(evKeyRelease(keyVolumeUp))
 
 	// While Menu is held, RetroPad buttons are suppressed from State().
-	input.processEvent(inputEvent{Type: evKey, Code: 45, Value: 1}) // KEY_X -> A
+	input.processEvent(evKeyPress(keyMenu))
+	input.processEvent(evKeyPress(45)) // KEY_X -> A, the pause shortcut
 	input.Publish()
 	if got := input.State(); got != 0 {
 		t.Errorf("expected State() == 0 while ActionMenu held, got %#x", got)
@@ -26,18 +80,19 @@ func TestInputServiceHotkeys(t *testing.T) {
 		t.Errorf("expected RawState() to have ActionMenu and A set, got %#x", raw)
 	}
 
-	// Releasing Menu after chord restores RetroPad State() and does NOT emit HotkeyMenu.
-	input.processEvent(inputEvent{Type: evKey, Code: keyMenu, Value: 0})
+	// Releasing Menu after chord restores RetroPad State() and does NOT emit ShortcutMenu.
+	input.processEvent(evKeyRelease(keyMenu))
+	input.processEvent(evKeyRelease(45))
 	input.Publish()
-	if got := input.State(); got != (1 << DeviceIDJoypadA) {
-		t.Errorf("expected State() == %#x after ActionMenu release, got %#x", 1<<DeviceIDJoypadA, got)
+	if got := input.State(); got != 0 {
+		t.Errorf("expected State() == 0 after all releases, got %#x", got)
 	}
 
-	// Standalone Menu press + release -> HotkeyMenu on release.
-	input.processEvent(inputEvent{Type: evKey, Code: keyMenu, Value: 1})
-	input.processEvent(inputEvent{Type: evKey, Code: keyMenu, Value: 0})
+	// Standalone Menu press + release -> ShortcutMenu on release.
+	input.processEvent(evKeyPress(keyMenu))
+	input.processEvent(evKeyRelease(keyMenu))
 
-	want := []HotkeyEvent{HotkeyVolumeUp, HotkeyBrightnessUp, HotkeyMenu}
+	want := []ShortcutAction{ShortcutVolumeUp, ShortcutBrightnessUp, ShortcutPause, ShortcutMenu}
 	for _, w := range want {
 		select {
 		case ev := <-input.Events():
@@ -53,5 +108,158 @@ func TestInputServiceHotkeys(t *testing.T) {
 	case extra := <-input.Events():
 		t.Fatalf("unexpected extra event: %v", extra)
 	default:
+	}
+}
+
+// TestMenuChordsNeverOpenMenu covers the regression where releasing Menu after
+// a shortcut used to open it, including when Menu was pressed last.
+func TestMenuChordsNeverOpenMenu(t *testing.T) {
+	const (
+		keyR1     = 18  // KEY_E -> R1 (BTN_TR is 311)
+		keyL1     = 16  // KEY_Q -> L1 (BTN_TL is 310)
+		keyR2     = 313 // BTN_TR2
+		keyL2     = 312 // BTN_TL2
+		keyDPadUp = 103 // KEY_UP
+		keyDPadDn = 108 // KEY_DOWN
+		keyFaceX  = 45  // KEY_X -> A
+		keyFaceZ  = 44  // KEY_Z -> B
+		keyFaceA  = 30  // KEY_A -> Y
+	)
+	tests := []struct {
+		name string
+		seq  []inputEvent
+		want []ShortcutAction
+	}{
+		{
+			name: "menu alone opens",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyRelease(keyMenu)},
+			want: []ShortcutAction{ShortcutMenu},
+		},
+		{
+			name: "menu held then R1 is a fast-forward hold",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyPress(keyR1), evKeyRelease(keyMenu), evKeyRelease(keyR1)},
+		},
+		{
+			name: "R1 held then menu is a fast-forward chord",
+			seq:  []inputEvent{evKeyPress(keyR1), evKeyPress(keyMenu), evKeyRelease(keyMenu), evKeyRelease(keyR1)},
+		},
+		{
+			name: "menu then L1 rewind",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyPress(keyL1), evKeyRelease(keyL1), evKeyRelease(keyMenu)},
+		},
+		{
+			name: "menu+R2 saves",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyPress(keyR2), evKeyRelease(keyR2), evKeyRelease(keyMenu)},
+			want: []ShortcutAction{ShortcutSaveState},
+		},
+		{
+			name: "menu+L2 loads",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyPress(keyL2), evKeyRelease(keyL2), evKeyRelease(keyMenu)},
+			want: []ShortcutAction{ShortcutLoadState},
+		},
+		{
+			name: "menu+down next slot",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyPress(keyDPadDn), evKeyRelease(keyDPadDn), evKeyRelease(keyMenu)},
+			want: []ShortcutAction{ShortcutNextSaveSlot},
+		},
+		{
+			name: "menu+up previous slot",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyPress(keyDPadUp), evKeyRelease(keyDPadUp), evKeyRelease(keyMenu)},
+			want: []ShortcutAction{ShortcutPrevSaveSlot},
+		},
+		{
+			name: "menu+Y toggles fps",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyPress(keyFaceA), evKeyRelease(keyFaceA), evKeyRelease(keyMenu)},
+			want: []ShortcutAction{ShortcutToggleFPS},
+		},
+		{
+			name: "menu+A pauses",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyPress(keyFaceX), evKeyRelease(keyFaceX), evKeyRelease(keyMenu)},
+			want: []ShortcutAction{ShortcutPause},
+		},
+		{
+			name: "menu+B screenshots",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyPress(keyFaceZ), evKeyRelease(keyFaceZ), evKeyRelease(keyMenu)},
+			want: []ShortcutAction{ShortcutScreenshot},
+		},
+		{
+			name: "menu+unbound button still suppresses menu",
+			seq:  []inputEvent{evKeyPress(keyMenu), evKeyPress(315), evKeyRelease(315), evKeyRelease(keyMenu)},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := NewInputService()
+			defer func() { _ = input.Close() }()
+			for _, ev := range tt.seq {
+				input.processEvent(ev)
+			}
+			got := drainShortcuts(input)
+			if len(got) != len(tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Fatalf("got %v, want %v", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// TestDesktopShortcutChords exercises the desktop mask transition path the
+// same way Poll feeds it, including Menu pressed last.
+func TestDesktopShortcutChords(t *testing.T) {
+	const (
+		menu = 1 << ActionMenu
+		r1   = 1 << DeviceIDJoypadR
+		r2   = 1 << DeviceIDJoypadR2
+	)
+	tests := []struct {
+		name  string
+		masks []uint32
+		want  []ShortcutAction
+	}{
+		{"menu alone", []uint32{menu, 0}, []ShortcutAction{ShortcutMenu}},
+		{"R1 held then menu", []uint32{r1, r1 | menu, r1, 0}, nil},
+		{"menu then R1", []uint32{menu, menu | r1, 0, 0}, nil},
+		{"menu then R2 saves", []uint32{menu, menu | r2, menu, 0}, []ShortcutAction{ShortcutSaveState}},
+		{"R2 held then menu fires nothing", []uint32{r2, r2 | menu, r2, 0}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := NewInputService()
+			defer func() { _ = input.Close() }()
+			var prev uint32
+			for _, raw := range tt.masks {
+				prev = input.pollMask(prev, raw)
+			}
+			got := drainShortcuts(input)
+			if len(got) != len(tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Fatalf("got %v, want %v", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestVolumeRepeat(t *testing.T) {
+	input := NewInputService()
+	defer func() { _ = input.Close() }()
+
+	input.processEvent(evKeyPress(keyVolumeDown))
+	// A held volume key repeats its action through the evdev repeat events.
+	input.processEvent(inputEvent{Type: evKey, Code: keyVolumeDown, Value: 2})
+	input.processEvent(evKeyRelease(keyVolumeDown))
+
+	want := []ShortcutAction{ShortcutVolumeDown, ShortcutVolumeDown}
+	got := drainShortcuts(input)
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

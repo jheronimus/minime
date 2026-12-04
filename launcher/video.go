@@ -216,6 +216,22 @@ func (q *frameQueue) Take() (Frame, bool) {
 	return q.slots[q.held], true
 }
 
+// Capture returns a private copy of the frame the presenter is showing. Used
+// by the screenshot action, which must not race the producer reusing a slot.
+func (q *frameQueue) Capture() (Frame, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.held < 0 {
+		return Frame{}, false
+	}
+	f := q.slots[q.held]
+	n := f.Width * f.Height * 4
+	if f.Width <= 0 || f.Height <= 0 || len(f.RGBA) < n {
+		return Frame{}, false
+	}
+	return Frame{Width: f.Width, Height: f.Height, RGBA: append([]byte(nil), f.RGBA[:n]...)}, true
+}
+
 // FrameRenderer handles drawing video frames to the Ebitengine screen with aspect-fit scaling.
 type FrameRenderer struct {
 	cachedImage *ebiten.Image
