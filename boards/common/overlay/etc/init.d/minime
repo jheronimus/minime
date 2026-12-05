@@ -4,12 +4,23 @@
 
 description="Minime Launcher"
 
+# shellcheck source=../../../scripts/init-timing.sh
+. /usr/share/minime/scripts/init-timing.sh
+
+start() {
+	minime_timed_action start minime_start_impl
+}
+
+stop() {
+	minime_timed_action stop minime_stop_impl
+}
+
 depend() {
 	need localmount udev
 	after fb-unblank
 }
 
-start() {
+minime_start_impl() {
 	ebegin "Starting Minime"
 
 	dmesg -n 1 2>/dev/null || true
@@ -44,7 +55,7 @@ start() {
 	eend 0
 }
 
-stop() {
+minime_stop_impl() {
 	ebegin "Stopping Minime"
 
 	if [ -f /run/minime.pid ]; then

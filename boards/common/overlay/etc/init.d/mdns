@@ -9,6 +9,17 @@
 
 description="Minime mDNS (mdnsd)"
 
+# shellcheck source=../../../scripts/init-timing.sh
+. /usr/share/minime/scripts/init-timing.sh
+
+start() {
+	minime_timed_action start minime_start_impl
+}
+
+stop() {
+	minime_timed_action stop minime_stop_impl
+}
+
 command="/usr/sbin/mdnsd"
 # start-stop-daemon's --make-pidfile owns the pidfile; no -p needed.
 command_args="-n -s -H minime"
@@ -18,7 +29,7 @@ depend() {
 	need localmount
 }
 
-start() {
+minime_start_impl() {
 	ebegin "Starting mDNS (mdnsd)"
 	if [ ! -x "${command}" ]; then
 		eend 1 "mdnsd not installed"
@@ -29,7 +40,7 @@ start() {
 	eend $?
 }
 
-stop() {
+minime_stop_impl() {
 	ebegin "Stopping mDNS (mdnsd)"
 	start-stop-daemon --stop --pidfile "$pidfile" --exec "$command"
 	eend $?

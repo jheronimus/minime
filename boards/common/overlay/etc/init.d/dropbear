@@ -7,6 +7,17 @@
 
 description="SSH server (dropbear)"
 
+# shellcheck source=../../../scripts/init-timing.sh
+. /usr/share/minime/scripts/init-timing.sh
+
+start() {
+	minime_timed_action start minime_start_impl
+}
+
+stop() {
+	minime_timed_action stop minime_stop_impl
+}
+
 DB_PIDFILE="/run/dropbear.pid"
 DB_HOSTKEY_DIR="/mnt/sdcard/.minime/config/ssh"
 DB_HOSTKEY="${DB_HOSTKEY_DIR}/dropbear_host_key"
@@ -29,7 +40,7 @@ keygen() {
 	chmod 600 "${DB_HOSTKEY}" 2>/dev/null || true
 }
 
-start() {
+minime_start_impl() {
 	if [ -f "${DB_DISABLED}" ]; then
 		einfo "dropbear disabled by user"
 		return 0
@@ -54,7 +65,7 @@ start() {
 	eend $?
 }
 
-stop() {
+minime_stop_impl() {
 	ebegin "Stopping dropbear"
 	if [ -f "${DB_PIDFILE}" ]; then
 		start-stop-daemon -K -q -p "${DB_PIDFILE}" 2>/dev/null || true

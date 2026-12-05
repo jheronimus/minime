@@ -16,6 +16,17 @@
 
 description="Persistent per-boot logger + thermal monitor"
 
+# shellcheck source=../../../scripts/init-timing.sh
+. /usr/share/minime/scripts/init-timing.sh
+
+start() {
+	minime_timed_action start minime_start_impl
+}
+
+stop() {
+	minime_timed_action stop minime_stop_impl
+}
+
 LOGS_DIR="/mnt/sdcard/.minime/logs"
 WORKER_PIDFILE="/run/logger.pid"
 SYSLOG_PIDFILE="/run/logger-syslog.pid"
@@ -48,7 +59,7 @@ prune_old_logs() {
 	sync
 }
 
-start() {
+minime_start_impl() {
 	ebegin "Starting persistent logger"
 
 	[ -d /mnt/sdcard ] || {
@@ -204,7 +215,7 @@ THERMAL_EOF
 	eend 0
 }
 
-stop() {
+minime_stop_impl() {
 	ebegin "Stopping persistent logger"
 
 	if [ -f "${WORKER_PIDFILE}" ]; then

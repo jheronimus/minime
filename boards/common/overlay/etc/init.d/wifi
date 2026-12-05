@@ -7,6 +7,17 @@
 
 description="Wi-Fi service (iwd)"
 
+# shellcheck source=../../../scripts/init-timing.sh
+. /usr/share/minime/scripts/init-timing.sh
+
+start() {
+	minime_timed_action start minime_start_impl
+}
+
+stop() {
+	minime_timed_action stop minime_stop_impl
+}
+
 # --- Configuration ---
 wifi_interface="wlan0"
 iwd_state_dir="/mnt/sdcard/.minime/config/iwd"
@@ -104,7 +115,7 @@ depend() {
 	after fb-unblank minime
 }
 
-start() {
+minime_start_impl() {
 	ebegin "Starting Wi-Fi (iwd)"
 
 	if ! check_wifi_hardware; then
@@ -128,7 +139,7 @@ start() {
 	eend 0
 }
 
-stop() {
+minime_stop_impl() {
 	ebegin "Stopping Wi-Fi"
 	start-stop-daemon -K -q -p "${iwd_pidfile}" 2>/dev/null || true
 	rm -f "${iwd_pidfile}"

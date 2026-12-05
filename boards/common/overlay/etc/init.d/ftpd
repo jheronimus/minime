@@ -4,6 +4,17 @@
 
 description="FTP daemon"
 
+# shellcheck source=../../../scripts/init-timing.sh
+. /usr/share/minime/scripts/init-timing.sh
+
+start() {
+	minime_timed_action start minime_start_impl
+}
+
+stop() {
+	minime_timed_action stop minime_stop_impl
+}
+
 command="$(command -v tcpsvd 2>/dev/null || echo /usr/sbin/tcpsvd)"
 command_args="-vE 0.0.0.0 21 /usr/sbin/ftpd -A -w /mnt/"
 pidfile="/run/ftpd.pid"
@@ -12,14 +23,14 @@ depend() {
 	need localmount
 }
 
-start() {
+minime_start_impl() {
 	ebegin "Starting ftpd"
 	start-stop-daemon --start --background --make-pidfile \
 		--pidfile "$pidfile" --exec "$command" -- $command_args
 	eend $?
 }
 
-stop() {
+minime_stop_impl() {
 	ebegin "Stopping ftpd"
 	start-stop-daemon --stop --pidfile "$pidfile" --exec "$command"
 	eend $?
