@@ -82,7 +82,7 @@ if [ -f "${MINIME_ROOT}/boards/common/initramfs-init.sh" ]; then
 	chmod +x "${INITRD_STAGE}/init"
 fi
 
-(cd "${INITRD_STAGE}" && find . | cpio -H newc -o >"${BINARIES_DIR}/initramfs.img")
+(cd "${INITRD_STAGE}" && find . | cpio -H newc -o | lz4 -l -1 >"${BINARIES_DIR}/initramfs.img")
 rm -rf "${INITRD_STAGE}"
 
 echo "erofs stage complete for ${BOARD}."
