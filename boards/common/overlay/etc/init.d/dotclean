@@ -12,6 +12,17 @@
 
 description="Remove macOS dot files from mounted cards"
 
+# shellcheck source=../../../scripts/init-timing.sh
+. /usr/share/minime/scripts/init-timing.sh
+
+start() {
+	minime_timed_action start minime_start_impl
+}
+
+stop() {
+	minime_timed_action stop minime_stop_impl
+}
+
 PID_FILE="/run/dotclean.pid"
 
 depend() {
@@ -19,7 +30,7 @@ depend() {
 	before minime
 }
 
-start() {
+minime_start_impl() {
 	ebegin "Starting dotclean (background)"
 
 	# Only bother if at least one card is mounted under /mnt.
@@ -57,7 +68,7 @@ start() {
 	eend 0
 }
 
-stop() {
+minime_stop_impl() {
 	ebegin "Stopping dotclean"
 	if [ -f "${PID_FILE}" ]; then
 		kill "$(cat "${PID_FILE}" 2>/dev/null)" 2>/dev/null || true

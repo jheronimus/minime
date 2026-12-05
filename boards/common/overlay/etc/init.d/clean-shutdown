@@ -4,7 +4,14 @@
 
 description="Mark the system card clean before shutdown"
 
+# shellcheck source=../../../scripts/init-timing.sh
+. /usr/share/minime/scripts/init-timing.sh
+
 start() {
+	minime_timed_action start minime_start_impl
+}
+
+minime_start_impl() {
 	if [ ! -d /mnt/sdcard/.minime ]; then
 		eerror "system card is not mounted"
 		return 1
