@@ -15,23 +15,26 @@ for max_bl in /sys/class/backlight/*/max_brightness; do
 	fi
 done
 
-BOOTSPLASH_PID=""
 CARD_DEV=""
 BOOT_LOG_DIR="/mnt/sdcard"
-
-log_console() {
-	:
-}
+CHECKED_FSCK_DEVICES=""
+CLEAN_SHUTDOWN=0
 
 log_card() {
 	if [ -w "${BOOT_LOG_DIR}" ] 2>/dev/null; then
 		echo "[INITRAMFS $(date -u +'%T' 2>/dev/null || date 2>/dev/null || true)] $*" >>"${BOOT_LOG_DIR}/boot.log" 2>/dev/null || true
-		sync 2>/dev/null || true
 	fi
 }
 
 run_fat_fsck() {
-	/sbin/fsck.fat -a "$CARD_DEV" >/dev/null 2>&1
+	case " ${CHECKED_FSCK_DEVICES} " in
+	*" $1 "*)
+		FSCK_RC=0
+		return 0
+		;;
+	esac
+	CHECKED_FSCK_DEVICES="${CHECKED_FSCK_DEVICES} $1"
+	/sbin/fsck.fat -a "$1" >/dev/null 2>&1
 	FSCK_RC=$?
 }
 
@@ -45,17 +48,72 @@ finish_card_mount() {
 		return 1
 	}
 
-	case "$FSCK_RC" in
-	0 | 1)
-		log_card "[INITRAMFS] FAT fsck completed (exit $FSCK_RC)"
-		;;
-	*)
-		log_card "[INITRAMFS] WARNING: FAT fsck exited with code $FSCK_RC"
-		;;
-	esac
+	if [ "$CLEAN_SHUTDOWN" -eq 1 ]; then
+		if ! rm -f /mnt/sdcard/.minime/.clean-shutdown 2>/dev/null ||
+			[ -e /mnt/sdcard/.minime/.clean-shutdown ]; then
+			log_card "[INITRAMFS] WARNING: failed to remove clean-shutdown marker; checking FAT filesystem"
+			sync
+			umount /mnt/sdcard 2>/dev/null || {
+				log_card "ERROR: failed to unmount $CARD_DEV before fsck"
+				exec sh
+			}
+			CLEAN_SHUTDOWN=0
+			run_fat_fsck "$CARD_DEV"
+			if finish_card_mount; then
+				return 0
+			fi
+			return 1
+		fi
+		sync
+		log_card "[INITRAMFS] FAT fsck skipped after clean shutdown"
+	else
+		case "$FSCK_RC" in
+		0 | 1)
+			log_card "[INITRAMFS] FAT fsck completed (exit $FSCK_RC)"
+			;;
+		*)
+			log_card "[INITRAMFS] WARNING: FAT fsck exited with code $FSCK_RC"
+			;;
+		esac
+	fi
 	rm -f /mnt/sdcard/FSCK*.REC /mnt/sdcard/fsck*.rec 2>/dev/null || true
 	log_card "[INITRAMFS] Mounted MINIME FAT partition on $CARD_DEV"
 
+	return 0
+}
+
+try_system_card() {
+	CARD_DEV=""
+	CANDIDATE_DEV="$1"
+	if ! mount -t vfat -o ro "$CANDIDATE_DEV" /mnt/sdcard 2>/dev/null; then
+		return 1
+	fi
+	if [ ! -f /mnt/sdcard/.minime/system ]; then
+		umount /mnt/sdcard 2>/dev/null || true
+		return 1
+	fi
+
+	CARD_DEV="$CANDIDATE_DEV"
+	CLEAN_SHUTDOWN=0
+	if [ -f /mnt/sdcard/.minime/.clean-shutdown ]; then
+		CLEAN_SHUTDOWN=1
+	fi
+	umount /mnt/sdcard 2>/dev/null || {
+		log_card "ERROR: failed to unmount $CARD_DEV before fsck"
+		exec sh
+	}
+
+	if [ "$CLEAN_SHUTDOWN" -eq 1 ]; then
+		FSCK_RC=0
+	else
+		log_card "[INITRAMFS] Checking FAT filesystem on $CARD_DEV..."
+		run_fat_fsck "$CARD_DEV"
+	fi
+
+	if ! finish_card_mount; then
+		CARD_DEV=""
+		return 1
+	fi
 	return 0
 }
 
@@ -81,46 +139,19 @@ bootdev_card() {
 }
 
 # Wait for Linux to enumerate SD/eMMC devices and mount the partition.
-log_console "Waiting for block devices..."
 BOOT_DEV="$(bootdev_card 2>/dev/null || true)"
+BOOT_DEV_TRIED=0
 for _i in 1 2 3 4 5 6 7 8 9 10; do
-	if [ -n "$BOOT_DEV" ] && [ -b "$BOOT_DEV" ]; then
-		CARD_DEV="$BOOT_DEV"
-		log_console "Checking boot FAT filesystem on $CARD_DEV..."
-		run_fat_fsck
-		finish_card_mount && break
-		CARD_DEV=""
-		BOOT_DEV=""
+	if [ -n "$BOOT_DEV" ] && [ "$BOOT_DEV_TRIED" -eq 0 ] && [ -b "$BOOT_DEV" ]; then
+		BOOT_DEV_TRIED=1
+		if try_system_card "$BOOT_DEV"; then
+			break
+		fi
 	fi
 	for dev in /dev/mmcblk*p1 /dev/vd*1 /dev/sd*1; do
 		[ -b "$dev" ] || continue
-		card_label="$(blkid -s LABEL -o value "$dev" 2>/dev/null || true)"
-		if [ "$card_label" = "minime" ]; then
-			CARD_DEV="$dev"
-			log_console "Checking FAT filesystem ($card_label) on $CARD_DEV..."
-			run_fat_fsck
-			finish_card_mount && break
-			CARD_DEV=""
-			continue
-		fi
-
-		# BusyBox builds without usable blkid support fall back to the original
-		# marker-based probe, then fsck the identified partition before remounting.
-		if mount -t vfat "$dev" /mnt/sdcard 2>/dev/null; then
-			if [ -f /mnt/sdcard/.minime/system ]; then
-				CARD_DEV="$dev"
-				log_card "[INITRAMFS] Found MINIME FAT partition on $CARD_DEV; checking filesystem..."
-				umount /mnt/sdcard 2>/dev/null || {
-					log_card "ERROR: failed to unmount $CARD_DEV before fsck"
-					exec sh
-				}
-				run_fat_fsck
-				finish_card_mount && break
-				CARD_DEV=""
-				continue
-			fi
-			umount /mnt/sdcard 2>/dev/null || true
-		fi
+		[ "$dev" = "$BOOT_DEV" ] && continue
+		try_system_card "$dev" && break
 	done
 	[ -n "$CARD_DEV" ] && break
 	sleep 1
@@ -143,7 +174,10 @@ for dev in /dev/mmcblk*p1 /dev/vd*1 /dev/sd*1; do
 	[ -b "$dev" ] || continue
 	[ "$dev" = "$CARD_DEV" ] && continue
 	[ "$(blkid -s LABEL -o value "$dev" 2>/dev/null)" = "roms" ] || continue
-	/sbin/fsck.fat -a "$dev" >/dev/null 2>&1 || true
+	if [ "$CLEAN_SHUTDOWN" -eq 0 ]; then
+		log_card "[INITRAMFS] Checking data-card FAT filesystem on $dev..."
+		run_fat_fsck "$dev"
+	fi
 	if mount -t vfat "$dev" /mnt/sdcard2 2>/dev/null; then
 		DATA_CARD_DEV="$dev"
 		mkdir -p /mnt/sdcard2/roms /mnt/sdcard2/bios /mnt/sdcard2/saves
@@ -196,8 +230,7 @@ fi
 # Grow partition 1 and recreate FAT32 at full card size.
 # FAT32 cannot be grown in place reliably (fatresize has geometry bugs), so on
 # first boot we stage the seeded FAT contents into RAM, wipe the partition with
-# mkfs.vfat at its full resized size, and restore the contents. This mirrors
-# the approach used by EmuELEC, dArkOS, and similar single-FAT32 firmware.
+# mkfs.vfat at its full resized size, and restore the contents.
 if [ -f /mnt/sdcard/.minime/config/first_boot_expand ]; then
 	log_card "[INITRAMFS] Expanding SD card on $CARD_DEV..."
 	DISK_DEV="${CARD_DEV%p1}"
@@ -356,11 +389,6 @@ if [ ! -x /mnt/system/sbin/init ]; then
 	log_card "ERROR: /mnt/system/sbin/init is missing or not executable"
 	ls -la /mnt/system/sbin/init 2>&1 || true
 	exec sh
-fi
-
-if [ -n "$BOOTSPLASH_PID" ]; then
-	kill "$BOOTSPLASH_PID" 2>/dev/null || true
-	wait "$BOOTSPLASH_PID" 2>/dev/null || true
 fi
 
 log_card "[INITRAMFS] Moving mounts and switching root to /mnt/system..."
