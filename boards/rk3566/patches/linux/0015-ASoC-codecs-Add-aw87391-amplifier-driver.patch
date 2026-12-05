@@ -37,9 +37,9 @@ index 061791e61907..75f727854057 100644
 +	  sound quality, which is a new high efficiency, low
 +	  noise, constant large volume, 6th Smart K audio amplifier.
 +
- config SND_SOC_AW88399
- 	tristate "Soc Audio for awinic aw88399"
- 	depends on I2C
+ config SND_SOC_AW88399_LIB
+ 	tristate
+ 	select SND_SOC_AW88395_LIB
 diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
 index d687d4f74363..0d6a66408ddf 100644
 --- a/sound/soc/codecs/Makefile

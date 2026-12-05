@@ -10,7 +10,7 @@ set -eu
 
 MINIME_ROOT="${MINIME_ROOT:-$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)}"
 ALPINE_PKG_CACHE="${ALPINE_PKG_CACHE:-${TMPDIR:-/tmp}/alpine-apkindex}"
-BRANCH="${ALPINE_BRANCH:-v3.24}"
+BRANCH="${ALPINE_BRANCH:-v3.25}"
 ARCH="${ALPINE_ARCH:-aarch64}"
 REPOS="${ALPINE_REPOS:-main community}"
 MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"

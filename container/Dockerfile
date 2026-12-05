@@ -18,12 +18,12 @@
 # The --platform is always linux/arm64: the target is aarch64 and the build
 # tools are run natively inside the container.
 
-FROM --platform=linux/arm64 docker.io/library/alpine:3.24.2
+FROM --platform=linux/arm64 docker.io/library/alpine:3.25.0
 
 # aarch64-native main + community repos only. bsdtar is provided by
-# libarchive-tools on Alpine 3.24 (no top-level bsdtar package).
-RUN echo "http://dl-cdn.alpinelinux.org/alpine/v3.24/main"      > /etc/apk/repositories && \
-	echo "http://dl-cdn.alpinelinux.org/alpine/v3.24/community" >> /etc/apk/repositories
+# libarchive-tools on Alpine 3.25 (no top-level bsdtar package).
+RUN echo "http://dl-cdn.alpinelinux.org/alpine/v3.25/main"      > /etc/apk/repositories && \
+	echo "http://dl-cdn.alpinelinux.org/alpine/v3.25/community" >> /etc/apk/repositories
 
 # Each package on its own line so apk names the exact missing one on failure.
 # musl-dev below is the native aarch64 musl headers, and binutils/gcc are the

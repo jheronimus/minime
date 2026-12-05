@@ -28,7 +28,7 @@ index c4c74b82ed21..6c76ebbf76e3 100644
  	}
  
 -	if (hci_conn_ssp_enabled(conn) &&
--	    !test_bit(HCI_CONN_ENCRYPT, &conn->flags))
+-	    !test_bit(HCI_CONN_ENCRYPT, conn->flags))
 +	/* If Secure Simple Pairing is not enabled, then legacy connection
 +	 * setup is used and no encryption or key sizes can be enforced.
 +	 */

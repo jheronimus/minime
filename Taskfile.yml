@@ -18,6 +18,13 @@ tasks:
     cmds:
       - ./scripts/build.sh --board {{.BOARD}}
 
+  bootloader:
+    desc: Build and stage board bootloader blobs (BOARD=h700|rk3566, UBOOT_VERSION=...)
+    vars:
+      BOARD: '{{.BOARD | default .DEFAULT_BOARD}}'
+    cmds:
+      - ./scripts/build-bootloader.sh {{.BOARD}}{{if .UBOOT_VERSION}} {{.UBOOT_VERSION}}{{end}}
+
   clean:
     desc: Remove release and per-board build outputs (BOARD=h700|rk3566)
     vars:
@@ -157,6 +164,7 @@ tasks:
         set -eu
         shellcheck -s sh \
           scripts/build.sh \
+          scripts/build-bootloader.sh \
           scripts/build-launcher.sh \
           scripts/build-components.sh \
           scripts/build-erofs.sh \

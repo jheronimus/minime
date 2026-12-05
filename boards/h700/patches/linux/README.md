@@ -1,9 +1,21 @@
 # Linux Kernel Patches for H700 Handhelds
 
-These patches are applied to the mainline Linux kernel (dynamically resolved to `7.1.x`) during both the Alpine and Buildroot compilation processes.
+These patches are applied to the mainline Linux kernel (pinned to `7.3.7` by `aports/tinykernel/APKBUILD`) during both the Alpine and Buildroot compilation processes.
 
 ## Source Reference
 The hardware and board support patches are sourced from the **[ROCKNIX/distribution](https://github.com/ROCKNIX/distribution)** project.
+
+## 7.3.x Audit
+All patches in this directory apply to the 7.3.7 tarball strictly (fuzz 0).
+`0005`, `0006` and the old `0008`/`0009` PWM pair were re-synced from
+ROCKNIX's current H700 series: the HDMI-LCD series dropped its now-mainlined
+SRAM binding hunk and two stale contexts were rebased; `0006` was rebased for
+the moved comment block; and the PWM work is the v8 mainline submission
+(`pwm-sun8i.c`, `CONFIG_PWM_SUN8I`) replacing the out-of-tree `pwm-sun20i.c`
+driver plus its separate DTS node. ROCKNIX's suspend/power, second-SD, RTC and
+UART5/RGB-LED patches are imported as `0026`–`0038`; only the Rocknix joypad,
+force-feedback and dt-id patches are omitted. See the
+[manifest](../../../kernel-patch-manifest).
 
 ### Upstream Build System References
 For future audits, the following upstream files define how kernel patches are mapped, versioned, and applied:
