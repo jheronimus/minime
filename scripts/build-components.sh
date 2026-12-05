@@ -277,7 +277,7 @@ apply_overlays() {
 	fi
 
 	mkdir -p "${ALPINE_ROOTFS_DIR}/usr/share/minime/scripts"
-	for s in device.sh log-boot.sh collect-diagnostics.sh audio.sh; do
+	for s in device.sh log-boot.sh init-timing.sh collect-diagnostics.sh audio.sh; do
 		if [ -f "${COMMON_DIR}/scripts/${s}" ]; then
 			install -m 0755 "${COMMON_DIR}/scripts/${s}" \
 				"${ALPINE_ROOTFS_DIR}/usr/share/minime/scripts/"
