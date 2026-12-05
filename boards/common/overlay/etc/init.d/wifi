@@ -26,13 +26,6 @@ log_boot() {
 	/usr/share/minime/scripts/log-boot.sh WIFI "$@" 2>/dev/null || true
 }
 
-start_dbus() {
-	[ -d /run/dbus ] || mkdir -p /run/dbus
-	if ! pgrep -f "dbus-daemon --system" >/dev/null 2>&1; then
-		dbus-daemon --system 2>/dev/null || true
-	fi
-}
-
 write_profile() {
 	ssid="$1"
 	psk="$2"
@@ -107,7 +100,7 @@ log_failure_diagnostics() {
 # --- OpenRC service ---
 
 depend() {
-	need localmount modules
+	need localmount modules dbus
 	after fb-unblank minime
 }
 
@@ -119,8 +112,6 @@ start() {
 		eend 1 "no ${wifi_interface} interface found"
 		return 1
 	fi
-
-	start_dbus
 
 	mkdir -p "${iwd_state_dir}"
 	seed_iwd_profiles
@@ -134,23 +125,13 @@ start() {
 		eend 1 "iwd failed to start"
 		return 1
 	fi
-
-	if command -v ntpd >/dev/null 2>&1; then
-		killall ntpd 2>/dev/null || true
-		ntpd -p pool.ntp.org
-	fi
-
 	eend 0
 }
 
 stop() {
 	ebegin "Stopping Wi-Fi"
-	if [ -f "${iwd_pidfile}" ]; then
-		kill "$(cat "${iwd_pidfile}")" >/dev/null 2>&1 || true
-		rm -f "${iwd_pidfile}"
-	fi
-	ip link set "${wifi_interface}" down >/dev/null 2>&1 || true
-	eend 0
+	start-stop-daemon -K -q -p "${iwd_pidfile}" 2>/dev/null || true
+	rm -f "${iwd_pidfile}"
 }
 
 reload() {
