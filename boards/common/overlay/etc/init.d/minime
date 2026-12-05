@@ -26,8 +26,10 @@ start() {
 	export XDG_RUNTIME_DIR=/run
 	export PATH="/mnt/sdcard/.ui/bin:/usr/bin:/bin:/sbin:/usr/sbin:${PATH:-}"
 
+	# Run the system binary, unless a newer one was dropped on the card: dev
+	# builds and on-device tests live there, while updates replace the image.
 	BIN="/mnt/sdcard/minime"
-	if [ ! -x "$BIN" ] && [ -x "/usr/bin/minime" ]; then
+	if [ ! -x "$BIN" ] || { [ -x "/usr/bin/minime" ] && [ "/usr/bin/minime" -nt "$BIN" ]; }; then
 		BIN="/usr/bin/minime"
 	fi
 

@@ -512,9 +512,19 @@ func (s *Scraper) Nudge() {
 	}
 }
 
-// ssJobKey identifies a game within the queue.
+// ssJobKey identifies a game within the queue. The card is part of the key:
+// the same title can exist on both cards.
 func ssJobKey(g GameEntry) string {
-	return g.System + "\x00" + g.Title
+	return g.Root + "\x00" + g.System + "\x00" + g.Title
+}
+
+// romsDirFor resolves the ROM root a game belongs to. Art is always written
+// next to the ROMs it belongs to, on that game's card.
+func (s *Scraper) romsDirFor(g GameEntry) string {
+	if g.Root != "" {
+		return filepath.Join(g.Root, "roms")
+	}
+	return s.romsDir
 }
 
 func (s *Scraper) run() {
@@ -621,15 +631,16 @@ func (s *Scraper) next() (ssJob, bool) {
 // isn't inside a negative-cache window. A screenshot alone is not complete:
 // libraries scraped by older builds get one backfill lookup for the wheel.
 func (s *Scraper) needsArt(g GameEntry) bool {
-	bg := anyPathExists(artBgPaths(s.romsDir, g.System, g.Title))
-	logo := anyPathExists(artLogoPaths(s.romsDir, g.System, g.Title))
+	romsDir := s.romsDirFor(g)
+	bg := anyPathExists(artBgPaths(romsDir, g.System, g.Title))
+	logo := anyPathExists(artLogoPaths(romsDir, g.System, g.Title))
 	if bg && logo {
 		return false
 	}
-	if (bg || logo) && fileExists(ssScrapedPath(s.romsDir, g.System, g.Title)) {
+	if (bg || logo) && fileExists(ssScrapedPath(romsDir, g.System, g.Title)) {
 		return false
 	}
-	marker := ssMissingPath(s.romsDir, g.System, g.Title)
+	marker := ssMissingPath(romsDir, g.System, g.Title)
 	if fi, err := os.Stat(marker); err == nil {
 		data, _ := os.ReadFile(marker)
 		if strings.HasPrefix(string(data), ssMarkerVersion+"\n") {
@@ -696,7 +707,7 @@ func (s *Scraper) scrapeOne(g GameEntry) error {
 		return ErrNotFound
 	}
 
-	dir := ssMediaDir(s.romsDir, g.System)
+	dir := ssMediaDir(s.romsDirFor(g), g.System)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("screenscraper: creating media dir: %w", err)
 	}
@@ -764,21 +775,23 @@ func (s *Scraper) sleep(d time.Duration) {
 // markMissing records the negative-cache marker for a game the API has no
 // data for, so it isn't retried on every rescan.
 func (s *Scraper) markMissing(g GameEntry) {
-	if err := os.MkdirAll(ssMediaDir(s.romsDir, g.System), 0755); err != nil {
+	romsDir := s.romsDirFor(g)
+	if err := os.MkdirAll(ssMediaDir(romsDir, g.System), 0755); err != nil {
 		return
 	}
 	stamp := time.Now().Format(time.RFC3339)
-	_ = os.WriteFile(ssMissingPath(s.romsDir, g.System, g.Title), []byte(ssMarkerVersion+"\n"+stamp+"\n"), 0644)
+	_ = os.WriteFile(ssMissingPath(romsDir, g.System, g.Title), []byte(ssMarkerVersion+"\n"+stamp+"\n"), 0644)
 }
 
 // markScraped records that the API answered for a game, independent of
 // whether it carried both artwork layers.
 func (s *Scraper) markScraped(g GameEntry) {
-	if err := os.MkdirAll(ssMediaDir(s.romsDir, g.System), 0755); err != nil {
+	romsDir := s.romsDirFor(g)
+	if err := os.MkdirAll(ssMediaDir(romsDir, g.System), 0755); err != nil {
 		return
 	}
 	stamp := time.Now().Format(time.RFC3339)
-	_ = os.WriteFile(ssScrapedPath(s.romsDir, g.System, g.Title), []byte(stamp+"\n"), 0644)
+	_ = os.WriteFile(ssScrapedPath(romsDir, g.System, g.Title), []byte(stamp+"\n"), 0644)
 }
 
 // report surfaces a rare scraping event in the browser status bar.

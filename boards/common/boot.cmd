@@ -8,6 +8,11 @@ if test -n "${devtype}" -a -n "${devnum}" -a -n "${distro_bootpart}"; then
 	setenv bootdevnum "${devnum}:${distro_bootpart}"
 fi
 
+# Tell the initramfs which partition we booted from. A second card can also be
+# labelled "minime" (a foreign system card), so the label alone cannot tell the
+# boot card from the data card.
+setenv bootargs "${bootargs} minime.bootdev=${bootdevnum}"
+
 if test -z "${ramdisk_addr_r}"; then
 	setenv ramdisk_addr_r 0x46000000
 fi

@@ -25,7 +25,8 @@ func HandleCLI(args []string) (bool, int) {
 
 	ctx := context.Background()
 	fmt.Println("[update] checking for testing release...")
-	info, err := CheckUpdate(ctx, rootDir)
+	session := NewUpdateSession(rootDir)
+	info, err := session.Check(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[update] error: %v\n", err)
 		return true, 1
@@ -36,7 +37,7 @@ func HandleCLI(args []string) (bool, int) {
 	}
 
 	fmt.Printf("[update] new testing build available for %s (%d bytes)\n", info.Board, info.AssetSize)
-	err = ApplyUpdate(ctx, rootDir, info, func(p UpdateProgress) {
+	err = session.Apply(ctx, func(p UpdateProgress) {
 		fmt.Printf("[update] %s\n", p.Message)
 	})
 	if err != nil {

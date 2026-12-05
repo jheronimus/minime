@@ -409,7 +409,7 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	// An update with no download URL fails immediately inside ApplyUpdate, so
 	// the flow returns to the dialog without touching the network or disk.
 	m.mu.Lock()
-	m.pendingUpdate = &UpdateInfo{}
+	m.update = &UpdateSession{}
 	m.mu.Unlock()
 	m.page = menuPageUpdateConfirm
 	m.cursor = 0
