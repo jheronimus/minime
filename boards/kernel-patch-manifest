@@ -1,0 +1,77 @@
+# Kernel patch manifest
+
+Single source of truth for kernel patch triage. Machine-checkable facts below
+were produced by applying each board series in order to a pristine
+`linux-7.3.7.tar.xz` with strict fuzz 0, and, where a forward hunk failed,
+testing whether the patch was already present (reverse apply). Rocknix applies
+its series fuzzily; this repo applies strictly.
+
+## Foundation
+
+- Alpine: `v3.25` (`3.25.0`, released 2026-12-03) — `scripts/build-components.sh`,
+  `scripts/check-packages.sh`, `container/Dockerfile`.
+- Kernel: `7.3.7` — `aports/tinykernel/APKBUILD`.
+- `task validate` and `scripts/check-packages.sh` pass against v3.25: all 80
+  Alpine package names used by `packages.txt` still exist.
+
+## Board series status against 7.3.7 (strict, fuzz 0)
+
+| Board  | Patches | Strict | Rebased | Built |
+|--------|---------|--------|---------|-------|
+| H700   | 35      | 35     | 4       | yes   |
+| RK3566 | 39      | 39     | 3       | yes   |
+| RK3326 | 9       | 9      | 2       | no    |
+
+- **No carried patch is already mainlined in 7.3.7.** None reverse-applied.
+- **H700**: `0005-rg35xx-enable-HDMI-LCD` refreshed from Rocknix's updated
+  series (the `dt-bindings: sram: ... H616 SRAM C` hunk is now mainlined and was
+  dropped there) and two stale contexts rebased; `0006-Update-sun8i_tcon_top`
+  rebased for the moved comment block; `0026-enable-rgb-leds` rebased onto our
+  aliases and pinctrl layout; `0008-h616-pwm-controller` is Rocknix's v8 mainline
+  submission (`pwm-sun8i.c`), replacing the out-of-tree `pwm-sun20i.c` driver and
+  its separate DTS node. `CONFIG_PWM_SUN20I` became `CONFIG_PWM_SUN8I`.
+- **RK3566**: `0006-Bluetooth-Check-key-sizes...` rebased for the 7.3.6 change
+  `test_bit(HCI_CONN_ENCRYPT, &conn->flags)` → `test_bit(HCI_CONN_ENCRYPT, conn->flags)`;
+  `0015-ASoC-codecs-Add-aw87391` rebased because 7.3.7 inserted
+  `SND_SOC_AW88399_LIB` right after `SND_SOC_AW87390`.
+- **RK3326**: `0001-panel-updates` regenerated against 7.3.7 (7.3.7 added an
+  AYANEO panel descriptor between the GameForce block and `st7703_enable`, and an
+  extra `of_match` entry). The board is intentionally not built:
+  `aports/tinykernel/APKBUILD` rejects `DTB_BOARD=rk3326`, and
+  `boards/rk3326` has no `dtbs` list or bootloader blobs.
+
+## Rocknix import delta (next branch)
+
+Rocknix `next` is on 7.3.5 for H700/RK3566, 7.3.7 for S922X, and 7.1.2 for
+RK3326. All device and shared patches that are not Rocknix-internal were
+imported.
+
+### H700 — imported
+
+`0026` UART5/RGB-LED enable, `0027` RG35XX Plus PCF8563 RTC, `0028` AXP20X PEK
+wake key, `0029` sunxi-mmc eMMC data0 clock, `0030` keep the second SD card
+powered, `0031` sun4i-usb disable enabled clock, `0032` sun4i display-pipeline
+suspend gating, `0033` pinctrl release LCD0 pads, `0034` ASoC sun4i codec suspend,
+`0035` H616 CPU PLL notifier, `0036` H616 PLL output gating, `0037` H616 GPU PLL
+notifier, `0038` H616 480 MHz suspend OPP.
+
+### H700 — omitted (Rocknix-specific or opt-in)
+
+`0140` Rocknix joypad driver, `0144` RG35XX-H joypad DTS, `0150` force feedback,
+`0154` rocknix-dt-id, `0203` sunxi_v2 AHUB (disabled upstream).
+
+### RK3566 — imported
+
+`0026` higher CPU OPPs, `0027` SD resume power-cycle retry, `0028`/`0032` AW88166
+firmware/bit-clock, `0029` FAN53555 STI8070A, `0030` Anbernic ADC key,
+`0031` audio-graph-card2 double-put, `0033` RG353x ADC joystick calibration,
+`0034` INV ICM42607 triggered buffer, plus the shared `mainline-rockchip` RK817
+charger/gauge patches `0035`–`0040` (NVRAM SoC, boot SoC counter, gauge across
+sleep, gate-disable binding, clear sys-can-sd, OCV-bounded boot SoC).
+
+### RK3566 — omitted
+
+Powkiddy `0005` controls, `0009` shoulders, `0010` RGB30 pixel clock, `0016` x35s,
+`0018` rgb20, `0032` x55 ADC calibration; `1012` pmdomain for `mali_kbase` (we use
+Panfrost). The AW88166/INV ICM42607 patches are generic but their drivers are not
+enabled and our RG Arc-D DTS does not reference them.
