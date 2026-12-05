@@ -142,6 +142,26 @@ static void dbg_putc(char c)
 	writel(c, SUNXI_UART0_BASE + UART_THR);
 }
 
+/* U-Boot's dram_helpers.c, which the resume path calls but the stub does not link. */
+bool mctl_check_memory(u64 addr)
+{
+	u32 orig, val;
+
+	orig = readl(addr);
+	writel(~orig, addr);
+	val = readl(addr);
+	writel(orig, addr);
+
+	return ~orig == val;
+}
+
+/* U-Boot's DRAM driver calls printf() on a failed test; nothing here can. */
+int printf(const char *fmt, ...)
+{
+	(void)fmt;
+	return 0;
+}
+
 void dbg_puts(const char *s)
 {
 	if (!(stub_params.flags & SUNXI_SUSPEND_FLAG_DEBUG_UART))
