@@ -36,9 +36,7 @@ mount_state_file() {
 
 depend() {
 	need dbus modules
-	after udev-settle
-	before ui
-	after fb-unblank
+	after udev-settle fb-unblank minime 
 }
 
 start() {
