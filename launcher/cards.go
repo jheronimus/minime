@@ -1,0 +1,391 @@
+package main
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The secondary card (TF2) is data only: Minime never boots from it and never
+// executes anything stored on it. It lives at a second explicit root so every
+// path that belongs to a game resolves against the card its ROM is on.
+const (
+	// defaultDataCardRoot is where the initramfs mounts the secondary card.
+	defaultDataCardRoot = "/mnt/sdcard2"
+	// fallbackDataCardRoot is a writable substitute for launchers running on
+	// an image whose read-only rootfs has no /mnt/sdcard2 yet.
+	fallbackDataCardRoot = "/run/sdcard2"
+	// dataCardLabel marks a FAT32 volume as a Minime data card. The boot card
+	// keeps the "minime" label, so label probing tells the two apart.
+	dataCardLabel = "roms"
+)
+
+// dataCardRoot resolves the mount point of the secondary card. The initramfs
+// creates /mnt/sdcard2 before switching root; an older read-only rootfs has
+// none, so the launcher falls back to a writable tmpfs directory.
+func dataCardRoot() string {
+	if _, err := os.Stat(defaultDataCardRoot); err == nil {
+		return defaultDataCardRoot
+	}
+	if err := os.MkdirAll(defaultDataCardRoot, 0755); err == nil {
+		return defaultDataCardRoot
+	}
+	if _, err := os.Stat(fallbackDataCardRoot); err != nil {
+		_ = os.MkdirAll(fallbackDataCardRoot, 0755)
+	}
+	return fallbackDataCardRoot
+}
+
+// Card is one mounted Minime root: the boot card, or the optional data card.
+type Card struct {
+	Root   string
+	Device string
+	Data   bool
+}
+
+// RomsDir is the scanned ROM root of the card.
+func (c Card) RomsDir() string { return filepath.Join(c.Root, "roms") }
+
+// SaveDir holds savestates and screenshots for the card's games.
+func (c Card) SaveDir() string { return filepath.Join(c.Root, "saves") }
+
+// BiosDir holds BIOS files. Cores take a single system directory, so files
+// from the data card are merged into the boot card's copy.
+func (c Card) BiosDir() string { return filepath.Join(c.Root, "bios") }
+
+// ConfigDir holds the settings replica.
+func (c Card) ConfigDir() string { return filepath.Join(c.Root, ".minime", "config") }
+
+// dataCardState is what the second slot currently holds.
+type dataCardState int
+
+const (
+	dataCardAbsent dataCardState = iota
+	dataCardMounted
+	dataCardNeedsFormat
+)
+
+// CardManager probes the second SD slot, mounts and formats data cards, and
+// owns the merged BIOS view handed to the cores. Cards are inserted and
+// removed while the launcher runs, so the slot is polled rather than assumed.
+type CardManager struct {
+	mu     sync.RWMutex
+	system Card
+	root   string // mount point of the secondary card: see dataCardRoot()
+	data   *Card
+	state  dataCardState
+	device string // device in the second slot, mounted or awaiting a format
+
+	lastProbe time.Time
+}
+
+// NewCardManager returns a manager whose boot card is systemRoot.
+func NewCardManager(systemRoot string) *CardManager {
+	return &CardManager{system: Card{Root: systemRoot}, root: dataCardRoot()}
+}
+
+// Cards returns the mounted roots, boot card first.
+func (m *CardManager) Cards() []Card {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := []Card{m.system}
+	if m.data != nil {
+		out = append(out, *m.data)
+	}
+	return out
+}
+
+// System returns the boot card.
+func (m *CardManager) System() Card {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.system
+}
+
+// RomDirs lists the ROM roots to scan, boot card first.
+func (m *CardManager) RomDirs() []string {
+	cards := m.Cards()
+	out := make([]string, 0, len(cards))
+	for _, c := range cards {
+		out = append(out, c.RomsDir())
+	}
+	return out
+}
+
+// State reports the second slot's state and the device in it.
+func (m *CardManager) State() (dataCardState, string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.state, m.device
+}
+
+// DataCard returns the mounted data card, if any.
+func (m *CardManager) DataCard() (Card, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.data == nil {
+		return Card{}, false
+	}
+	return *m.data, true
+}
+
+// Probe re-reads the second slot and reports whether anything changed. It only
+// stats block devices unless a card actually appeared or disappeared, so it is
+// cheap enough for the update loop.
+func (m *CardManager) Probe() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if time.Since(m.lastProbe) < 2*time.Second {
+		return false
+	}
+	m.lastProbe = time.Now()
+
+	m.mu.RLock()
+	data := m.data
+	state := m.state
+	device := m.device
+	m.mu.RUnlock()
+
+	// Adopt a data card the initramfs already mounted at boot.
+	if data == nil && isMountpoint(m.root) {
+		if dev := mountSource(m.root); dev != "" && devicePresent(dev) {
+			card := Card{Root: m.root, Device: dev, Data: true}
+			_ = EnsureDirs(card.Root)
+			m.mu.Lock()
+			m.data, m.state, m.device = &card, dataCardMounted, dev
+			m.mergeBIOSLocked()
+			m.mu.Unlock()
+			return true
+		}
+	}
+
+	if data != nil {
+		if devicePresent(data.Device) {
+			return false
+		}
+		// The card was pulled: drop the mount so nothing writes into a dead
+		// device, and let the next scan hide its games.
+		unmountDir(data.Root)
+		m.mu.Lock()
+		m.data, m.state, m.device = nil, dataCardAbsent, ""
+		m.mergeBIOSLocked()
+		m.mu.Unlock()
+		return true
+	}
+
+	dev := secondSlotDevice(m.system.Root)
+	if dev == "" {
+		changed := state != dataCardAbsent
+		m.mu.Lock()
+		m.state, m.device = dataCardAbsent, ""
+		m.mergeBIOSLocked()
+		m.mu.Unlock()
+		return changed
+	}
+	// Already asked about this card: wait for an answer instead of asking
+	// again on every poll.
+	if state == dataCardNeedsFormat && device == dev {
+		return false
+	}
+
+	card, err := mountDataCard(dev, m.root)
+	if err != nil {
+		m.mu.Lock()
+		m.state, m.device = dataCardNeedsFormat, dev
+		m.mergeBIOSLocked()
+		m.mu.Unlock()
+		return true
+	}
+	m.mu.Lock()
+	m.data, m.state, m.device = &card, dataCardMounted, dev
+	m.mergeBIOSLocked()
+	m.mu.Unlock()
+	return true
+}
+
+// FormatPending erases the card in the second slot, recreates it as FAT32
+// labelled "roms" with the standard directory layout, and mounts it. Every
+// byte on the card is lost.
+func (m *CardManager) FormatPending() error {
+	m.mu.RLock()
+	dev := m.device
+	m.mu.RUnlock()
+	if dev == "" {
+		return fmt.Errorf("no card in the second slot")
+	}
+	unmountDir(m.root)
+	if err := formatFAT32(dev); err != nil {
+		return err
+	}
+	card, err := mountDataCard(dev, m.root)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.data, m.state, m.device = &card, dataCardMounted, dev
+	m.mergeBIOSLocked()
+	m.mu.Unlock()
+	return nil
+}
+
+// secondSlotDevice finds a card that is not the boot card: its first FAT
+// partition, or the whole device when it carries no partition table.
+func secondSlotDevice(systemRoot string) string {
+	sysDev := mountSource(systemRoot)
+	sysDisk := baseDisk(sysDev)
+	var found []string
+	matches, _ := filepath.Glob("/dev/mmcblk*p1")
+	for _, dev := range matches {
+		if dev == sysDev || !devicePresent(dev) {
+			continue
+		}
+		found = append(found, dev)
+	}
+	if len(found) == 0 {
+		disks, _ := filepath.Glob("/dev/mmcblk[0-9]")
+		for _, dev := range disks {
+			if dev == sysDisk || !devicePresent(dev) {
+				continue
+			}
+			if parts, _ := filepath.Glob(dev + "p*"); len(parts) > 0 {
+				continue // partitioned card, but no usable first partition
+			}
+			found = append(found, dev)
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	sort.Strings(found)
+	return found[0]
+}
+
+// baseDisk strips a partition suffix: /dev/mmcblk0p1 and /dev/sda1 both map to
+// their whole device.
+func baseDisk(dev string) string {
+	if i := strings.LastIndex(dev, "p"); i > 0 {
+		if _, err := strconv.Atoi(dev[i+1:]); err == nil {
+			return dev[:i]
+		}
+	}
+	return strings.TrimRight(dev, "0123456789")
+}
+
+// mountSource returns the device a path is mounted from, or "".
+func mountSource(path string) string {
+	f, err := os.Open("/proc/mounts")
+	if err != nil {
+		return ""
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+	buf := make([]byte, 64*1024)
+	n, _ := f.Read(buf)
+	for _, line := range strings.Split(string(buf[:n]), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[1] == path {
+			return fields[0]
+		}
+	}
+	return ""
+}
+
+// devicePresent reports whether a block device is still enumerated, which is
+// how an ejected card is noticed without touching the dead mount.
+func devicePresent(dev string) bool {
+	_, err := os.Stat(filepath.Join("/sys/class/block", filepath.Base(dev)))
+	return err == nil
+}
+
+// mountDataCard mounts dev at the data root and makes sure the standard
+// directory layout exists on it.
+func mountDataCard(dev, root string) (Card, error) {
+	if err := os.MkdirAll(root, 0755); err != nil {
+		return Card{}, err
+	}
+	if err := mountFAT(dev, root); err != nil {
+		// A card pulled without unmounting usually needs its FAT repaired
+		// before it mounts again.
+		_ = exec.Command("/sbin/fsck.fat", "-a", dev).Run()
+		if err := mountFAT(dev, root); err != nil {
+			return Card{}, fmt.Errorf("mount %s: %w", dev, err)
+		}
+	}
+	card := Card{Root: root, Device: dev, Data: true}
+	if err := EnsureDirs(card.Root); err != nil {
+		unmountDir(root)
+		return Card{}, err
+	}
+	return card, nil
+}
+
+// mergeBIOSLocked copies any BIOS file from the data card that the boot card
+// does not have yet. Cores get one system directory and may write into it, so
+// the boot card's copy stays authoritative and real. Must hold m.mu for
+// writing.
+func (m *CardManager) mergeBIOSLocked() {
+	if m.data == nil {
+		return
+	}
+	mergeBIOSFiles(m.data.BiosDir(), m.system.BiosDir())
+}
+
+// mergeBIOSFiles copies every file of src that dst is missing.
+func mergeBIOSFiles(src, dst string) int {
+	copied := 0
+	_ = filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, relErr := filepath.Rel(src, path)
+		if relErr != nil || rel == "." {
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			_ = os.MkdirAll(target, 0755)
+			return nil
+		}
+		if _, statErr := os.Stat(target); statErr == nil {
+			return nil
+		}
+		if copyFile(path, target) == nil {
+			copied++
+		}
+		return nil
+	})
+	return copied
+}
+
+// isMountpoint reports whether a path is a mount point.
+func isMountpoint(path string) bool {
+	return mountSource(path) != ""
+}
+
+// mountFAT mounts a FAT volume at target.
+func mountFAT(dev, target string) error {
+	if err := os.MkdirAll(target, 0755); err != nil {
+		return err
+	}
+	if out, err := exec.Command("mount", "-t", "vfat", dev, target).CombinedOutput(); err != nil {
+		return fmt.Errorf("mount %s on %s: %w: %s", dev, target, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// unmountDir unmounts a path, lazily when something still holds it open.
+func unmountDir(path string) {
+	if err := exec.Command("umount", path).Run(); err != nil {
+		_ = exec.Command("umount", "-l", path).Run()
+	}
+}

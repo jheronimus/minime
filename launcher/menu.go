@@ -84,11 +84,11 @@ type Menu struct {
 	lastScanTrig time.Time
 
 	// Async status / update state
-	mu            sync.Mutex
-	status        string
-	busy          bool
-	pendingUpdate *UpdateInfo
-	upProgress    UpdateProgress // live OTA progress while installing
+	mu         sync.Mutex
+	status     string
+	busy       bool
+	update     *UpdateSession // OTA flow shared with the -update CLI
+	upProgress UpdateProgress // live OTA progress while installing
 
 	// dispatch hands results from background workers to the Update goroutine,
 	// the only writer of navigation state (page, cursor, OSK request).
@@ -238,10 +238,22 @@ func (m *Menu) setBusy(b bool) {
 	m.mu.Unlock()
 }
 
-func (m *Menu) getPendingUpdate() *UpdateInfo {
+func (m *Menu) getUpdateSession() *UpdateSession {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.pendingUpdate
+	return m.update
+}
+
+func (m *Menu) getPendingUpdate() *UpdateInfo {
+	sess := m.getUpdateSession()
+	if sess == nil {
+		return nil
+	}
+	info, ok := sess.Pending()
+	if !ok {
+		return nil
+	}
+	return &info
 }
 
 func (m *Menu) getUpProgress() UpdateProgress {
@@ -1088,7 +1100,8 @@ func (m *Menu) startUpdateCheck() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		info, err := CheckUpdate(ctx, appRoot())
+		sess := NewUpdateSession(appRoot())
+		info, err := sess.Check(ctx)
 		m.setBusy(false)
 		if err != nil {
 			m.setStatus("Update check failed: " + err.Error())
@@ -1099,7 +1112,7 @@ func (m *Menu) startUpdateCheck() {
 			return
 		}
 		m.mu.Lock()
-		m.pendingUpdate = &info
+		m.update = sess
 		m.mu.Unlock()
 		m.onMain(func() {
 			m.setStatus("")
@@ -1125,8 +1138,8 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 			m.backToMain()
 			return MenuActionNone
 		}
-		info := m.getPendingUpdate()
-		if info == nil {
+		sess := m.getUpdateSession()
+		if sess == nil {
 			m.backToMain()
 			return MenuActionNone
 		}
@@ -1136,7 +1149,7 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 		m.mu.Unlock()
 		m.page = menuPageUpdateProgress
 		go func() {
-			err := ApplyUpdate(context.Background(), appRoot(), *info, func(p UpdateProgress) {
+			err := sess.Apply(context.Background(), func(p UpdateProgress) {
 				m.mu.Lock()
 				m.upProgress = p
 				m.mu.Unlock()
@@ -1648,6 +1661,8 @@ func (m *Menu) drawUpdateProgress(screen *ebiten.Image, w, h int) {
 	drawText(screen, p.Message, float64(content.Min.X), float64(content.Min.Y+2),
 		TextOptions{Size: textBody, Weight: weightSemiBold})
 
+	// One bar covers the whole install: download, extraction and applying all
+	// report into the same percentage.
 	bar := image.Rect(content.Min.X, content.Min.Y+32, content.Max.X, content.Min.Y+48)
 	frac := indeterminateBarFrac(time.Now())
 	if p.Percent >= 0 {

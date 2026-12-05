@@ -72,17 +72,28 @@ type GameVersion struct {
 	RelPath string // Path relative to roms/<system>
 }
 
-// GameEntry represents a collapsed game in the browser list.
+// GameEntry represents a collapsed game in the browser list. Root is the card
+// the game lives on: saves, art and version choices resolve against it, so
+// they follow the ROM when the library is spread over two cards.
 type GameEntry struct {
 	Title    string
 	System   string
+	Root     string
 	Versions []GameVersion
 }
 
-// LaunchRequest is emitted when the user selects a game to run.
+// RomsDir is the scanned ROM root the game came from.
+func (g GameEntry) RomsDir() string { return filepath.Join(g.Root, "roms") }
+
+// SaveDir holds this game's savestates and screenshots.
+func (g GameEntry) SaveDir() string { return filepath.Join(g.Root, "saves") }
+
+// LaunchRequest is emitted when the user selects a game to run. Root is the
+// card the ROM lives on; its saves and screenshots belong to that card.
 type LaunchRequest struct {
 	CorePath string
 	ROMPath  string
+	Root     string
 }
 
 // EnsureDirs creates roms/<system>, bios, and saves directories if missing.
@@ -118,9 +129,35 @@ func ResolveCorePath(system string) (string, error) {
 	return "", fmt.Errorf("core not found: %s", name)
 }
 
-// ScanROMs walks roms/<system> folders, hides playlist-referenced images and
+// ScanROMs scans one or more ROM roots and merges them into a single list.
+// Each card is scanned separately: two copies of the same game stay two
+// entries, because Minime libraries are small enough that a stray duplicate is
+// a non-issue and silently hiding a file would be worse.
+func ScanROMs(romsDirs ...string) ([]GameEntry, error) {
+	var all []GameEntry
+	for _, dir := range romsDirs {
+		entries, err := scanROMsRoot(dir)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, entries...)
+	}
+	slices.SortFunc(all, func(a, b GameEntry) int {
+		if c := strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.System, b.System); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Root, b.Root)
+	})
+	return all, nil
+}
+
+// scanROMsRoot walks roms/<system> folders, hides playlist-referenced images and
 // dot-prefixed entries, collapses multi-disc/multi-version files, and sorts alphabetically.
-func ScanROMs(romsDir string) ([]GameEntry, error) {
+func scanROMsRoot(romsDir string) ([]GameEntry, error) {
+	cardRoot := filepath.Dir(filepath.Clean(romsDir))
 	type groupKey struct {
 		system string
 		title  string
@@ -201,6 +238,7 @@ func ScanROMs(romsDir string) ([]GameEntry, error) {
 				entry = &GameEntry{
 					Title:  title,
 					System: sys,
+					Root:   cardRoot,
 				}
 				groups[key] = entry
 			}
@@ -364,8 +402,8 @@ type artResult struct {
 
 // Browser manages the ROM list, version picker, and fsnotify filewatch.
 type Browser struct {
-	romsDir string
-	input   *InputService
+	roots []string
+	input *InputService
 
 	mu      sync.RWMutex
 	games   []GameEntry
@@ -397,7 +435,7 @@ type Browser struct {
 // Watch setup failures are tolerated: the list just won't refresh live.
 func NewBrowser(romsDir string, input *InputService) *Browser {
 	b := &Browser{
-		romsDir:  romsDir,
+		roots:    []string{romsDir},
 		input:    input,
 		art:      make(map[string]*artSlot),
 		artJobs:  make(chan artJob, 8),
@@ -408,12 +446,34 @@ func NewBrowser(romsDir string, input *InputService) *Browser {
 
 	if w, err := fsnotify.NewWatcher(); err == nil {
 		b.watcher = w
-		b.addWatchTree(romsDir)
+		for _, root := range b.roots {
+			b.addWatchTree(root)
+		}
 		b.wg.Go(b.watchLoop)
 	}
 	b.wg.Go(b.artLoop)
 
 	return b
+}
+
+// SetRoots replaces the scanned ROM roots, e.g. when a data card is inserted
+// or removed, and rescans immediately so the list reflects the new cards.
+func (b *Browser) SetRoots(romsDirs []string) {
+	b.mu.Lock()
+	changed := !slices.Equal(b.roots, romsDirs)
+	if changed {
+		b.roots = slices.Clone(romsDirs)
+	}
+	b.mu.Unlock()
+	if !changed {
+		return
+	}
+	if b.watcher != nil {
+		for _, root := range romsDirs {
+			b.addWatchTree(root)
+		}
+	}
+	b.rescan()
 }
 
 // SetScraper attaches the background art scraper and enqueues the current
@@ -493,7 +553,10 @@ func (b *Browser) watchLoop() {
 }
 
 func (b *Browser) rescan() {
-	games, err := ScanROMs(b.romsDir)
+	b.mu.RLock()
+	roots := slices.Clone(b.roots)
+	b.mu.RUnlock()
+	games, err := ScanROMs(roots...)
 	b.mu.Lock()
 	if err != nil {
 		b.status = err.Error()
@@ -538,9 +601,10 @@ func (b *Browser) Update() *LaunchRequest {
 			v := b.picking.Versions[b.verCur]
 			sys := b.picking.System
 			title := b.picking.Title
+			root := b.picking.Root
 			b.picking = nil
-			_ = SaveVersion(b.romsDir, sys, title, v.RelPath)
-			return b.buildLaunch(sys, v.Path)
+			_ = SaveVersion(filepath.Join(root, "roms"), sys, title, v.RelPath)
+			return b.buildLaunch(sys, v.Path, root)
 		}
 		return nil
 	}
@@ -569,13 +633,13 @@ func (b *Browser) Update() *LaunchRequest {
 
 	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
 		if len(g.Versions) == 1 {
-			return b.buildLaunch(g.System, g.Versions[0].Path)
+			return b.buildLaunch(g.System, g.Versions[0].Path, g.Root)
 		}
-		saved := LoadVersions(b.romsDir, g.System)[g.Title]
+		saved := LoadVersions(g.RomsDir(), g.System)[g.Title]
 		if saved != "" {
 			for _, v := range g.Versions {
 				if v.RelPath == saved {
-					return b.buildLaunch(g.System, v.Path)
+					return b.buildLaunch(g.System, v.Path, g.Root)
 				}
 			}
 		}
@@ -594,7 +658,7 @@ func (b *Browser) pollButtons(mask uint32) (pressed uint32) {
 func (b *Browser) openPicker(g GameEntry) {
 	b.picking = &g // g is a value parameter, safe to retain
 	b.verCur = 0
-	saved := LoadVersions(b.romsDir, g.System)[g.Title]
+	saved := LoadVersions(g.RomsDir(), g.System)[g.Title]
 	for i, v := range g.Versions {
 		if v.RelPath == saved {
 			b.verCur = i
@@ -603,7 +667,7 @@ func (b *Browser) openPicker(g GameEntry) {
 	}
 }
 
-func (b *Browser) buildLaunch(system, romPath string) *LaunchRequest {
+func (b *Browser) buildLaunch(system, romPath, root string) *LaunchRequest {
 	corePath, err := ResolveCorePath(system)
 	if err != nil {
 		b.status = err.Error()
@@ -613,6 +677,7 @@ func (b *Browser) buildLaunch(system, romPath string) *LaunchRequest {
 	return &LaunchRequest{
 		CorePath: corePath,
 		ROMPath:  romPath,
+		Root:     root,
 	}
 }
 
@@ -790,8 +855,8 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
 		select {
 		case b.artJobs <- artJob{
 			key:       key,
-			bgPaths:   artBgPaths(b.romsDir, g.System, g.Title),
-			logoPaths: artLogoPaths(b.romsDir, g.System, g.Title),
+			bgPaths:   artBgPaths(g.RomsDir(), g.System, g.Title),
+			logoPaths: artLogoPaths(g.RomsDir(), g.System, g.Title),
 		}:
 			slot.state = artLoading
 		default:
@@ -858,14 +923,20 @@ func (b *Browser) artLoop() {
 }
 
 // InvalidateArt drops the cached artwork for a game so the next Draw reloads
-// it from disk. Called by the scraper when new art has landed.
+// it from disk. Called by the scraper when new art has landed. A title can
+// exist on both cards, so every matching entry is dropped.
 func (b *Browser) InvalidateArt(system, title string) {
+	suffix := "\x00" + system + "\x00" + title
 	b.artMu.Lock()
-	delete(b.art, system+"\x00"+title)
+	for k := range b.art {
+		if strings.HasSuffix(k, suffix) {
+			delete(b.art, k)
+		}
+	}
 	b.artMu.Unlock()
 }
 
-// artKey identifies a game in the artwork cache.
+// artKey identifies a game in the artwork cache, per card.
 func artKey(g GameEntry) string {
-	return g.System + "\x00" + g.Title
+	return g.Root + "\x00" + g.System + "\x00" + g.Title
 }

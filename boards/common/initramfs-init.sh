@@ -61,9 +61,37 @@ finish_card_mount() {
 
 mkdir -p /mnt/sdcard
 
+# bootdev_card resolves the partition U-Boot actually booted from. boot.scr
+# passes "<devnum>:<part>" (e.g. 0:1 for mmcblk0p1). A second card can carry
+# the same "minime" label (a foreign system card), so the boot device wins over
+# label probing whenever it is a usable FAT partition.
+bootdev_card() {
+	cmdline="$(cat /proc/cmdline 2>/dev/null)"
+	case "$cmdline" in
+	*minime.bootdev=*) ;;
+	*) return 1 ;;
+	esac
+	bd="${cmdline#*minime.bootdev=}"
+	bd="${bd%% *}"
+	dev="/dev/mmcblk${bd%%:*}p${bd##*:}"
+	[ -b "$dev" ] || return 1
+	[ "$(blkid -s TYPE -o value "$dev" 2>/dev/null)" = "vfat" ] || return 1
+	echo "$dev"
+	return 0
+}
+
 # Wait for Linux to enumerate SD/eMMC devices and mount the partition.
 log_console "Waiting for block devices..."
+BOOT_DEV="$(bootdev_card 2>/dev/null || true)"
 for _i in 1 2 3 4 5 6 7 8 9 10; do
+	if [ -n "$BOOT_DEV" ] && [ -b "$BOOT_DEV" ]; then
+		CARD_DEV="$BOOT_DEV"
+		log_console "Checking boot FAT filesystem on $CARD_DEV..."
+		run_fat_fsck
+		finish_card_mount && break
+		CARD_DEV=""
+		BOOT_DEV=""
+	fi
 	for dev in /dev/mmcblk*p1 /dev/vd*1 /dev/sd*1; do
 		[ -b "$dev" ] || continue
 		card_label="$(blkid -s LABEL -o value "$dev" 2>/dev/null || true)"
@@ -104,6 +132,25 @@ if [ -z "$CARD_DEV" ]; then
 fi
 
 log_card "[INITRAMFS] Initialized persistent logging on $CARD_DEV"
+
+# Mount the secondary data card (TF2). It is data only: nothing on it is ever
+# executed or used as a system image. Only a FAT volume labelled "roms" is
+# mounted here; any other card is left for the launcher, which offers to format
+# it once the UI is up.
+DATA_CARD_DEV=""
+mkdir -p /mnt/sdcard2
+for dev in /dev/mmcblk*p1 /dev/vd*1 /dev/sd*1; do
+	[ -b "$dev" ] || continue
+	[ "$dev" = "$CARD_DEV" ] && continue
+	[ "$(blkid -s LABEL -o value "$dev" 2>/dev/null)" = "roms" ] || continue
+	/sbin/fsck.fat -a "$dev" >/dev/null 2>&1 || true
+	if mount -t vfat "$dev" /mnt/sdcard2 2>/dev/null; then
+		DATA_CARD_DEV="$dev"
+		mkdir -p /mnt/sdcard2/roms /mnt/sdcard2/bios /mnt/sdcard2/saves
+		log_card "[INITRAMFS] Mounted data card $dev on /mnt/sdcard2"
+		break
+	fi
+done
 
 # H700 DDR3/DDR4 runtime detection.
 # The default U-Boot at SD card offset 8K is built for LPDDR4 (DCDC3=1100mV).
@@ -321,5 +368,9 @@ mount -o move /sys /mnt/system/sys
 mount -o move /proc /mnt/system/proc
 mount -o move /dev /mnt/system/dev
 mount -o move /mnt/sdcard /mnt/system/mnt/sdcard
+mkdir -p /mnt/system/mnt/sdcard2
+if [ -n "$DATA_CARD_DEV" ]; then
+	mount -o move /mnt/sdcard2 /mnt/system/mnt/sdcard2
+fi
 
 exec switch_root /mnt/system /sbin/init
