@@ -22,7 +22,7 @@ index 7d89c5a19..6988f3ce4 100644
  	};
  
  	backlight: backlight {
-@@ -225,7 +226,7 @@ button-vol-down {
+@@ -181,7 +182,7 @@
  		};
  	};
  
@@ -31,8 +31,7 @@ index 7d89c5a19..6988f3ce4 100644
  		compatible = "gpio-leds";
  
  		led-0 {
-@@ -552,5 +553,11 @@
- 	lcd_backlight_pin: pwm0-pin {
+@@ -549,6 +550,12 @@
  		pins = "PD28";
  		function = "pwm0";
  	};
@@ -44,7 +43,7 @@ index 7d89c5a19..6988f3ce4 100644
 +	};
  };
  
- &gpadc {
+ &pwm {
 -- 
 2.47.1
 
