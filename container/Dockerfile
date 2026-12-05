@@ -67,6 +67,7 @@ RUN apk add --no-cache --no-progress \
 		bzip2 \
 		dosfstools \
 		erofs-utils \
+		lz4 \
 		squashfs-tools \
 		util-linux \
 		zip \
