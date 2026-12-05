@@ -36,6 +36,8 @@ __attribute__((noreturn)) void stub_panic(void);
 void stage(u32 code);
 u64 stub_deadline(unsigned long timeout_us);
 bool stub_expired(u64 deadline, unsigned long reg);
+/* U-Boot's H616 DRAM driver prints on a test failure; the stub has no console. */
+int printf(const char *fmt, ...);
 #define panic(...)		stub_panic()
 
 /* Set by the stub: the DRAM driver runs on the resume path. */

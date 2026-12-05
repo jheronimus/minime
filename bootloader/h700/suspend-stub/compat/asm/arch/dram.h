@@ -5,4 +5,7 @@
 #include <asm/io.h>
 #include <dram_sun50i_h616.h>
 
+/* From U-Boot's dram_helpers.c, used by the H616 helper on resume. */
+bool mctl_check_memory(u64 addr);
+
 #endif /* STUB_ASM_ARCH_DRAM_H */

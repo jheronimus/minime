@@ -26,7 +26,7 @@ index e979ee4a..f7576546 100644
  	bool "Disable device boot on power plug-in"
 -	depends on AXP209_POWER || AXP221_POWER || AXP809_POWER || AXP818_POWER
 +	depends on AXP209_POWER || AXP221_POWER || AXP809_POWER || AXP818_POWER || AXP717_POWER
- 	---help---
+ 	help
  	  Say Y here to prevent the device from booting up because of a plug-in
  	  event. When set, the device will boot into the SPL briefly to
  	  determine why it was powered on, and if it was determined because of

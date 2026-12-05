@@ -20,8 +20,8 @@ needed for ordinary image builds.
 
 Pinned versions:
 
-- U-Boot `v2026.01` — the version the suspend stub and the DRAM resume patch
-  target.
+- U-Boot `v2026.10` — the version the suspend stub and the DRAM resume
+  patch target.
 - TF-A `v2.12.0` — the H700 PSCI `SYSTEM_SUSPEND` patch is against this tag.
 
 ## Suspend
@@ -47,8 +47,9 @@ bootloader is what makes the transition reachable at all.
 
 Applied from `boards/h700/patches/uboot/`:
 
-- `0001-dram-h616-lpddr3-tpr6.patch` — LPDDR3 `tpr6` shift fix.
-- `0002-axp717-charge-only-boot.patch` — do not power on from a charger-only
+- `0001-axp717-charge-only-boot.patch` — do not power on from a charger-only
   plug-in when `CONFIG_AXP_DISABLE_BOOT_ON_POWERON` is set.
-- `0003-sunxi-mmc-stabilization-delay.patch` — 20 ms post-reset delay for SD
+- `0002-sunxi-mmc-stabilization-delay.patch` — 20 ms post-reset delay for SD
   cards that need longer to stabilise.
+
+The LPDDR3 `tpr6` fix is no longer carried: v2026.10 mainlined it.

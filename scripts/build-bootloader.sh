@@ -9,7 +9,7 @@ set -eu
 usage() {
 	echo "Usage: $0 <board> [u-boot-version]" >&2
 	echo "  board: h700 | rk3566" >&2
-	echo "  H700 defaults to U-Boot 2026.01, the version the suspend stub targets." >&2
+	echo "  H700 defaults to U-Boot 2026.10, the version the suspend stub targets." >&2
 	exit 1
 }
 
@@ -27,7 +27,7 @@ case "$BOARD" in
 h700)
 	ATF_VERSION="v2.12.0"
 	ATF_PLAT="sun50i_h616"
-	UBOOT_VERSION="${UBOOT_VERSION:-2026.01}"
+	UBOOT_VERSION="${UBOOT_VERSION:-2026.10}"
 	;;
 rk3566)
 	ATF_PLAT=""
