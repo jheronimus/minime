@@ -8,9 +8,7 @@ command="$(command -v telnetd 2>/dev/null || echo /usr/sbin/telnetd)"
 command_args="-F -l /usr/bin/autologin -p 23"
 pidfile="/run/telnetd.pid"
 
-depend() {
-	need modules
-}
+depend() {}
 
 start() {
 	ebegin "Starting telnetd"
