@@ -650,14 +650,15 @@ type drmModeDestroyDumb struct {
 
 func drmIoctl(fd uintptr, req uintptr, arg unsafe.Pointer) error {
 	for {
-		_, _, errno := unix.Syscall(unix.SYS_IOCTL, fd, req, uintptr(arg))
-		if errno == unix.EINTR || errno == unix.EAGAIN {
+		// IoctlSetInt forwards its argument verbatim to ioctl(2), so giving it
+		// the pointer's bit pattern hands the kernel the struct pointer the DRM
+		// ioctl expects. Unlike unix.Syscall(SYS_IOCTL), this wrapper is not
+		// deprecated on darwin, where the DRM path compiles but never runs.
+		err := unix.IoctlSetInt(int(fd), uint(req), int(uintptr(arg)))
+		if err == unix.EINTR || err == unix.EAGAIN {
 			continue
 		}
-		if errno != 0 {
-			return errno
-		}
-		return nil
+		return err
 	}
 }
 
