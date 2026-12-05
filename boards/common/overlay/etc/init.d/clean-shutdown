@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh
+# shellcheck disable=SC2034
+
+description="Mark the system card clean before shutdown"
+
+start() {
+	if [ ! -d /mnt/sdcard/.minime ]; then
+		eerror "system card is not mounted"
+		return 1
+	fi
+
+	if ! touch /mnt/sdcard/.minime/.clean-shutdown; then
+		eerror "failed to write clean-shutdown marker"
+		return 1
+	fi
+	sync
+}
