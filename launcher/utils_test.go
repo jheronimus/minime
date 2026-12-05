@@ -49,7 +49,7 @@ func extractTestArchive(t *testing.T, data []byte, dst string) error {
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		t.Fatal(err)
 	}
-	return extractTarZst(path, dst)
+	return extractTarZst(path, dst, nil)
 }
 
 func TestExtractTarZst(t *testing.T) {
@@ -106,5 +106,33 @@ func TestExtractTarZstConfinesSymlinkWrites(t *testing.T) {
 	}
 	if _, err := os.Stat(escapeDir); !os.IsNotExist(err) {
 		t.Fatalf("write escaped through symlink")
+	}
+}
+
+func TestUpdatePercentIsSingleMonotonicBar(t *testing.T) {
+	// One bar covers the whole install: download, extraction, then applying.
+	steps := []struct {
+		phase string
+		frac  float64
+		want  int
+	}{
+		{"download", 0, 0},
+		{"download", 0.5, 40},
+		{"download", 1, updateDownloadEnd},
+		{"extract", 0, updateDownloadEnd},
+		{"extract", 0.5, (updateDownloadEnd + updateExtractEnd) / 2},
+		{"extract", 1, updateExtractEnd},
+		{"sync", 0, 100},
+	}
+	last := -1
+	for _, s := range steps {
+		got := updatePercent(s.phase, s.frac)
+		if got != s.want {
+			t.Errorf("updatePercent(%q, %v) = %d, want %d", s.phase, s.frac, got, s.want)
+		}
+		if got < last {
+			t.Errorf("progress went backwards: %d after %d", got, last)
+		}
+		last = got
 	}
 }

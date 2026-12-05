@@ -33,6 +33,14 @@ type app struct {
 	osd      osd
 	showFPS  bool
 
+	// Second-card handling: the slot is polled while the launcher is idle and
+	// any prompt waits until no game is running.
+	cards           *CardManager
+	dialog          *cardDialog
+	cardPrompted    bool
+	settingsChecked bool
+	lastCardCheck   time.Time
+
 	// paused reports whether the pause shortcut froze the session (the menu's
 	// pause is separate).
 	paused bool
@@ -74,8 +82,10 @@ func newLaunchPrompt(req *LaunchRequest, saveDir string) *launchPrompt {
 // launch creates the game session for req, resuming savestate slot when slot
 // is non-negative.
 func (a *app) launch(req *LaunchRequest, slot int) {
+	// The data card's BIOS files are merged into the boot card's bios/ when the
+	// card mounts, so the cores keep one real system directory.
 	sysDir, _ := filepath.Abs("bios")
-	saveDir, _ := filepath.Abs("saves")
+	saveDir := saveDirFor(req)
 	session, err := NewGameSession(SessionConfig{
 		CorePath:  req.CorePath,
 		ROMPath:   req.ROMPath,
@@ -424,6 +434,11 @@ func (a *app) update() error {
 		a.pollGlobalHotkeys()
 	}
 	a.pollBluetoothToast()
+	a.cardTick()
+	if a.dialog != nil {
+		a.updateCardDialog()
+		return nil
+	}
 
 	if a.menu != nil && a.menu.IsOpen() {
 		switch a.menu.Update() {
@@ -455,8 +470,7 @@ func (a *app) update() error {
 	}
 
 	if req := a.browser.Update(); req != nil {
-		saveDir, _ := filepath.Abs("saves")
-		if prompt := newLaunchPrompt(req, saveDir); prompt != nil {
+		if prompt := newLaunchPrompt(req, saveDirFor(req)); prompt != nil {
 			a.prompt = prompt
 			return nil
 		}
@@ -527,6 +541,7 @@ func (a *app) Draw(screen *ebiten.Image) {
 	if a.showFPS {
 		drawFPSOverlay(screen)
 	}
+	a.drawCardDialog(screen)
 	a.osd.draw(screen)
 }
 
@@ -619,6 +634,15 @@ func (a *app) Layout(w, h int) (int, int) {
 	return w, h
 }
 
+// saveDirFor returns the savestate directory of the card the ROM lives on.
+func saveDirFor(req *LaunchRequest) string {
+	if req != nil && req.Root != "" {
+		return filepath.Join(req.Root, "saves")
+	}
+	saveDir, _ := filepath.Abs("saves")
+	return saveDir
+}
+
 // appRoot returns the persistent app directory root: /mnt/sdcard on handhelds, "." elsewhere.
 func appRoot() string {
 	if _, err := os.Stat("/mnt/sdcard"); err == nil {
@@ -653,6 +677,12 @@ func main() {
 
 	settings := NewSettingsStore(DefaultSettingsPath())
 	useTheme(interfaceThemes[themeIndexByName(settings.Snapshot().InterfaceTheme)].theme)
+
+	// The boot card is mounted by the initramfs; the data card is mounted
+	// there too when it is present at boot. Cards inserted later are picked up
+	// by the launcher's slot poll.
+	cards := NewCardManager(appRoot())
+	cards.Probe()
 
 	platform := NewPlatformService()
 	platform.BindSettings(settings)
@@ -699,8 +729,9 @@ func main() {
 
 		input = NewInputService()
 
-		browser = NewBrowser("roms", input)
-		scraper = NewScraper(settings, wifi, "roms", browser.InvalidateArt, browser.SetStatus)
+		browser = NewBrowser(cards.RomDirs()[0], input)
+		browser.SetRoots(cards.RomDirs())
+		scraper = NewScraper(settings, wifi, cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
 		browser.SetScraper(scraper)
 
 		menu = NewMenu(platform, input, wifi, bt)
@@ -755,6 +786,7 @@ func main() {
 		sfx:      sfx,
 		splash:   splash,
 		stop:     stop,
+		cards:    cards,
 	}
 	defer func() {
 		if a.splash != nil {

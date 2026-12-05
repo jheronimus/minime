@@ -1033,10 +1033,14 @@ func drawDialog(dst *ebiten.Image, o DialogOptions) {
 		rowGap  = 8
 	)
 	titleH := int(textHeight("Ay", textTitle, weightSemiBold))
-	subH := 0
-	if o.Subtitle != "" {
-		subH = int(textHeight("Ay", textSmall, weightRegular)) + 4
+	subLineH := int(textHeight("Ay", textSmall, weightRegular)) + 4
+	var subLines []string
+	for _, line := range strings.Split(strings.TrimRight(o.Subtitle, "\n"), "\n") {
+		if strings.TrimSpace(line) != "" {
+			subLines = append(subLines, line)
+		}
 	}
+	subH := len(subLines) * subLineH
 	boxH := 24 + titleH + 4 + subH + 14 + len(o.Actions)*rowH + (len(o.Actions)-1)*rowGap + 24
 	x, y := (w-dialogW)/2, (h-boxH)/2
 	drawModal(dst, image.Rect(x, y, x+dialogW, y+boxH))
@@ -1045,9 +1049,9 @@ func drawDialog(dst *ebiten.Image, o DialogOptions) {
 	cy := y + 24
 	drawText(dst, o.Title, float64(cx), float64(cy), TextOptions{Size: textTitle, Weight: weightSemiBold, Align: alignCenter})
 	cy += titleH + 4
-	if o.Subtitle != "" {
-		drawText(dst, o.Subtitle, float64(cx), float64(cy), TextOptions{Size: textSmall, Color: theme.textMuted, Align: alignCenter})
-		cy += subH
+	for _, line := range subLines {
+		drawText(dst, line, float64(cx), float64(cy), TextOptions{Size: textSmall, Color: theme.textMuted, Align: alignCenter})
+		cy += subLineH
 	}
 	cy += 14
 	ax := x + 24
