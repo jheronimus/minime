@@ -15,7 +15,7 @@ command_args="-n -s -H minime"
 pidfile="/run/mdnsd.pid"
 
 depend() {
-	need localmount modules
+	need localmount
 }
 
 start() {

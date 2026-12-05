@@ -9,7 +9,6 @@ command_args="-vE 0.0.0.0 21 /usr/sbin/ftpd -A -w /mnt/"
 pidfile="/run/ftpd.pid"
 
 depend() {
-	need modules
 	need localmount
 }
 

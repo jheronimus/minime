@@ -28,7 +28,7 @@ SYSLOG_KEEP="1"
 THERMAL_POLL="5"
 
 depend() {
-	need localmount modules
+	need localmount
 }
 
 get_boot_id() {

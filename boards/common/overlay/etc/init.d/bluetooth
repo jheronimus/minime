@@ -13,6 +13,11 @@ description="Bluetooth stack (bluetoothd + bluealsa)"
 STATE_FILE="/mnt/sdcard/.minime/config/bluetooth/state.fs"
 STATE_SIZE_MB=2
 
+depend() {
+	need dbus
+	after udev-settle fb-unblank minime 
+}
+
 mount_state_file() {
 	local attempt
 	mkdir -p /mnt/sdcard/.minime/config/bluetooth 2>/dev/null || true
@@ -32,11 +37,6 @@ mount_state_file() {
 		sleep 2
 	done
 	return 1
-}
-
-depend() {
-	need dbus modules
-	after udev-settle fb-unblank minime 
 }
 
 start() {
