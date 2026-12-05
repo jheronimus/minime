@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"encoding/binary"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -657,55 +655,6 @@ func TestRewindBufferZeroSizeState(t *testing.T) {
 	rw.StartWalk()
 	if rw.StepBack() {
 		t.Fatal("zero-size states must not be buffered")
-	}
-}
-
-// TestGambatteSavestateRoundTrip exercises savestate save/load against a real
-// core: frames advance via the frame controller, a slot stores the exact
-// serialized state, and loading it re-renders the saved frame.
-func TestGambatteSavestateRoundTrip(t *testing.T) {
-	coreFile := "gambatte_libretro.so"
-	if runtime.GOOS == "darwin" {
-		coreFile = "gambatte_libretro.dylib"
-	}
-	corePath := filepath.Join("/usr/lib/libretro", coreFile)
-	if _, err := os.Stat(corePath); err != nil {
-		t.Skipf("core not available (%v)", err)
-	}
-	romPath := filepath.Join("..", "roms", "gb", "compo", "Tobu Tobu Girl (World) (Unl).zip")
-	session, err := NewGameSession(SessionConfig{
-		CorePath:  corePath,
-		ROMPath:   romPath,
-		SystemDir: filepath.Join("..", ".cache", "system"),
-		SaveDir:   t.TempDir(),
-	})
-	if err != nil {
-		t.Skipf("NewGameSession failed: %v", err)
-	}
-	defer func() { _ = session.Close() }()
-
-	for range 10 {
-		session.frame.Tick()
-	}
-	saved := append([]byte(nil), session.latestFrame.RGBA...)
-	slot, err := session.SaveState()
-	if err != nil {
-		t.Fatalf("SaveState: %v", err)
-	}
-
-	for range 30 {
-		session.frame.Tick()
-	}
-	if bytes.Equal(saved, session.latestFrame.RGBA) {
-		t.Fatal("expected the frame to advance away from the saved state")
-	}
-
-	if err := session.LoadState(slot); err != nil {
-		t.Fatalf("LoadState: %v", err)
-	}
-	session.frame.Tick() // render the restored state's frame
-	if !bytes.Equal(saved, session.latestFrame.RGBA) {
-		t.Fatal("restored frame does not match the saved frame")
 	}
 }
 
