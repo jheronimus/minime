@@ -1,12 +1,11 @@
 #!/sbin/openrc-run
 # shellcheck disable=SC2034
-# ftpd: anonymous-feel FTP to the SD card.  Mirrors the
-# Passwordless local FTP service.
+# ftpd: passwordless ftp access to the sd card
 
-description="Minime FTP daemon"
+description="FTP daemon"
 
 command="$(command -v tcpsvd 2>/dev/null || echo /usr/sbin/tcpsvd)"
-command_args="-vE 0.0.0.0 21 /usr/sbin/ftpd -A -w /mnt/sdcard"
+command_args="-vE 0.0.0.0 21 /usr/sbin/ftpd -A -w /mnt/"
 pidfile="/run/ftpd.pid"
 
 depend() {
