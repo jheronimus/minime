@@ -4,7 +4,7 @@ A frontend for retro handhelds written in Go/ebiten inspired by "mini" consoles 
 
 Minimē is designed for small romsets (30-50 games). There are no filters, playlists or folders — all games are a single list, so you can jump into any game as fast as possible.
 
-Minime also implements a custom libretro runner, similar to minarch/picoarch in spirit. It allows most games to run near-instant, and also handle rewind even for PSX on H700 devices (only tested with 1GB, 512MB will probably not work).
+Minimē also implements a custom libretro runner, similar to minarch/picoarch in spirit. It allows most games to run near-instant, and also handle rewind even for PSX on H700 devices (only tested with 1GB, 512MB will probably not work).
 
 The system is based on Alpine Linux. The boot card is a single FAT32 partition that expands on first boot, and the rootfs is a read-only image on it. This set up allows very simple OTA updates, and the whole system usually rebuilds in 3-4 minutes on Github. Uses mainline kernel, but BSP might be attempted in the future for better power management.
 
