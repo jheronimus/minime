@@ -260,7 +260,7 @@ new file mode 100644
 index 00000000000..a4da1fd2e1e
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-mipi.c
-@@ -0,0 +1,1181 @@
+@@ -0,0 +1,1179 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Generic MIPI-DSI/DPI(+SPI) Panel Driver
@@ -1236,9 +1236,9 @@ index 00000000000..a4da1fd2e1e
 +	struct panel_mipi *mipi;
 +	int err;
 +
-+	mipi = devm_kzalloc(dev, sizeof(*mipi), GFP_KERNEL);
-+	if (!mipi)
-+		return -ENOMEM;
++	mipi = devm_drm_panel_alloc(dev, __typeof(*mipi), panel, &panel_mipi_funcs, connector_type);
++	if (IS_ERR(mipi))
++		return PTR_ERR(mipi);
 +
 +	mutex_init(&mipi->lock);
 +
@@ -1277,8 +1277,6 @@ index 00000000000..a4da1fd2e1e
 +		return err;
 +
 +	/* DRM panel setup */
-+	drm_panel_init(&mipi->panel, dev, &panel_mipi_funcs, connector_type);
-+
 +	err = panel_mipi_set_backlight(&mipi->panel, dev, mipi);
 +	if (err)
 +		return dev_err_probe(dev, err, "Failed to set backlight\n");
