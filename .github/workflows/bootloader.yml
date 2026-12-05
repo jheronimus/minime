@@ -1,0 +1,116 @@
+---
+name: Build bootloaders
+
+on:
+  workflow_dispatch:
+    inputs:
+      uboot_version:
+        description: 'U-Boot version (blank = board default; H700 pins 2026.01 for the suspend stub)'
+        required: false
+        default: ''
+      boards:
+        description: 'Comma-separated boards to rebuild (blank = h700)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-boards:
+    name: Resolve board matrix
+    runs-on: ubuntu-latest
+    outputs:
+      boards: ${{ steps.set.outputs.boards }}
+    steps:
+      - id: set
+        run: |
+          if [ -n "${{ inputs.boards }}" ]; then
+            boards=$(echo '${{ inputs.boards }}' | tr ',' '\n' | jq -R . | jq -sc .)
+          else
+            boards='["h700"]'
+          fi
+          echo "boards=${boards}" >> "$GITHUB_OUTPUT"
+
+  prebuild:
+    name: Rebuild ${{ matrix.board }}
+    needs: resolve-boards
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ fromJSON(needs.resolve-boards.outputs.boards) }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bison flex libssl-dev bc python3-dev \
+            python3-setuptools device-tree-compiler swig python3-libfdt \
+            python3-pyelftools uuid-dev libgnutls28-dev python3-pycryptodome \
+            gcc-aarch64-linux-gnu
+
+      - name: Build Bootloader
+        run: |
+          ./scripts/build-bootloader.sh "${{ matrix.board }}" "${{ inputs.uboot_version }}"
+
+      - name: Upload bootloader artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootloader-${{ matrix.board }}
+          path: bootloader/${{ matrix.board }}/out/
+          if-no-files-found: error
+
+  commit:
+    name: Commit and push changes
+    needs: [resolve-boards, prebuild]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download all bootloader artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: temp-artifacts
+
+      - name: Copy artifacts and commit
+        id: commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for board in $(echo '${{ needs.resolve-boards.outputs.boards }}' | jq -r '.[]'); do
+            if [ -d "temp-artifacts/bootloader-${board}" ]; then
+              echo "Restoring bootloader for ${board}..."
+              rm -rf "bootloader/${board}/out"
+              mkdir -p "bootloader/${board}/out"
+              cp -a "temp-artifacts/bootloader-${board}/." "bootloader/${board}/out/"
+            fi
+          done
+
+          if ! git diff --quiet bootloader/; then
+            git add bootloader/
+            git commit -m "bootloaders: rebuild requested boards"
+            git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No changes to commit for any board"
+          fi
+
+      # A push made with GITHUB_TOKEN does not trigger other workflows, so ask
+      # the image build to pick up the fresh blobs explicitly.
+      - name: Trigger image build
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run "Build & Release Minime" --ref "${{ github.ref_name }}"

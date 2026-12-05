@@ -14,7 +14,7 @@ abuild() {
 	/usr/bin/abuild -F "$@"
 }
 
-ALPINE_BRANCH="v3.24"
+ALPINE_BRANCH="v3.25"
 ALPINE_ARCH="aarch64"
 ALPINE_MINIROOTFS_BASE_URL="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/releases/${ALPINE_ARCH}"
 

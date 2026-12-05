@@ -1,6 +1,12 @@
 # Linux Kernel Patches for RK3326 Handhelds
 
-These patches are applied to the mainline Linux kernel (dynamically resolved to `7.1.x`) during both the Alpine and Buildroot compilation processes.
+These patches are applied to the mainline Linux kernel (pinned to `7.3.7` by `aports/tinykernel/APKBUILD`) during both the Alpine and Buildroot compilation processes.
+
+**Status:** this fork's `tinykernel` APKBUILD rejects `DTB_BOARD=rk3326`, so this
+series is intentionally not built. The whole series, including
+`0001-panel-updates`, has been rebased to apply strictly to 7.3.7 so it is ready
+if the board is ever re-enabled. See the
+[manifest](../../../kernel-patch-manifest).
 
 ## Source Reference
 The hardware and board support patches are sourced from the **[ROCKNIX/distribution](https://github.com/ROCKNIX/distribution)** project.

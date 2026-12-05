@@ -7,4 +7,4 @@ Imported from ROCKNIX RK3566 Generic U-Boot support:
 
 These patches fix Anbernic RGxx3/RG Arc panel detection with mainline ATF and align the detected `fdtfile` names with boot partition DTB paths.
 
-Applied automatically by `minime/build/mkbootloader.sh` during the bootloader build (any `*.patch` in this directory).
+Applied automatically by `scripts/build-bootloader.sh` during the bootloader build (any `*.patch` in this directory).
