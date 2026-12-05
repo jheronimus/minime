@@ -15,8 +15,8 @@ description="Remove macOS dot files from mounted cards"
 PID_FILE="/run/dotclean.pid"
 
 depend() {
-	need localmount modules
-	before ui
+	need localmount
+	before minime
 }
 
 start() {

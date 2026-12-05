@@ -100,7 +100,7 @@ log_failure_diagnostics() {
 # --- OpenRC service ---
 
 depend() {
-	need localmount modules dbus
+	need localmount dbus
 	after fb-unblank minime
 }
 
