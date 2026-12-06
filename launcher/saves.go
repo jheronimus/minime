@@ -1211,13 +1211,25 @@ func (fc *FrameController) LoadSavestate(slot int) error {
 	if err != nil {
 		return err
 	}
-	// A state carries the layout of the core that wrote it: its size includes
-	// the cartridge's save area, which the core sizes from the save type it
-	// detects. A core build with a different layout refuses the state and only
-	// reports "retro_unserialize failed", so name the real mismatch here.
-	if want := int(fc.core.SerializeSize()); want != len(raw) {
-		return fmt.Errorf("savestate slot %d holds %d bytes but this core needs %d: it was written with a different core or save layout",
-			slot, len(raw), want)
+	// A state's size includes the cartridge's save area, which the core sizes
+	// from the save type in effect. A game that has already picked its SRAM or
+	// flash chip saves a state smaller than the same core asks for in a fresh
+	// session, where the type is still autodetect, and mGBA copies a whole state
+	// image out of the buffer and refuses a short one. The tail is harmless to
+	// invent: the state records its own save type and the loader sizes the save
+	// area from that, never from the buffer.
+	need := int(fc.core.SerializeSize())
+	if len(raw) > need {
+		return fmt.Errorf("savestate slot %d holds %d bytes but this core needs only %d: it was written by a newer core",
+			slot, len(raw), need)
+	}
+	if len(raw) < need {
+		padded := make([]byte, need)
+		copy(padded, raw)
+		for i := len(raw); i < need; i++ {
+			padded[i] = 0xFF // erased flash
+		}
+		raw = padded
 	}
 	if err := fc.core.Unserialize(raw, uint(len(raw))); err != nil {
 		return fmt.Errorf("restore savestate slot %d: %w", slot, err)
