@@ -715,21 +715,49 @@ func main() {
 	}()
 	bootProfile("platform.init.done")
 
+	// The audio codec powers up on the first hw_params call, which takes about a
+	// second on these SoCs. Run it in the background so the boot splash can be
+	// on screen while it happens: the splash animates (and chimes) as soon as
+	// the sound effects exist.
 	bootProfile("audio.init.begin")
-	audio, err := NewAudioService()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to initialize audio service: %v\n", err)
-		os.Exit(1)
+	type audioInit struct {
+		audio *AudioService
+		sfx   *SoundEffects
+		err   error
 	}
-	bootProfile("audio.init.done")
-
-	bootProfile("sfx.init.begin")
-	sfx := NewSoundEffects(audio, settings)
-	bootProfile("sfx.init.done")
+	audioReady := make(chan struct{})
+	var ai audioInit
+	go func() {
+		defer close(audioReady)
+		a, err := NewAudioService()
+		if err != nil {
+			ai.err = err
+			return
+		}
+		ai.audio = a
+		bootProfile("audio.init.done")
+		ai.sfx = NewSoundEffects(a, settings)
+		bootProfile("sfx.init.done")
+	}()
+	// waitAudio blocks until the audio device is initialized.
+	waitAudio := func() audioInit {
+		<-audioReady
+		return ai
+	}
+	// splashAudio reports the sound effects once they exist, and done=true when
+	// there is nothing left to wait for (initialized or failed).
+	splashAudio := func() (*SoundEffects, bool) {
+		select {
+		case <-audioReady:
+			return ai.sfx, true
+		default:
+			return nil, false
+		}
+	}
 
 	isShutdown := slices.Contains(os.Args[1:], "-shutdown") || slices.Contains(os.Args[1:], "--shutdown")
 	if isShutdown {
-		if runPreEbitenSplash(true, sfx, "", nil) {
+		if runPreEbitenSplash(true, splashAudio, "", nil) {
 			platform.Poweroff()
 			return
 		}
@@ -746,6 +774,9 @@ func main() {
 
 	initServices := func() {
 		bootProfile("background.init.begin")
+		// The menu needs the sound effects, which only exist once the audio
+		// device is up; waiting here runs no later than the splash itself.
+		ready := waitAudio()
 		wifi = NewWiFiService()
 		if snap := settings.Snapshot(); snap.WiFiEnabled != nil {
 			_ = wifi.SetPowered(*snap.WiFiEnabled)
@@ -766,21 +797,28 @@ func main() {
 
 		menu = NewMenu(platform, input, wifi, bt)
 		menu.BindAccounts(settings, scraper)
-		menu.SetSounds(sfx)
+		menu.SetSounds(ready.sfx)
 		bootProfile("background.init.done")
 	}
 
 	var splash *splashState
 	if isShutdown {
 		initServices()
-		splash = newShutdownSplash(sfx)
+		splash = newShutdownSplash(waitAudio().sfx)
 	} else {
 		bootProfile("pre-ebiten-splash.begin")
-		if !runPreEbitenSplash(false, sfx, splashFIFOPath(), initServices) {
-			splash = newBootSplash(sfx, splashFIFOPath())
+		if !runPreEbitenSplash(false, splashAudio, splashFIFOPath(), initServices) {
+			splash = newBootSplash(waitAudio().sfx, splashFIFOPath())
 		}
 		bootProfile("pre-ebiten-splash.done")
 	}
+
+	ready := waitAudio()
+	if ready.err != nil {
+		fmt.Fprintf(os.Stderr, "failed to initialize audio service: %v\n", ready.err)
+		os.Exit(1)
+	}
+	audio, sfx := ready.audio, ready.sfx
 
 	defer func() {
 		if scraper != nil {

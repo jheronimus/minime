@@ -725,6 +725,12 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 	crtcIDs := make([]uint32, res.countCRTCs)
 	res.connectorIDPtr = uint64(uintptr(unsafe.Pointer(&connIDs[0])))
 	res.crtcIDPtr = uint64(uintptr(unsafe.Pointer(&crtcIDs[0])))
+	// The kernel fills a count's array whenever the count is non-zero, so a
+	// count left over from the first call without a matching pointer makes it
+	// copy out to a NULL address and the ioctl fails with EFAULT ("bad
+	// address"). Clear the arrays this path does not allocate.
+	res.fbIDPtr, res.countFBs = 0, 0
+	res.encoderIDPtr, res.countEncoders = 0, 0
 	if err := drmIoctl(fd, drmIoctlModeGetRes, unsafe.Pointer(&res)); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("get DRM resource IDs: %w", err)
@@ -749,6 +755,10 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 		}
 		modes := make([]drmModeModeInfo, conn.countModes)
 		conn.modesPtr = uint64(uintptr(unsafe.Pointer(&modes[0])))
+		// Same rule as in GETRES: a count without a pointer is a NULL copy.
+		// Props and encoders are unused here, so drop both count pairs.
+		conn.propsPtr, conn.propValuesPtr, conn.countProps = 0, 0, 0
+		conn.encodersPtr, conn.countEncoders = 0, 0
 		if err := drmIoctl(fd, drmIoctlModeGetConn, unsafe.Pointer(&conn)); err != nil {
 			connectorErr = fmt.Errorf("get modes for connector %d: %w", cid, err)
 			continue
@@ -952,7 +962,12 @@ func measureCPU(face font.Face, s string) int {
 // runPreEbitenSplash renders the boot or shutdown splash directly to a DRM dumb
 // buffer before Ebitengine/Mesa initializes, optionally running bgInit in
 // parallel. Returns true when handled on DRM, false to fall back to Ebitengine.
-func runPreEbitenSplash(shutdown bool, sfx *SoundEffects, fifoPath string, bgInit func()) bool {
+//
+// audio reports whether the sound effects (and therefore the audio device) are
+// ready yet: the first frame goes up immediately, but the animation and its
+// chime wait for audio so the two stay in sync. Powering up the codec costs
+// about a second on these SoCs, and it used to run before the screen was lit.
+func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), fifoPath string, bgInit func()) bool {
 	if runtime.GOOS != "linux" {
 		if bgInit != nil {
 			bgInit()
@@ -1010,23 +1025,15 @@ func runPreEbitenSplash(shutdown bool, sfx *SoundEffects, fifoPath string, bgIni
 
 	var splash *splashState
 	if shutdown {
-		splash = newShutdownSplash(sfx)
+		splash = newShutdownSplash(nil)
 	} else {
-		splash = newBootSplash(sfx, fifoPath)
+		splash = newBootSplash(nil, fifoPath)
 	}
 	defer splash.Close()
 
-	// Play jingle immediately with Frame 1 on the dumb buffer.
-	if sfx != nil {
-		if shutdown {
-			sfx.PlayShutdown()
-		} else {
-			sfx.PlayBoot()
-		}
-	}
-
 	frame := image.NewRGBA(image.Rect(0, 0, disp.w, disp.h))
 	start := time.Now()
+	started := false
 	firstFrame := true
 	recordFirstFrame := func() {
 		if firstFrame {
@@ -1038,7 +1045,27 @@ func runPreEbitenSplash(shutdown bool, sfx *SoundEffects, fifoPath string, bgIni
 	defer ticker.Stop()
 
 	for {
-		t := time.Since(start).Seconds()
+		if !started {
+			if sfx, done := audioReady(); done {
+				started = true
+				start = time.Now()
+				// Start the chime with the animation so the two line up.
+				if sfx != nil {
+					if shutdown {
+						sfx.PlayShutdown()
+					} else {
+						sfx.PlayBoot()
+					}
+				}
+				bootProfile("splash.animation-started")
+			}
+		}
+		// Until audio is ready the idle frame is the animation's first frame:
+		// the theme background and the opening dot.
+		var t float64
+		if started {
+			t = time.Since(start).Seconds()
+		}
 		draw.Draw(frame, frame.Bounds(), image.NewUniform(theme.bg), image.Point{}, draw.Src)
 
 		yBase := disp.h/2 + 12

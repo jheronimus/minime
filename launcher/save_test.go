@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -496,6 +497,33 @@ func TestSavestateSlotRotation(t *testing.T) {
 	}
 	if _, err := os.Stat(thumbnailPath(dir, "Rotation Game", 6)); !os.IsNotExist(err) {
 		t.Fatal("thumbnail still present after delete")
+	}
+}
+
+// A state written by a core whose serialized size later changed cannot be
+// restored; that must be reported as a layout mismatch, not the core's opaque
+// retro_unserialize failure.
+func TestLoadSavestateRejectsSizeMismatch(t *testing.T) {
+	dir := t.TempDir()
+	core := &stubCore{state: []byte{1, 2, 3, 4}}
+	// A state from a session that serialized twice as much.
+	if err := writeStateFile(stateFilePath(dir, "Big Game", 1), make([]byte, 8)); err != nil {
+		t.Fatal(err)
+	}
+	fc := NewFrameController(FrameConfig{Core: core, Title: "Big Game", SaveDir: dir})
+	defer fc.Close()
+
+	err := fc.LoadSavestate(1)
+	if err == nil {
+		t.Fatal("expected a size-mismatch error")
+	}
+	if core.unser != 0 {
+		t.Fatal("core must not be asked to restore mismatched state")
+	}
+	for _, want := range []string{"8 bytes", "4"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q should mention %q", err, want)
+		}
 	}
 }
 

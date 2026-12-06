@@ -1142,6 +1142,14 @@ func (fc *FrameController) LoadSavestate(slot int) error {
 	if err != nil {
 		return err
 	}
+	// A state carries the layout of the core that wrote it: its size includes
+	// the cartridge's save area, which the core sizes from the save type it
+	// detects. A core build with a different layout refuses the state and only
+	// reports "retro_unserialize failed", so name the real mismatch here.
+	if want := int(fc.core.SerializeSize()); want != len(raw) {
+		return fmt.Errorf("savestate slot %d holds %d bytes but this core needs %d: it was written with a different core or save layout",
+			slot, len(raw), want)
+	}
 	if err := fc.core.Unserialize(raw, uint(len(raw))); err != nil {
 		return fmt.Errorf("restore savestate slot %d: %w", slot, err)
 	}
