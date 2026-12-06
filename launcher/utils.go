@@ -548,9 +548,9 @@ func newestFileTime(root string) (time.Time, int, bool) {
 	return newest, count, true
 }
 
-// syncConfigTree mirrors src into dst, replacing files. The Bluetooth pairing
-// database is a live loop-mounted ext2 image, so it is copied only when it can
-// be unmounted first; a busy image is skipped rather than mirrored torn.
+// syncConfigTree mirrors src into dst, replacing files. BlueZ's address-named
+// state paths contain colons, so its database stays in an ext2 image on FAT32.
+// The live image is copied only when it can be unmounted, to avoid a torn copy.
 // btConfigDir is the boot card's config dir, whose state image is remounted
 // afterwards.
 func syncConfigTree(src, dst, btConfigDir string) (skipped []string, err error) {
