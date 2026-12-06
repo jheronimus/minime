@@ -23,9 +23,9 @@ for max_bl in /sys/class/backlight/*/max_brightness; do
 	fi
 done
 
-# Mark the first visible initramfs stage on the configured Linux console.
+# Mark the first visible initramfs stage on the active virtual terminal.
 # Minime's DRM splash replaces this red screen when it takes display ownership.
-printf '\033[41;97m\033[2J\033[H' >/dev/console 2>/dev/null || true
+printf '\033[41;97m\033[2J\033[H' >/dev/tty0 2>/dev/null || true
 
 CARD_DEV=""
 BOOT_LOG_DIR="/mnt/sdcard"
