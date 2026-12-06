@@ -1,0 +1,65 @@
+--- a/APKBUILD
++++ b/APKBUILD
+@@ -7,3 +7,3 @@
+ url="https://www.mesa3d.org"
+-arch="all"
++arch="aarch64"
+ license="MIT AND SGI-B-2.0 AND BSL-1.0"
+@@ -83,2 +83,3 @@
+ _dri_driverdir=/usr/lib/dri
++pkgrel=$((pkgrel + 1))
+ _gallium_drivers="r300,r600,radeonsi,nouveau,llvmpipe,virgl,zink"
+@@ -189,2 +190,17 @@
+ esac
++
++_gallium_drivers="panfrost"
++_vulkan_drivers="panfrost"
++_vulkan_layers="[]"
++_rusticl=false
++subpackages="
++	$pkgname-dbg
++	$pkgname-dev
++	$pkgname-dri-gallium:_gallium
++	$pkgname-egl
++	$pkgname-gl
++	$pkgname-gles
++	$pkgname-gbm
++	$pkgname-vulkan-panfrost:_vulkan
++	"
+ 
+@@ -238,3 +254,3 @@
+ 		-Dshader-cache=enabled \
+-		-Dxlib-lease=enabled \
++		-Dxlib-lease=disabled \
+ 		-Dxmlconfig=enabled \
+@@ -249,7 +265,10 @@
+ 		-Dfreedreno-kmds=msm,virtio \
+-		-Dplatforms=x11,wayland \
++		-Dplatforms=[] \
++		-Degl-native-platform=surfaceless \
+ 		-Dllvm=enabled \
+ 		-Dshared-llvm=enabled \
++		-Ddraw-use-llvm=false \
++		-Dinstall-mesa-clc=false \
+ 		-Dgbm=enabled \
+-		-Dglx=dri \
++		-Dglx=disabled \
+ 		-Dopengl=true \
+@@ -258,8 +277,8 @@
+ 		-Degl=enabled \
+-		-Dgallium-extra-hud=true \
+-		-Dgallium-rusticl=$_rusticl \
++		-Dgallium-extra-hud=false \
++		-Dgallium-rusticl=false \
+ 		-Dgallium-rusticl-enable-drivers=auto,freedreno \
+-		-Dgallium-va=enabled \
++		-Dgallium-va=disabled \
+ 		-Drust_std=2021 \
+-		-Dvideo-codecs=all \
++		-Dvideo-codecs=[] \
+ 		. output
+@@ -359,3 +378,3 @@
+ 	# libgallium_dri.so
+-	_mv_links $_dri_driverdir swrast_dri.so
++	_mv_links $_dri_driverdir panfrost_dri.so
+ }
