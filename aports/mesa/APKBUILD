@@ -21,7 +21,7 @@ depends_dev="
 	libxdamage-dev
 	libxshmfence-dev
 	"
-makedepends="libdrm-dev libxdamage-dev libxshmfence-dev binutils bison cbindgen elfutils-dev eudev-dev expat-dev findutils flex gettext glslang-dev libdisplay-info-dev libtool libva-dev libx11-dev libxfixes-dev libxml2-dev libxrandr-dev libxxf86vm-dev meson py3-cparser py3-mako py3-packaging py3-yaml python3 vulkan-loader-dev wayland-dev wayland-protocols xorgproto zlib-dev zstd-dev"
+makedepends="llvm23-dev libdrm-dev libxdamage-dev libxshmfence-dev binutils bison cbindgen elfutils-dev eudev-dev expat-dev findutils flex gettext glslang-dev libdisplay-info-dev libtool libva-dev libx11-dev libxfixes-dev libxml2-dev libxrandr-dev libxxf86vm-dev meson py3-cparser py3-mako py3-packaging py3-yaml python3 vulkan-loader-dev wayland-dev wayland-protocols xorgproto zlib-dev zstd-dev"
 source="https://mesa.freedesktop.org/archive/mesa-${pkgver/_/-}.tar.xz
 	https://raw.githubusercontent.com/alpinelinux/aports/3.25-stable/main/mesa/23575.patch
 	"
@@ -31,6 +31,7 @@ options="!check"
 _dri_driverdir=/usr/lib/dri
 
 build() {
+	# CLC needs LLVM to build; disable LLVM in Gallium and do not install the compiler.
 	abuild-meson \
 		-Db_ndebug=true \
 		-Db_lto=false \
@@ -48,8 +49,11 @@ build() {
 		-Dvulkan-layers=[] \
 		-Dplatforms=[] \
 		-Degl-native-platform=surfaceless \
-		-Dllvm=disabled \
-		-Dshared-llvm=disabled \
+		-Dllvm=enabled \
+		-Dshared-llvm=enabled \
+		-Ddraw-use-llvm=false \
+		-Dmesa-clc=enabled \
+		-Dinstall-mesa-clc=false \
 		-Dgbm=enabled \
 		-Dglx=disabled \
 		-Dopengl=true \
