@@ -703,15 +703,18 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 	}
 	f, err := os.OpenFile(cardPath, os.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open %s: %w", cardPath, err)
 	}
 	fd := f.Fd()
-	_ = drmIoctl(fd, drmIoctlSetMaster, nil)
+	if err := drmIoctl(fd, drmIoctlSetMaster, nil); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("acquire DRM master on %s: %w", cardPath, err)
+	}
 
 	var res drmModeCardRes
 	if err := drmIoctl(fd, drmIoctlModeGetRes, unsafe.Pointer(&res)); err != nil {
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("get DRM resources: %w", err)
 	}
 	if res.countConnectors == 0 || res.countCRTCs == 0 {
 		_ = f.Close()
@@ -724,7 +727,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 	res.crtcIDPtr = uint64(uintptr(unsafe.Pointer(&crtcIDs[0])))
 	if err := drmIoctl(fd, drmIoctlModeGetRes, unsafe.Pointer(&res)); err != nil {
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("get DRM resource IDs: %w", err)
 	}
 	runtime.KeepAlive(connIDs)
 	runtime.KeepAlive(crtcIDs)
@@ -732,11 +735,13 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 	var chosenConn uint32
 	var chosenCRTC uint32
 	var chosenMode drmModeModeInfo
+	var connectorErr error
 
 	for _, cid := range connIDs {
 		var conn drmModeGetConnector
 		conn.connectorID = cid
 		if err := drmIoctl(fd, drmIoctlModeGetConn, unsafe.Pointer(&conn)); err != nil {
+			connectorErr = fmt.Errorf("get connector %d: %w", cid, err)
 			continue
 		}
 		if conn.connection != drmConnectorConnected || conn.countModes == 0 {
@@ -745,6 +750,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 		modes := make([]drmModeModeInfo, conn.countModes)
 		conn.modesPtr = uint64(uintptr(unsafe.Pointer(&modes[0])))
 		if err := drmIoctl(fd, drmIoctlModeGetConn, unsafe.Pointer(&conn)); err != nil {
+			connectorErr = fmt.Errorf("get modes for connector %d: %w", cid, err)
 			continue
 		}
 		runtime.KeepAlive(modes)
@@ -772,6 +778,9 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 
 	if chosenConn == 0 || chosenMode.hdisplay == 0 || chosenMode.vdisplay == 0 {
 		_ = f.Close()
+		if connectorErr != nil {
+			return nil, fmt.Errorf("no connected DRM mode: %w", connectorErr)
+		}
 		return nil, fmt.Errorf("no connected DRM mode")
 	}
 
@@ -782,7 +791,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 	}
 	if err := drmIoctl(fd, drmIoctlModeCreateDumb, unsafe.Pointer(&create)); err != nil {
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("create DRM dumb buffer: %w", err)
 	}
 
 	fb := drmModeFBCmd{
@@ -797,7 +806,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 		dest := drmModeDestroyDumb{handle: create.handle}
 		_ = drmIoctl(fd, drmIoctlModeDestroyDumb, unsafe.Pointer(&dest))
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("add DRM framebuffer: %w", err)
 	}
 
 	mapReq := drmModeMapDumb{handle: create.handle}
@@ -806,7 +815,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 		dest := drmModeDestroyDumb{handle: create.handle}
 		_ = drmIoctl(fd, drmIoctlModeDestroyDumb, unsafe.Pointer(&dest))
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("map DRM dumb buffer: %w", err)
 	}
 
 	mmapBuf, err := unix.Mmap(int(fd), int64(mapReq.offset), int(create.size), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
@@ -815,7 +824,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 		dest := drmModeDestroyDumb{handle: create.handle}
 		_ = drmIoctl(fd, drmIoctlModeDestroyDumb, unsafe.Pointer(&dest))
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("mmap DRM dumb buffer: %w", err)
 	}
 
 	connPtr := chosenConn
@@ -833,7 +842,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 		dest := drmModeDestroyDumb{handle: create.handle}
 		_ = drmIoctl(fd, drmIoctlModeDestroyDumb, unsafe.Pointer(&dest))
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("set DRM display mode: %w", err)
 	}
 	runtime.KeepAlive(connPtr)
 
@@ -953,7 +962,8 @@ func runPreEbitenSplash(shutdown bool, sfx *SoundEffects, fifoPath string, bgIni
 	bootProfile("drm.open.begin")
 	disp, err := openDRMDumbDisplay()
 	if err != nil {
-		bootProfile("drm.open.failed")
+		fmt.Fprintf(os.Stderr, "boot-profile elapsed=%s stage=drm.open.failed error=%q\n",
+			time.Since(bootProfileStart).Round(time.Millisecond), err)
 		if bgInit != nil {
 			bgInit()
 		}

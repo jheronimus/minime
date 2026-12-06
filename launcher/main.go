@@ -849,6 +849,7 @@ func main() {
 		}
 	}
 
+	bootProfile("ebiten.run.begin")
 	if err := ebiten.RunGame(a); err != nil && !errors.Is(err, ebiten.Termination) {
 		fmt.Fprintf(os.Stderr, "launcher error: %v\n", err)
 		os.Exit(1)
