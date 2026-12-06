@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -36,6 +37,41 @@ func TestSessionCoreLoopStopsOnPause(t *testing.T) {
 	s.Pause()
 	if core.runs == running {
 		t.Fatal("expected the emulation goroutine to resume")
+	}
+}
+
+func TestGameSessionSetOptionPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	store := NewSettingsStore(path)
+	s := &GameSession{
+		coreName:    "mednafen_pce_fast",
+		settings:    store,
+		coreOptions: map[string]string{"pce_fast_nospritelimit": "disabled"},
+		optionDefs:  []CoreOption{{Key: "pce_fast_nospritelimit", Default: "disabled"}},
+	}
+
+	s.SetOption("pce_fast_nospritelimit", "enabled")
+	got := NewSettingsStore(path).Snapshot().CoreOptions["mednafen_pce_fast"]["pce_fast_nospritelimit"]
+	if got != "enabled" {
+		t.Fatalf("persisted core option = %q, want enabled", got)
+	}
+
+	s.ResetOption("pce_fast_nospritelimit")
+	if _, ok := NewSettingsStore(path).Snapshot().CoreOptions["mednafen_pce_fast"]["pce_fast_nospritelimit"]; ok {
+		t.Fatal("reset core option is still persisted")
+	}
+}
+
+func TestOptionValueUsesPersistedOverride(t *testing.T) {
+	s := &GameSession{persistedOptions: map[string]string{"region": "pal"}}
+	if got := s.optionValue("region", "ntsc"); got != "pal" {
+		t.Fatalf("optionValue(region) = %q, want pal", got)
+	}
+	if !s.optionsChanged {
+		t.Fatal("persisted override did not mark options changed")
+	}
+	if got := s.optionValue("other", "default"); got != "default" {
+		t.Fatalf("optionValue(other) = %q, want default", got)
 	}
 }
 

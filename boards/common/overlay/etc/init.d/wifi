@@ -23,7 +23,7 @@ wifi_config_file="/mnt/sdcard/.minime/config/wifi.cfg"
 wpa_supplicant_conf="/mnt/sdcard/.minime/config/wifi/wpa_supplicant.conf"
 dbus_pidfile="/run/dbus/pid"
 iwd_pidfile="/run/iwd.pid"
-diagnostic_logfile="/tmp/wifi.diagnostics"
+diagnostic_logfile=""
 
 # --- Timeouts ---
 wifi_driver_wait_seconds=5
@@ -75,6 +75,17 @@ check_wifi_hardware() {
 	return 1
 }
 
+# Resolve the per-boot log directory established by the initramfs.
+resolve_diagnostic_log() {
+	logs_dir="/mnt/sdcard/.minime/logs"
+	boot_id="$(cat "${logs_dir}/current" 2>/dev/null || true)"
+	if [ -n "${boot_id}" ] && [ -d "${logs_dir}/${boot_id}" ]; then
+		printf '%s' "${logs_dir}/${boot_id}/wifi.diagnostics"
+	else
+		printf '%s' "${logs_dir}/wifi.diagnostics"
+	fi
+}
+
 log_failure_diagnostics() {
 	reason="$1"
 	{
@@ -98,8 +109,7 @@ log_failure_diagnostics() {
 		ls -la "${iwd_state_dir}" 2>&1 || true
 	} >>"${diagnostic_logfile}"
 	if [ -d /mnt/sdcard ]; then
-		cp -f "${diagnostic_logfile}" /mnt/sdcard/wifi.diagnostics 2>/dev/null || true
-		log_boot "startup failed: ${reason}; diagnostics in /mnt/sdcard/wifi.diagnostics"
+		log_boot "startup failed: ${reason}; diagnostics in ${diagnostic_logfile}"
 	fi
 	logger -t wifi "startup failed: ${reason}; diagnostics in ${diagnostic_logfile}" 2>/dev/null || true
 	echo "wifi: startup failed: ${reason}" >&2
@@ -114,6 +124,9 @@ depend() {
 
 minime_start_impl() {
 	ebegin "Starting Wi-Fi (iwd)"
+
+	diagnostic_logfile="$(resolve_diagnostic_log)"
+	mkdir -p "${diagnostic_logfile%/*}" 2>/dev/null || true
 
 	if ! check_wifi_hardware; then
 		log_failure_diagnostics "missing-${wifi_interface}"
