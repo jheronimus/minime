@@ -82,7 +82,8 @@ alsa-plugins
 libsamplerate
 
 # --- GLES / DRM / GBM / KMS / Vulkan (Mesa Panfrost & PanVK) --------------
-mesa
+# The base mesa package is built locally with only Panfrost drivers; its
+# runtime split packages below are emitted by aports/mesa/APKBUILD.
 mesa-gl
 mesa-dri-gallium
 mesa-egl
@@ -114,6 +115,7 @@ libstdc++
 #               invokes it.
 # Both are additive: build the aports and re-add the line when you want them.
 fatresize
+mesa
 mdnsd
 libretro-beetle-ngp
 libretro-beetle-pce-fast
