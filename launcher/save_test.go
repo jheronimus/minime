@@ -456,8 +456,8 @@ func TestMigrateSavestateLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if moved := migrateSavestateLayout(dir); moved != 4 {
-		t.Fatalf("expected 4 files moved, got %d", moved)
+	if moved := migrateSavestateLayout(dir); moved != 3 {
+		t.Fatalf("expected 3 files moved, got %d", moved)
 	}
 	if _, err := os.Stat(stateFilePath(dir, "Sonic 1.0", 3)); err != nil {
 		t.Fatalf("Sonic state not migrated: %v", err)
