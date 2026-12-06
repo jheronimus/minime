@@ -7,15 +7,12 @@
 
 description="Wi-Fi service (iwd)"
 
-# shellcheck source=../../../scripts/init-timing.sh
-. /usr/share/minime/scripts/init-timing.sh
-
 start() {
-	minime_timed_action start minime_start_impl
+	minime_start_impl
 }
 
 stop() {
-	minime_timed_action stop minime_stop_impl
+	minime_stop_impl
 }
 
 # --- Configuration ---

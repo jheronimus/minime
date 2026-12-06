@@ -5,14 +5,6 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 
-initramfs_timing() {
-	if ! printf '<6>MINIME_INIT_TIMING service=initramfs event=%s\n' "$1" >/dev/kmsg 2>/dev/null; then
-		echo "MINIME_INIT_TIMING: unable to write initramfs marker" >/dev/console
-	fi
-}
-
-initramfs_timing initramfs.start
-
 # Single-owner backlight: set to max from sysfs before bootsplash
 for max_bl in /sys/class/backlight/*/max_brightness; do
 	if [ -r "$max_bl" ]; then
@@ -22,10 +14,6 @@ for max_bl in /sys/class/backlight/*/max_brightness; do
 		fi
 	fi
 done
-
-# Mark the first visible initramfs stage on the active virtual terminal.
-# Minime's DRM splash replaces this red screen when it takes display ownership.
-printf '\033[41;97m\033[2J\033[H' >/dev/tty0 2>/dev/null || true
 
 CARD_DEV=""
 BOOT_LOG_DIR="/mnt/sdcard"
@@ -151,7 +139,6 @@ bootdev_card() {
 }
 
 # Wait for Linux to enumerate SD/eMMC devices and mount the partition.
-initramfs_timing system-card-probe.begin
 BOOT_DEV="$(bootdev_card 2>/dev/null || true)"
 BOOT_DEV_TRIED=0
 for _i in 1 2 3 4 5 6 7 8 9 10; do
@@ -174,8 +161,6 @@ if [ -z "$CARD_DEV" ]; then
 	echo "ERROR: failed to mount a MINIME FAT partition" >/dev/console
 	exec sh
 fi
-initramfs_timing system-card-probe.end
-
 log_card "[INITRAMFS] Initialized persistent logging on $CARD_DEV"
 
 # Mount the secondary data card (TF2). It is data only: nothing on it is ever
@@ -184,7 +169,6 @@ log_card "[INITRAMFS] Initialized persistent logging on $CARD_DEV"
 # it once the UI is up.
 DATA_CARD_DEV=""
 mkdir -p /mnt/sdcard2
-initramfs_timing data-card-probe.begin
 for dev in /dev/mmcblk*p1 /dev/vd*1 /dev/sd*1; do
 	[ -b "$dev" ] || continue
 	[ "$dev" = "$CARD_DEV" ] && continue
@@ -200,8 +184,6 @@ for dev in /dev/mmcblk*p1 /dev/vd*1 /dev/sd*1; do
 		break
 	fi
 done
-initramfs_timing data-card-probe.end
-
 # H700 DDR3/DDR4 runtime detection.
 # The default U-Boot at SD card offset 8K is built for LPDDR4 (DCDC3=1100mV).
 # If this device has LPDDR3 memory (DCDC3=1200mV), swap in the DDR3 U-Boot
@@ -347,13 +329,11 @@ if [ -f /mnt/sdcard/.minime/config/first_boot_expand ]; then
 fi
 
 log_card "[INITRAMFS] Mounting EROFS system image..."
-initramfs_timing system-image-mount.begin
 mkdir -p /mnt/system
 if ! mount -t erofs -o loop,ro /mnt/sdcard/.minime/system /mnt/system; then
 	log_card "ERROR: failed to mount /mnt/sdcard/.minime/system"
 	exec sh
 fi
-initramfs_timing system-image-mount.end
 log_card "[INITRAMFS] EROFS system image mounted successfully."
 
 # Pre-emptively fix clock skew by advancing the system time to the rootfs build time
@@ -410,7 +390,6 @@ if [ ! -x /mnt/system/sbin/init ]; then
 fi
 
 log_card "[INITRAMFS] Moving mounts and switching root to /mnt/system..."
-initramfs_timing switch-root.begin
 mount -o move /sys /mnt/system/sys
 mount -o move /proc /mnt/system/proc
 mount -o move /dev /mnt/system/dev
