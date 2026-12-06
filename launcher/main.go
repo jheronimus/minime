@@ -589,6 +589,9 @@ func (a *app) drawLauncherChrome(screen *ebiten.Image) {
 		s.Charging = bat.Charging
 	}
 	s.Time = time.Now().Format("15:04")
+	// The menu dims the launcher under its dark scrim, so the tray switches to
+	// light indicators while it is open.
+	s.OnScrim = a.menu != nil && a.menu.IsOpen()
 	drawStatusBar(screen, screen.Bounds().Dx(), s)
 }
 

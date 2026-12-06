@@ -389,13 +389,13 @@ func TestMenuAccountsPage(t *testing.T) {
 		t.Errorf("OK without edits must keep stored login, got %v", got)
 	}
 
-	// X cancels back to the accounts page without saving.
+	// B cancels back to the accounts page without saving.
 	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
 		t.Fatalf("expected OSK, page=%v", m.page)
 	}
 	m.kb.buf = []rune("changed")
-	if m.updateOSK(1<<DeviceIDJoypadX) != MenuActionNone || m.page != menuPageAccounts {
-		t.Errorf("X must cancel back to accounts page, page=%v", m.page)
+	if m.updateOSK(1<<DeviceIDJoypadB) != MenuActionNone || m.page != menuPageAccounts {
+		t.Errorf("B must cancel back to accounts page, page=%v", m.page)
 	}
 	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
 		t.Errorf("cancel must not save, got %v", got)
@@ -484,8 +484,8 @@ func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
 		t.Errorf("wifi passphrase prompt must be masked")
 	}
 	m.kb.buf = []rune("hunter2")
-	if m.updateOSK(1<<DeviceIDJoypadX) != MenuActionNone || m.page != menuPageWiFi {
-		t.Errorf("X must return to the wifi page, got %v", m.page)
+	if m.updateOSK(1<<DeviceIDJoypadB) != MenuActionNone || m.page != menuPageWiFi {
+		t.Errorf("B must return to the wifi page, got %v", m.page)
 	}
 }
 
@@ -531,14 +531,14 @@ func TestMenuSavestateStrip(t *testing.T) {
 	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.SetSavestates(backend)
 
-	// Without a savestate backend bound, the strip is unreachable: Up keeps
-	// focus on the rows.
+	// Without a savestate backend bound, the strip is unreachable: Up rolls
+	// over to the last row instead of focusing it.
 	plain := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	plain.Open(true, "Test")
 	plain.cursor = 0
 	plain.updateMain(1 << DeviceIDJoypadUp)
-	if plain.cursor != 0 {
-		t.Fatalf("expected rows focus without a backend, cursor=%d", plain.cursor)
+	if want := len(plain.mainItems()) - 1; plain.cursor != want {
+		t.Fatalf("expected row rollover without a backend, cursor=%d want %d", plain.cursor, want)
 	}
 
 	m.Open(true, "Test")

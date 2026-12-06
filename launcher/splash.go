@@ -837,6 +837,15 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 		return nil, fmt.Errorf("mmap DRM dumb buffer: %w", err)
 	}
 
+	// Fill the buffer with the splash background before modesetting so the
+	// panel lights up off-white instead of flashing the buffer's initial black.
+	for i := 0; i+3 < len(mmapBuf); i += 4 {
+		mmapBuf[i+0] = theme.bg.B
+		mmapBuf[i+1] = theme.bg.G
+		mmapBuf[i+2] = theme.bg.R
+		mmapBuf[i+3] = 0xFF
+	}
+
 	connPtr := chosenConn
 	crtc := drmModeCrtc{
 		setConnectorsPtr: uint64(uintptr(unsafe.Pointer(&connPtr))),
@@ -897,6 +906,119 @@ func (d *drmDumbDisplay) close() {
 	_ = drmIoctl(d.fd, drmIoctlModeDestroyDumb, unsafe.Pointer(&dest))
 	_ = drmIoctl(d.fd, drmIoctlDropMaster, nil)
 	_ = d.f.Close()
+}
+
+// framebufferConsole is the fbdev console the kernel repaints when the DRM
+// splash drops master. Mesa/Ebitengine cannot take the display until then, so
+// the splash paints its last frame into this buffer to keep the logo on the
+// panel until Ebitengine presents its first frame.
+type framebufferConsole struct {
+	f          *os.File
+	buf        []byte
+	w, h       int
+	stride     int
+	bpp        int
+	xoff, yoff int
+}
+
+// openFramebufferConsole finds the first usable fbdev device and maps it.
+func openFramebufferConsole() (*framebufferConsole, error) {
+	matches, _ := filepath.Glob("/sys/class/graphics/fb*")
+	for _, dir := range matches {
+		name := filepath.Base(dir)
+		bpp, err := readSysInt(filepath.Join(dir, "bits_per_pixel"))
+		if err != nil || (bpp != 16 && bpp != 32) {
+			continue
+		}
+		stride, err := readSysInt(filepath.Join(dir, "stride"))
+		if err != nil {
+			continue
+		}
+		virtual, err := os.ReadFile(filepath.Join(dir, "virtual_size"))
+		if err != nil {
+			continue
+		}
+		wStr, hStr, ok := strings.Cut(strings.TrimSpace(string(virtual)), ",")
+		if !ok {
+			continue
+		}
+		w, errW := strconv.Atoi(strings.TrimSpace(wStr))
+		h, errH := strconv.Atoi(strings.TrimSpace(hStr))
+		if errW != nil || errH != nil || w <= 0 || h <= 0 {
+			continue
+		}
+		xoff, _ := readSysInt(filepath.Join(dir, "xoffset"))
+		yoff, _ := readSysInt(filepath.Join(dir, "yoffset"))
+		f, err := os.OpenFile("/dev/"+name, os.O_RDWR, 0)
+		if err != nil {
+			continue
+		}
+		buf, err := unix.Mmap(int(f.Fd()), 0, stride*h, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+		if err != nil {
+			_ = f.Close()
+			continue
+		}
+		return &framebufferConsole{f: f, buf: buf, w: w, h: h, stride: stride, bpp: bpp, xoff: xoff, yoff: yoff}, nil
+	}
+	return nil, fmt.Errorf("no usable framebuffer console")
+}
+
+func readSysInt(path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(data)))
+}
+
+// present copies an RGBA frame into the mapped console buffer.
+func (c *framebufferConsole) present(src *image.RGBA) {
+	if c == nil {
+		return
+	}
+	w := min(c.w-c.xoff, src.Bounds().Dx())
+	h := min(c.h-c.yoff, src.Bounds().Dy())
+	bytesPerPixel := c.bpp / 8
+	for y := range h {
+		row := c.buf[(c.yoff+y)*c.stride:]
+		srcRow := src.Pix[y*src.Stride:]
+		for x := range w {
+			si := x * 4
+			r, g, b := srcRow[si], srcRow[si+1], srcRow[si+2]
+			di := (c.xoff + x) * bytesPerPixel
+			switch c.bpp {
+			case 32:
+				row[di], row[di+1], row[di+2], row[di+3] = b, g, r, 0xFF
+			case 16:
+				v := uint16(r>>3)<<11 | uint16(g>>2)<<5 | uint16(b>>3)
+				row[di], row[di+1] = byte(v), byte(v>>8)
+			}
+		}
+	}
+}
+
+func (c *framebufferConsole) close() {
+	if c == nil {
+		return
+	}
+	_ = unix.Munmap(c.buf)
+	_ = c.f.Close()
+}
+
+const (
+	kdSetMode  = 0x4B3A
+	kdGraphics = 0x01
+)
+
+// setConsoleGraphicsMode pins the active VT out of text mode so fbcon does not
+// repaint the frame painted into its buffer.
+func setConsoleGraphicsMode() {
+	f, err := os.OpenFile("/dev/tty0", os.O_RDWR, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_ = unix.IoctlSetInt(int(f.Fd()), kdSetMode, kdGraphics)
 }
 
 func fillCircleRGBA(dst *image.RGBA, cx, cy, r float64, c color.RGBA) {
@@ -1193,6 +1315,15 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 
 	if bgDone != nil {
 		<-bgDone
+	}
+
+	// Keep the finished logo on the panel across the DRM-to-Ebitengine handoff.
+	// Dropping DRM master otherwise hands the display back to fbcon, which
+	// repaints black until Mesa and Ebitengine present their first frame.
+	if fb, err := openFramebufferConsole(); err == nil {
+		setConsoleGraphicsMode()
+		fb.present(frame)
+		fb.close()
 	}
 	return true
 }

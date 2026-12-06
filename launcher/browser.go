@@ -612,17 +612,27 @@ func (b *Browser) Update() *LaunchRequest {
 	if len(b.games) == 0 {
 		return nil
 	}
-	if pressed&(1<<DeviceIDJoypadLeft) != 0 && b.cursor > 0 {
-		b.slideFrom = b.cursor
-		b.cursor--
-		b.slideStart = time.Now()
-		b.status = ""
-	}
-	if pressed&(1<<DeviceIDJoypadRight) != 0 && b.cursor < len(b.games)-1 {
-		b.slideFrom = b.cursor
-		b.cursor++
-		b.slideStart = time.Now()
-		b.status = ""
+	// Left/right roll over at the library edges. slideFrom is nudged one card
+	// past the opposite end on a wrap so the strip still glides the right way.
+	if n := len(b.games); n > 1 {
+		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+			b.slideFrom = b.cursor
+			b.cursor = (b.cursor - 1 + n) % n
+			if b.cursor == n-1 {
+				b.slideFrom = n
+			}
+			b.slideStart = time.Now()
+			b.status = ""
+		}
+		if pressed&(1<<DeviceIDJoypadRight) != 0 {
+			b.slideFrom = b.cursor
+			b.cursor = (b.cursor + 1) % n
+			if b.cursor == 0 {
+				b.slideFrom = -1
+			}
+			b.slideStart = time.Now()
+			b.status = ""
+		}
 	}
 
 	g := b.games[b.cursor]
