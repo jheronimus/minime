@@ -5,11 +5,8 @@
 
 description="Unblank framebuffer console"
 
-# shellcheck source=../../../scripts/init-timing.sh
-. /usr/share/minime/scripts/init-timing.sh
-
 start() {
-	minime_timed_action start minime_start_impl
+	minime_start_impl
 }
 
 depend() {

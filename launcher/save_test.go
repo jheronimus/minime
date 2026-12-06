@@ -470,8 +470,13 @@ func TestSavestateSlotRotation(t *testing.T) {
 	if slot, _ = fc.SaveSavestate(); slot != 7 {
 		t.Fatalf("expected auto slot 7, got %d", slot)
 	}
-	if slot, _ = fc.SaveSavestate(); slot != 0 {
-		t.Fatalf("expected wrap-around to slot 0, got %d", slot)
+	for want := slot + 1; want < savestateSlotCount; want++ {
+		if slot, err = fc.SaveSavestate(); err != nil || slot != want {
+			t.Fatalf("expected auto slot %d, got %d (err=%v)", want, slot, err)
+		}
+	}
+	if slot, err = fc.SaveSavestate(); err != nil || slot != 0 {
+		t.Fatalf("expected wrap-around to slot 0, got %d (err=%v)", slot, err)
 	}
 
 	// Loading restores the exact serialized bytes.

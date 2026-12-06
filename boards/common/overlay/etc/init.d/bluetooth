@@ -6,15 +6,12 @@
 
 description="Bluetooth stack (bluetoothd + bluealsad)"
 
-# shellcheck source=../../../scripts/init-timing.sh
-. /usr/share/minime/scripts/init-timing.sh
-
 start() {
-	minime_timed_action start minime_start_impl
+	minime_start_impl
 }
 
 stop() {
-	minime_timed_action stop minime_stop_impl
+	minime_stop_impl
 }
 
 # BlueZ state lives in a small ext2 image file inside the FAT userdata
@@ -38,12 +35,9 @@ mount_state_file() {
 			dd if=/dev/zero of="${STATE_FILE}" bs=1M count="${STATE_SIZE_MB}" 2>/dev/null || { sleep 1; continue; }
 			mkfs.ext2 -q -F -m 0 -i 8192 "${STATE_FILE}" 2>/dev/null || { rm -f "${STATE_FILE}"; sleep 1; continue; }
 		fi
-		minime_init_timing "state.mount.attempt=${attempt}"
 		if mount -o loop,noatime "${STATE_FILE}" /var/lib/bluetooth 2>/dev/null; then
-			minime_init_timing "state.mount.success_attempt=${attempt}"
 			return 0
 		fi
-		minime_init_timing "state.mount.failure_attempt=${attempt}"
 		# Corrupt image: rebuild it (pairing is re-creatable).
 		e2fsck -p "${STATE_FILE}" >/dev/null 2>&1 || {
 			dd if=/dev/zero of="${STATE_FILE}" bs=1M count="${STATE_SIZE_MB}" 2>/dev/null
@@ -163,9 +157,7 @@ minime_stop_impl() {
 
 	if [ -n "${bt_fstype}" ]; then
 		sync
-		minime_init_timing state.unmount.begin
 		umount /var/lib/bluetooth 2>/dev/null || true
-		minime_init_timing state.unmount.end
 	fi
 
 	eend 0
