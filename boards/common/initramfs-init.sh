@@ -312,11 +312,10 @@ if [ -f /mnt/sdcard/.minime/config/first_boot_expand ]; then
 	echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
 	BOOT_LOG_DIR="/mnt/sdcard"
 
-	# Re-hide the system directories (mkfs.vfat resets the hidden attribute).
+	# Re-hide the Minime directory (mkfs.vfat resets the hidden attribute).
 	# Run via chroot into the EROFS system (its busybox has the fatattr applet).
 	mount --bind /mnt/sdcard /mnt/system/mnt/sdcard 2>/dev/null || true
 	chroot /mnt/system fatattr +h /mnt/sdcard/.minime 2>/dev/null || true
-	chroot /mnt/system fatattr +h /mnt/sdcard/.system 2>/dev/null || true
 	umount /mnt/system/mnt/sdcard 2>/dev/null || true
 
 	umount "$STAGE" 2>/dev/null || true

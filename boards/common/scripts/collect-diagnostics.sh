@@ -5,13 +5,13 @@
 # Produces: /mnt/sdcard/minime-diagnostics-YYYYmmdd.tar.gz
 #
 # Contents: all per-boot logs (.minime/logs/), live dmesg, wifi diagnostics,
-# device config, ui.env, and UI build identity (.system/version.txt).
+# and device config.
 
 set -eu
 
 ROOT="/mnt/sdcard"
 STAGE="$(mktemp -d /tmp/diag.XXXXXX 2>/dev/null || echo /tmp/diag)"
-mkdir -p "${STAGE}/logs" "${STAGE}/minime" "${STAGE}/system"
+mkdir -p "${STAGE}/logs" "${STAGE}/minime"
 trap 'rm -rf "${STAGE}" 2>/dev/null || true' EXIT HUP INT TERM
 
 copy_logs() {
@@ -22,20 +22,16 @@ copy_logs() {
 	# Legacy root-level logs.
 	cp -f "${ROOT}/boot.log" "${STAGE}/logs/" 2>/dev/null || true
 	cp -f "${ROOT}/wifi.diagnostics" "${STAGE}/logs/" 2>/dev/null || true
-	cp -f "${ROOT}/ui.log" "${STAGE}/logs/" 2>/dev/null || true
 	# Current kernel ring buffer (live).
 	dmesg >"${STAGE}/logs/dmesg.current" 2>/dev/null || true
 }
 
 copy_config() {
 	cp -f "${ROOT}/.minime/config/device.cfg" "${STAGE}/minime/" 2>/dev/null || true
-	cp -f "${ROOT}/.minime/ui.env" "${STAGE}/minime/" 2>/dev/null || true
 	cp -f "${ROOT}/.minime/manifest.json" "${STAGE}/minime/" 2>/dev/null || true
 	if [ -d "${ROOT}/.minime/config" ]; then
 		cp -a "${ROOT}/.minime/config/." "${STAGE}/minime/config/" 2>/dev/null || true
 	fi
-	cp -f "${ROOT}/.system/version.txt" "${STAGE}/system/" 2>/dev/null || true
-	cp -f "${ROOT}/.system/commits.txt" "${STAGE}/system/" 2>/dev/null || true
 }
 
 copy_logs

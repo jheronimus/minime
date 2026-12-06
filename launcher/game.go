@@ -80,6 +80,9 @@ type GameSession struct {
 	optionsChanged bool
 	coreName       string
 	settings       *SettingsStore
+	// persistedOptions is the saved override snapshot for this core, captured
+	// before the core declares its options so load-time reads see user values.
+	persistedOptions map[string]string
 }
 
 func (s *GameSession) applyGeometry(geom GameGeometry) {
@@ -154,19 +157,25 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	}
 
 	title := gameTitle(cfg.ROMPath)
+	coreID := coreName(cfg.CorePath)
+	var persistedOptions map[string]string
+	if cfg.Settings != nil {
+		persistedOptions = cfg.Settings.Snapshot().CoreOptions[coreID]
+	}
 	s := &GameSession{
-		title:       title,
-		core:        core,
-		platform:    cfg.Platform,
-		input:       cfg.Input,
-		audioBuf:    NewAudioBuffer(),
-		saveDir:     cfg.SaveDir,
-		tempDir:     tempDir,
-		coreName:    coreName(cfg.CorePath),
-		settings:    cfg.Settings,
-		coreOptions: make(map[string]string),
-		prof:        newFrameProfiler(),
-		frames:      newFrameQueue(),
+		title:            title,
+		core:             core,
+		platform:         cfg.Platform,
+		input:            cfg.Input,
+		audioBuf:         NewAudioBuffer(),
+		saveDir:          cfg.SaveDir,
+		tempDir:          tempDir,
+		coreName:         coreID,
+		settings:         cfg.Settings,
+		coreOptions:      make(map[string]string),
+		persistedOptions: persistedOptions,
+		prof:             newFrameProfiler(),
+		frames:           newFrameQueue(),
 	}
 
 	pixelFormat := PixelFormat0RGB1555
@@ -198,7 +207,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			return true
 		case EnvironmentSetVariables:
 			for _, v := range GetVariables(data) {
-				s.coreOptions[v.Key()] = v.DefaultValue()
+				s.coreOptions[v.Key()] = s.optionValue(v.Key(), v.DefaultValue())
 				s.optionDefs = append(s.optionDefs, coreOptionFromVariable(&v))
 			}
 			return true
@@ -212,7 +221,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 				defs = GetCoreOptionDefinitions(data)
 			}
 			for _, d := range defs {
-				s.coreOptions[d.Key()] = d.DefaultValue()
+				s.coreOptions[d.Key()] = s.optionValue(d.Key(), d.DefaultValue())
 				s.optionDefs = append(s.optionDefs, coreOptionFromDefinition(&d))
 			}
 			return true
@@ -348,18 +357,6 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	}
 	if !core.LoadGame(gi) {
 		return fail(fmt.Errorf("core failed to load game: %s", entryPath))
-	}
-
-	// Apply persisted per-core option overrides on top of the captured
-	// defaults; the changed flag makes the core re-read variables through
-	// GetVariable on its first frames.
-	if cfg.Settings != nil {
-		for key, val := range cfg.Settings.Snapshot().CoreOptions[s.coreName] {
-			if _, known := s.coreOptions[key]; known {
-				s.coreOptions[key] = val
-				s.optionsChanged = true
-			}
-		}
 	}
 
 	av := core.GetSystemAVInfo()
@@ -576,6 +573,17 @@ func (s *GameSession) Options() []CoreOption {
 	return opts
 }
 
+// optionValue returns the saved override for key, or the core's default. It
+// runs while the core declares its options, so load-time reads already see
+// user values instead of only the live menu changes.
+func (s *GameSession) optionValue(key, def string) string {
+	if val, ok := s.persistedOptions[key]; ok && val != def {
+		s.optionsChanged = true
+		return val
+	}
+	return def
+}
+
 // SetOption applies an option change to the running core and persists it for
 // this core. Unknown keys are ignored.
 func (s *GameSession) SetOption(key, value string) {
@@ -584,8 +592,12 @@ func (s *GameSession) SetOption(key, value string) {
 	}
 	s.coreOptions[key] = value
 	s.optionsChanged = true
+	if s.persistedOptions == nil {
+		s.persistedOptions = make(map[string]string)
+	}
+	s.persistedOptions[key] = value
 	if s.settings != nil {
-		_ = s.settings.Update(func(cfg *Settings) {
+		if err := s.settings.Update(func(cfg *Settings) {
 			if cfg.CoreOptions == nil {
 				cfg.CoreOptions = make(map[string]map[string]string)
 			}
@@ -595,7 +607,9 @@ func (s *GameSession) SetOption(key, value string) {
 				cfg.CoreOptions[s.coreName] = overrides
 			}
 			overrides[key] = value
-		})
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "settings: persist core option %s/%s: %v\n", s.coreName, key, err)
+		}
 	}
 }
 
@@ -612,12 +626,15 @@ func (s *GameSession) ResetOption(key string) {
 			break
 		}
 	}
+	delete(s.persistedOptions, key)
 	if s.settings != nil {
-		_ = s.settings.Update(func(cfg *Settings) {
+		if err := s.settings.Update(func(cfg *Settings) {
 			if overrides := cfg.CoreOptions[s.coreName]; overrides != nil {
 				delete(overrides, key)
 			}
-		})
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "settings: reset core option %s/%s: %v\n", s.coreName, key, err)
+		}
 	}
 }
 

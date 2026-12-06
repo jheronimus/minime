@@ -4,13 +4,13 @@
 # Usage: log-boot.sh <TAG> <message...>
 #
 # Resolves the active per-boot log dir via .minime/logs/current (set by the
-# initramfs).  Falls back to the FAT-root boot.log if no boot-id exists yet.
+# initramfs).  Falls back to .minime/logs/boot.log if no boot-id exists yet.
 # Message format: "[TAG HH:MM:SS] message"
 
 set -eu
 
 LOGS_DIR="/mnt/sdcard/.minime/logs"
-DEFAULT_LOG="/mnt/sdcard/boot.log"
+DEFAULT_LOG="${LOGS_DIR}/boot.log"
 
 [ $# -ge 1 ] || {
 	echo "Usage: ${0##*/} <TAG> <message...>" >&2
@@ -19,6 +19,8 @@ DEFAULT_LOG="/mnt/sdcard/boot.log"
 
 tag="$1"
 shift
+
+mkdir -p "${LOGS_DIR}" 2>/dev/null || true
 
 log_file="${DEFAULT_LOG}"
 boot_id=""
