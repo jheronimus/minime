@@ -98,6 +98,8 @@ tasks:
           fi
 
           if [ -n "$MOUNT_POINT" ] && [ -d "$MOUNT_POINT" ]; then
+            # Ask macOS Spotlight to leave the FAT card alone. This marker is
+            # only useful on the host; the device and scraper never read it.
             touch "${MOUNT_POINT}/.metadata_never_index" 2>/dev/null || true
             echo "Configuring Wi-Fi profile in ${MOUNT_POINT}..."
             mkdir -p "${MOUNT_POINT}/.minime/config/iwd"

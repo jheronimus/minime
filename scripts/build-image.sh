@@ -81,8 +81,7 @@ STAGE_DIR="${WORK_TMP}/stage"
 BINARIES_DIR="${WORK_TMP}/binaries"
 ROOTPATH_TMP="${WORK_TMP}/rootpath"
 mkdir -p "$BINARIES_DIR" "$ROOTPATH_TMP" \
-	"${STAGE_DIR}/.minime/devices" "${STAGE_DIR}/.minime/config/bluetooth" \
-	"${STAGE_DIR}/.system"
+	"${STAGE_DIR}/.minime/devices" "${STAGE_DIR}/.minime/config/bluetooth"
 
 log_stage() { printf '[image] %s\n' "$*" >&2; }
 
@@ -211,19 +210,17 @@ mkdosfs -F 32 -s 32 -n minime "${BINARIES_DIR}/userdata.vfat"
 if [ -f "${STAGE_DIR}/boot.scr" ]; then
 	MTOOLS_SKIP_CHECK=1 mcopy -i "${BINARIES_DIR}/userdata.vfat" "${STAGE_DIR}/boot.scr" ::boot.scr
 fi
-for item in .minime .system; do
-	if [ -e "${STAGE_DIR}/${item}" ]; then
-		if MTOOLS_SKIP_CHECK=1 mcopy -i "${BINARIES_DIR}/userdata.vfat" -s "${STAGE_DIR}/${item}" ::; then
-			MTOOLS_SKIP_CHECK=1 mattrib -i "${BINARIES_DIR}/userdata.vfat" +h "::${item}" || true
-		fi
+if [ -e "${STAGE_DIR}/.minime" ]; then
+	if MTOOLS_SKIP_CHECK=1 mcopy -i "${BINARIES_DIR}/userdata.vfat" -s "${STAGE_DIR}/.minime" ::; then
+		MTOOLS_SKIP_CHECK=1 mattrib -i "${BINARIES_DIR}/userdata.vfat" +h "::.minime" || true
 	fi
-done
+fi
 for item in "${STAGE_DIR}"/*; do
 	[ -e "$item" ] || continue
 	b="$(basename "$item")"
 	[ "$b" = "boot.scr" ] && continue
 	case "$b" in
-	.minime | .system) continue ;;
+	.minime) continue ;;
 	esac
 	MTOOLS_SKIP_CHECK=1 mcopy -i "${BINARIES_DIR}/userdata.vfat" -s "$item" ::
 done
