@@ -1,4 +1,4 @@
-setenv bootargs "console=tty2 quiet loglevel=0 vt.global_cursor_default=0 root=/dev/ram0 rdinit=/init rootwait pm_async=off consoleblank=0 fbcon=nodeferred rtw88_core.disable_lps_deep=Y drm_kms_helper.drm_fbdev_overalloc=200 @BOOTARGS@"
+setenv bootargs "console=tty2 quiet loglevel=0 vt.global_cursor_default=0 root=/dev/ram0 rdinit=/init rootwait pm_async=off consoleblank=0 fbcon=nodefer rtw88_core.disable_lps_deep=Y drm_kms_helper.drm_fbdev_overalloc=200 @BOOTARGS@"
 @EXTRA_ENV@
 
 setenv bootdevtype mmc
