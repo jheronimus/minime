@@ -91,9 +91,9 @@ jobs:
             ~/alpine-ccache
             ~/alpine-dl
             ~/alpine-output/${{ matrix.board }}/packages
-          key: alpine-v3-${{ matrix.board }}-${{ runner.arch }}-${{ hashFiles('aports/**/APKBUILD', 'boards/*/tiny-*.config') }}-${{ github.run_id }}
+          key: alpine-v3-${{ matrix.board }}-${{ runner.arch }}-${{ hashFiles('aports/**/APKBUILD', 'aports/**/minime.patch', 'boards/*/tiny-*.config') }}-${{ github.run_id }}
           restore-keys: |
-            alpine-v3-${{ matrix.board }}-${{ runner.arch }}-${{ hashFiles('aports/**/APKBUILD', 'boards/*/tiny-*.config') }}-
+            alpine-v3-${{ matrix.board }}-${{ runner.arch }}-${{ hashFiles('aports/**/APKBUILD', 'aports/**/minime.patch', 'boards/*/tiny-*.config') }}-
             alpine-v3-${{ matrix.board }}-${{ runner.arch }}-
 
       - name: Log in to GHCR

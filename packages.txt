@@ -82,8 +82,8 @@ alsa-plugins
 libsamplerate
 
 # --- GLES / DRM / GBM / KMS / Vulkan (Mesa Panfrost & PanVK) --------------
-# The base mesa package is built locally with only Panfrost drivers; its
-# runtime split packages below are emitted by aports/mesa/APKBUILD.
+# Mesa is built locally from Alpine's current v3.25-stable aports recipe,
+# patched to include only Panfrost; its runtime split packages are below.
 mesa-gl
 mesa-dri-gallium
 mesa-egl
