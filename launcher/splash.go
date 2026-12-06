@@ -950,13 +950,16 @@ func runPreEbitenSplash(shutdown bool, sfx *SoundEffects, fifoPath string, bgIni
 		}
 		return false
 	}
+	bootProfile("drm.open.begin")
 	disp, err := openDRMDumbDisplay()
 	if err != nil {
+		bootProfile("drm.open.failed")
 		if bgInit != nil {
 			bgInit()
 		}
 		return false
 	}
+	bootProfile("drm.open.done")
 	defer disp.close()
 
 	var bgDone chan struct{}
@@ -968,6 +971,7 @@ func runPreEbitenSplash(shutdown bool, sfx *SoundEffects, fifoPath string, bgIni
 		}()
 	}
 
+	bootProfile("splash.fonts.begin")
 	parsed, err := opentype.Parse(fontTTF)
 	if err != nil {
 		if bgDone != nil {
@@ -992,6 +996,7 @@ func runPreEbitenSplash(shutdown bool, sfx *SoundEffects, fifoPath string, bgIni
 		return false
 	}
 	defer func() { _ = faceSub.Close() }()
+	bootProfile("splash.fonts.done")
 
 	var splash *splashState
 	if shutdown {
@@ -1012,6 +1017,13 @@ func runPreEbitenSplash(shutdown bool, sfx *SoundEffects, fifoPath string, bgIni
 
 	frame := image.NewRGBA(image.Rect(0, 0, disp.w, disp.h))
 	start := time.Now()
+	firstFrame := true
+	recordFirstFrame := func() {
+		if firstFrame {
+			bootProfile("splash.first-frame")
+			firstFrame = false
+		}
+	}
 	ticker := time.NewTicker(time.Second / 30)
 	defer ticker.Stop()
 
@@ -1065,6 +1077,7 @@ func runPreEbitenSplash(shutdown bool, sfx *SoundEffects, fifoPath string, bgIni
 				}
 			}
 			disp.present(frame)
+			recordFirstFrame()
 			if t >= 2.95 {
 				break
 			}
@@ -1132,6 +1145,7 @@ func runPreEbitenSplash(shutdown bool, sfx *SoundEffects, fifoPath string, bgIni
 			}
 
 			disp.present(frame)
+			recordFirstFrame()
 			if t >= 2.10 && !hasStatus {
 				break
 			}

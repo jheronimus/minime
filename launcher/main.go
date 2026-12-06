@@ -35,11 +35,12 @@ type app struct {
 
 	// Second-card handling: the slot is polled while the launcher is idle and
 	// any prompt waits until no game is running.
-	cards           *CardManager
-	dialog          *cardDialog
-	cardPrompted    bool
-	settingsChecked bool
-	lastCardCheck   time.Time
+	cards            *CardManager
+	dialog           *cardDialog
+	cardPrompted     bool
+	settingsChecked  bool
+	lastCardCheck    time.Time
+	firstFrameLogged bool
 
 	// paused reports whether the pause shortcut froze the session (the menu's
 	// pause is separate).
@@ -50,6 +51,16 @@ type app struct {
 
 	// Bluetooth toast: last observed count of connected devices.
 	btConnected int
+}
+
+var bootProfileStart = time.Now()
+
+func bootProfile(stage string) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "boot-profile elapsed=%s stage=%s\n",
+		time.Since(bootProfileStart).Round(time.Millisecond), stage)
 }
 
 // launchPrompt is the resume / start-over prompt shown when a game with an
@@ -507,6 +518,11 @@ func (a *app) updatePrompt() {
 }
 
 func (a *app) Draw(screen *ebiten.Image) {
+	if !a.firstFrameLogged {
+		bootProfile("ebiten.first-draw")
+		a.firstFrameLogged = true
+	}
+
 	if a.splash != nil {
 		a.splash.Draw(screen)
 		return
@@ -655,6 +671,7 @@ func main() {
 	if handled, code := HandleCLI(os.Args[1:]); handled {
 		os.Exit(code)
 	}
+	bootProfile("main.start")
 
 	if runtime.GOOS == "linux" {
 		if root := appRoot(); root != "." {
@@ -662,6 +679,7 @@ func main() {
 		}
 		initMusl()
 	}
+	bootProfile("runtime.ready")
 
 	if err := EnsureDirs("."); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to create directories: %v\n", err)
@@ -671,32 +689,43 @@ func main() {
 	// Reclaim ROM extractions from a run that was killed before it could clean
 	// up; without this a 32 MB /tmp fills after a handful of power losses.
 	sweepStaleTempROMs()
+	bootProfile("startup.cleanup.done")
 
 	stop, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
+	bootProfile("settings.load.begin")
 	settings := NewSettingsStore(DefaultSettingsPath())
 	useTheme(interfaceThemes[themeIndexByName(settings.Snapshot().InterfaceTheme)].theme)
+	bootProfile("settings.load.done")
 
 	// The boot card is mounted by the initramfs; the data card is mounted
 	// there too when it is present at boot. Cards inserted later are picked up
 	// by the launcher's slot poll.
 	cards := NewCardManager(appRoot())
+	bootProfile("cards.probe.begin")
 	cards.Probe()
+	bootProfile("cards.probe.done")
 
+	bootProfile("platform.init.begin")
 	platform := NewPlatformService()
 	platform.BindSettings(settings)
 	defer func() {
 		_ = platform.Close()
 	}()
+	bootProfile("platform.init.done")
 
+	bootProfile("audio.init.begin")
 	audio, err := NewAudioService()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to initialize audio service: %v\n", err)
 		os.Exit(1)
 	}
+	bootProfile("audio.init.done")
 
+	bootProfile("sfx.init.begin")
 	sfx := NewSoundEffects(audio, settings)
+	bootProfile("sfx.init.done")
 
 	isShutdown := slices.Contains(os.Args[1:], "-shutdown") || slices.Contains(os.Args[1:], "--shutdown")
 	if isShutdown {
@@ -716,6 +745,7 @@ func main() {
 	)
 
 	initServices := func() {
+		bootProfile("background.init.begin")
 		wifi = NewWiFiService()
 		if snap := settings.Snapshot(); snap.WiFiEnabled != nil {
 			_ = wifi.SetPowered(*snap.WiFiEnabled)
@@ -737,14 +767,19 @@ func main() {
 		menu = NewMenu(platform, input, wifi, bt)
 		menu.BindAccounts(settings, scraper)
 		menu.SetSounds(sfx)
+		bootProfile("background.init.done")
 	}
 
 	var splash *splashState
 	if isShutdown {
 		initServices()
 		splash = newShutdownSplash(sfx)
-	} else if !runPreEbitenSplash(false, sfx, splashFIFOPath(), initServices) {
-		splash = newBootSplash(sfx, splashFIFOPath())
+	} else {
+		bootProfile("pre-ebiten-splash.begin")
+		if !runPreEbitenSplash(false, sfx, splashFIFOPath(), initServices) {
+			splash = newBootSplash(sfx, splashFIFOPath())
+		}
+		bootProfile("pre-ebiten-splash.done")
 	}
 
 	defer func() {
