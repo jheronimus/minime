@@ -26,6 +26,10 @@ func (a *app) cardTick() {
 	}
 	if a.cards.Probe() {
 		a.browser.SetRoots(a.cards.RomDirs())
+		// A card from an older build still has its states in the flat layout.
+		for _, card := range a.cards.Cards() {
+			migrateSavestateLayout(card.SaveDir())
+		}
 		a.cardPrompted = false
 		a.settingsChecked = false
 	}

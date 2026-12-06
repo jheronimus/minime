@@ -600,37 +600,103 @@ const (
 // Savestate files are a fixed 16-byte header followed by one LZ4 block:
 // magic "MNST", version byte, 3 reserved bytes, LE u32 raw size, 4 reserved.
 
+// gameSaveDir is the folder holding one game's savestates. Keeping them apart
+// rather than side by side in saves/ keeps games (and different versions of
+// one game) from ever picking up each other's states.
+func gameSaveDir(saveDir, title string) string {
+	return filepath.Join(saveDir, title)
+}
+
 func stateFilePath(saveDir, title string, slot int) string {
-	return filepath.Join(saveDir, fmt.Sprintf("%s.st%d", title, slot))
+	return filepath.Join(gameSaveDir(saveDir, title), fmt.Sprintf("st%d", slot))
 }
 
 func thumbnailPath(saveDir, title string, slot int) string {
-	return filepath.Join(saveDir, fmt.Sprintf("%s.st%d.png", title, slot))
+	return filepath.Join(gameSaveDir(saveDir, title), fmt.Sprintf("st%d.png", slot))
 }
 
-// FindSavestates scans saveDir for the savestate slots of title. The returned
-// slice always has savestateSlotCount entries, indexed by slot. Entries are
-// parsed by prefix rather than globbed: titles routinely contain glob
-// metacharacters.
+// migrateSavestateLayout moves states written by older builds, which kept them
+// side by side in saves/ as "<title>.st<N>", into the per-game folders this
+// build uses. Running it on every start is safe: a moved file leaves nothing to
+// match, and an existing destination is never overwritten so a newer state wins.
+func migrateSavestateLayout(saveDir string) int {
+	entries, err := os.ReadDir(saveDir)
+	if err != nil {
+		return 0
+	}
+	moved := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		thumb := strings.HasSuffix(name, ".png")
+		base := strings.TrimSuffix(name, ".png")
+		idx := strings.LastIndex(base, ".st")
+		if idx <= 0 {
+			continue
+		}
+		title, slot := base[:idx], base[idx+len(".st"):]
+		if !allDigits(slot) {
+			continue
+		}
+		dstName := "st" + slot
+		if thumb {
+			dstName += ".png"
+		}
+		dst := filepath.Join(gameSaveDir(saveDir, title), dstName)
+		if _, err := os.Stat(dst); err == nil {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			continue
+		}
+		if err := os.Rename(filepath.Join(saveDir, name), dst); err != nil {
+			continue
+		}
+		moved++
+	}
+	return moved
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// FindSavestates scans the game's save folder for its savestate slots. The
+// returned slice always has savestateSlotCount entries, indexed by slot. Files
+// are matched by their exact "st<N>" name rather than globbed: titles routinely
+// contain glob metacharacters, and a half-written "st2.tmp" must not count.
 func FindSavestates(saveDir, title string) []SavestateSlot {
 	slots := make([]SavestateSlot, savestateSlotCount)
 	for i := range slots {
 		slots[i].Slot = i
 	}
-	entries, err := os.ReadDir(saveDir)
+	entries, err := os.ReadDir(gameSaveDir(saveDir, title))
 	if err != nil {
 		return slots
 	}
-	prefix := title + ".st"
+	const prefix = "st"
 	for _, e := range entries {
-		name := e.Name()
-		isThumb := strings.HasSuffix(name, ".png")
-		rest := strings.TrimSuffix(name, ".png")
-		if !strings.HasPrefix(rest, prefix) {
+		if e.IsDir() {
 			continue
 		}
-		num := rest[len(prefix):]
-		if num == "" || num[0] < '0' || num[0] > '9' {
+		name := e.Name()
+		isThumb := strings.HasSuffix(name, ".png")
+		num := strings.TrimSuffix(name, ".png")
+		if !strings.HasPrefix(num, prefix) {
+			continue
+		}
+		num = num[len(prefix):]
+		if !allDigits(num) {
 			continue
 		}
 		slot, err := strconv.Atoi(num)
@@ -684,6 +750,9 @@ func newestSavestate(slots []SavestateSlot) *SavestateSlot {
 // writeStateFile stores a serialized core state compressed behind the header,
 // written to a temp file and renamed for crash-safe commits.
 func writeStateFile(path string, raw []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create save folder: %w", err)
+	}
 	payload := make([]byte, stateHeaderSize+lz4.CompressBlockBound(len(raw)))
 	var c lz4.Compressor
 	n, err := c.CompressBlock(raw, payload[stateHeaderSize:])
@@ -1171,6 +1240,9 @@ func (fc *FrameController) DeleteSavestate(slot int) error {
 			return fmt.Errorf("delete %s: %w", path, err)
 		}
 	}
+	// Drop the game's folder once its last state is gone; Remove refuses a
+	// folder that still holds a battery save or another slot.
+	_ = os.Remove(gameSaveDir(fc.saveDir, fc.title))
 	return nil
 }
 

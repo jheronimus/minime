@@ -381,18 +381,29 @@ func TestStateFileRoundTrip(t *testing.T) {
 func TestFindSavestates(t *testing.T) {
 	dir := t.TempDir()
 	title := "[Gambette] (Europe) v1.0" // glob metacharacters must not matter
+	gameDir := gameSaveDir(dir, title)
+	if err := os.MkdirAll(gameDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{
-		title + ".st2",
-		title + ".st5",
-		title + ".st5.png",
-		title + ".st99",   // out of range
-		title + ".stX",    // not numeric
-		title + ".st.tmp", // interrupted write
-		"other.st1",       // different game
+		"st2",
+		"st5",
+		"st5.png",
+		"st99",   // out of range
+		"stX",    // not numeric
+		"st.tmp", // interrupted write
+		"other.st1",
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(gameDir, name), []byte("x"), 0644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// A different game's folder must not leak into this game's slots.
+	if err := os.MkdirAll(gameSaveDir(dir, "other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stateFilePath(dir, "other", 1), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
 	}
 
 	slots := FindSavestates(dir, title)
@@ -414,7 +425,7 @@ func TestFindSavestates(t *testing.T) {
 		t.Fatal("expected a newest slot")
 	}
 	// st5 was written last.
-	if err := os.Chtimes(filepath.Join(dir, title+".st2"), time.Now().Add(-time.Minute), time.Now().Add(-time.Minute)); err != nil {
+	if err := os.Chtimes(stateFilePath(dir, title, 2), time.Now().Add(-time.Minute), time.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	slots = FindSavestates(dir, title)
@@ -435,14 +446,14 @@ func TestSavestateSlotRotation(t *testing.T) {
 	}
 	// Pre-existing states: st3 older, st5 newest. They are written before the
 	// controller is built, which is when it picks the active (empty) slot.
-	old := filepath.Join(dir, "Rotation Game.st3")
-	if err := os.WriteFile(old, []byte("old"), 0644); err != nil {
+	old := stateFilePath(dir, "Rotation Game", 3)
+	if err := writeStateFile(old, []byte{9, 9}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(old, time.Now().Add(-time.Hour), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeStateFile(filepath.Join(dir, "Rotation Game.st5"), core.state); err != nil {
+	if err := writeStateFile(stateFilePath(dir, "Rotation Game", 5), core.state); err != nil {
 		t.Fatal(err)
 	}
 
