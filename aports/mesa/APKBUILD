@@ -1,3 +1,4 @@
+# Based on Alpine aports v3.25-stable/main/mesa/APKBUILD.
 # shellcheck shell=sh disable=SC2034,SC2154,SC3043
 pkgname=mesa
 pkgver=26.3.1
@@ -16,29 +17,73 @@ subpackages="
 	$pkgname-gbm
 	$pkgname-vulkan-panfrost:_vulkan
 	"
+_llvmver=23
 depends_dev="
 	libdrm-dev
 	libxdamage-dev
 	libxshmfence-dev
 	"
-makedepends="llvm23-dev libdrm-dev libxdamage-dev libxshmfence-dev binutils bison cbindgen elfutils-dev eudev-dev expat-dev findutils flex gettext glslang-dev libdisplay-info-dev libtool libva-dev libx11-dev libxfixes-dev libxml2-dev libxrandr-dev libxxf86vm-dev meson py3-cparser py3-mako py3-packaging py3-yaml python3 vulkan-loader-dev wayland-dev wayland-protocols xorgproto zlib-dev zstd-dev"
+makedepends="
+	$depends_dev
+	binutils
+	bison
+	cbindgen
+	elfutils-dev
+	eudev-dev
+	expat-dev
+	findutils
+	flex
+	gettext
+	glslang-dev
+	libdisplay-info-dev
+	libtool
+	libva-dev
+	libx11-dev
+	libxfixes-dev
+	libxml2-dev
+	libxrandr-dev
+	libxxf86vm-dev
+	llvm$_llvmver-dev
+	meson
+	py3-cparser
+	py3-mako
+	py3-packaging
+	py3-yaml
+	python3
+	spirv-llvm-translator-dev
+	spirv-tools-dev
+	venus-protocol
+	vulkan-loader-dev
+	wayland-dev
+	wayland-protocols
+	xorgproto
+	zlib-dev
+	zstd-dev
+	"
 source="https://mesa.freedesktop.org/archive/mesa-${pkgver/_/-}.tar.xz
 	https://raw.githubusercontent.com/alpinelinux/aports/3.25-stable/main/mesa/23575.patch
 	"
 builddir="$srcdir/mesa-${pkgver/_/-}"
-options="!check"
+options="!check" # TODO
 
 _dri_driverdir=/usr/lib/dri
+_lto=false
 
 build() {
-	# CLC needs LLVM to build; disable LLVM in Gallium and do not install the compiler.
+	# Panfrost's CLC helper needs LLVM; keep it build-only and disable draw's LLVM path.
+	export CFLAGS="$CFLAGS -O2 -g1"
+	export CXXFLAGS="$CXXFLAGS -O2 -g1"
+	export CPPFLAGS="$CPPFLAGS -O2 -g1"
+
+	PATH="$PATH:/usr/lib/llvm$_llvmver/bin" \
 	abuild-meson \
 		-Db_ndebug=true \
-		-Db_lto=false \
+		-Db_lto=$_lto \
 		-Dallow-kcmp=enabled \
 		-Dexpat=enabled \
 		-Dintel-rt=disabled \
 		-Dshader-cache=enabled \
+		-Dxlib-lease=disabled \
 		-Dxmlconfig=enabled \
 		-Dzstd=enabled \
 		-Dbackend_max_links=2 \
@@ -52,7 +97,7 @@ build() {
 		-Dllvm=enabled \
 		-Dshared-llvm=enabled \
 		-Ddraw-use-llvm=false \
-		-Dmesa-clc=enabled \
+		-Dmesa-clc=auto \
 		-Dinstall-mesa-clc=false \
 		-Dgbm=enabled \
 		-Dglx=disabled \
