@@ -35,7 +35,7 @@ umount -f -R "${TARGET_DIR}/sys" 2>/dev/null || umount -lf "${TARGET_DIR}/sys" 2
 umount -f -R "${TARGET_DIR}/dev" 2>/dev/null || umount -lf "${TARGET_DIR}/dev" 2>/dev/null || true
 (cd "${TARGET_DIR}" && tar -cf - --exclude='./proc/*' --exclude='./sys/*' --exclude='./dev/*' .) |
 	(cd "${EROF_STAGE}" && tar -xf -)
-mkdir -p "${EROF_STAGE}/mnt/sdcard"
+mkdir -p "${EROF_STAGE}/mnt/sdcard" "${EROF_STAGE}/mnt/sdcard2"
 mkfs.erofs -z lz4hc "${BINARIES_DIR}/system.erofs" "${EROF_STAGE}"
 rm -rf "${EROF_STAGE}"
 

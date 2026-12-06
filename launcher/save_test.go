@@ -434,6 +434,54 @@ func TestFindSavestates(t *testing.T) {
 	}
 }
 
+// States from builds that kept them flat in saves/ move into the per-game
+// folder once, and a newer state already in place is never overwritten.
+func TestMigrateSavestateLayout(t *testing.T) {
+	dir := t.TempDir()
+	legacy := []string{
+		"Belzebub (1.1).st0",
+		"Belzebub (1.1).st0.png",
+		"Sonic 1.0.st3",
+		"notes.txt",  // not a state
+		"Game.stX",   // not a slot
+		"orphan.st7", // moved even without a thumbnail
+	}
+	for _, name := range legacy {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("old"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A newer state already sits in the new layout and must win.
+	if err := writeStateFile(stateFilePath(dir, "Belzebub (1.1)", 0), []byte{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	if moved := migrateSavestateLayout(dir); moved != 4 {
+		t.Fatalf("expected 4 files moved, got %d", moved)
+	}
+	if _, err := os.Stat(stateFilePath(dir, "Sonic 1.0", 3)); err != nil {
+		t.Fatalf("Sonic state not migrated: %v", err)
+	}
+	if _, err := os.Stat(thumbnailPath(dir, "Belzebub (1.1)", 0)); err != nil {
+		t.Fatalf("thumbnail not migrated: %v", err)
+	}
+	if _, err := os.Stat(stateFilePath(dir, "orphan", 7)); err != nil {
+		t.Fatalf("state without a thumbnail not migrated: %v", err)
+	}
+	raw, err := readStateFile(stateFilePath(dir, "Belzebub (1.1)", 0))
+	if err != nil || string(raw) != "\x01\x02" {
+		t.Fatalf("migration overwrote the newer state: %q, %v", raw, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
+		t.Fatalf("unrelated file was moved: %v", err)
+	}
+
+	// Running it again finds nothing left to move.
+	if moved := migrateSavestateLayout(dir); moved != 0 {
+		t.Fatalf("expected an idempotent second run, moved %d", moved)
+	}
+}
+
 func TestSavestateSlotRotation(t *testing.T) {
 	dir := t.TempDir()
 	core := &stubCore{state: []byte{1, 2, 3, 4}}
