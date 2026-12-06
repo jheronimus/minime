@@ -18,9 +18,10 @@ stop() {
 }
 
 # BlueZ state lives in a small ext2 image file inside the FAT userdata
-# (`state.fs`), loop-mounted at /var/lib/bluetooth. A file (not a partition)
-# needs no reflash. ext2 has no journal; on corruption the image is rebuilt,
-# so pairing is re-creatable but the FAT is never at risk from a growing file.
+# (`state.fs`), loop-mounted at /var/lib/bluetooth. BlueZ names state paths
+# with colon-separated Bluetooth addresses, which FAT32 cannot represent.
+# A file (not a partition) needs no reflash. ext2 has no journal; on corruption
+# the image is rebuilt, so pairing is re-creatable but FAT is never at risk.
 STATE_FILE="/mnt/sdcard/.minime/config/bluetooth/state.fs"
 STATE_SIZE_MB=2
 
