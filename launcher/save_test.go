@@ -35,6 +35,18 @@ func (c *stubCore) Unserialize(data []byte, size uint) error {
 	return nil
 }
 
+// recordingCore keeps the exact image it was asked to restore.
+type recordingCore struct {
+	stubCore
+	got []byte
+}
+
+func (c *recordingCore) Unserialize(data []byte, size uint) error {
+	c.got = append([]byte(nil), data...)
+	c.unser++
+	return nil
+}
+
 // captureInto serializes state into the buffer and waits for the worker to
 // commit it, so tests observe a deterministic ring contents.
 func captureInto(rw *RewindBuffer, state []byte) {
@@ -562,22 +574,47 @@ func TestSavestateSlotRotation(t *testing.T) {
 // A state written by a core whose serialized size later changed cannot be
 // restored; that must be reported as a layout mismatch, not the core's opaque
 // retro_unserialize failure.
-func TestLoadSavestateRejectsSizeMismatch(t *testing.T) {
+// A state written once the game had picked a smaller save type is shorter than
+// a fresh session's core asks for; it loads padded, because the state itself
+// records the save type. A state longer than the core can hold is refused.
+func TestLoadSavestateSizeTolerance(t *testing.T) {
 	dir := t.TempDir()
-	core := &stubCore{state: []byte{1, 2, 3, 4}}
-	// A state from a session that serialized twice as much.
-	if err := writeStateFile(stateFilePath(dir, "Big Game", 1), make([]byte, 8)); err != nil {
+	// A short state is padded up to the core's size and handed over intact.
+	short := &recordingCore{stubCore: stubCore{state: make([]byte, 8)}, got: nil}
+	if err := writeStateFile(stateFilePath(dir, "Big Game", 1), []byte{1, 2, 3, 4}); err != nil {
 		t.Fatal(err)
 	}
-	fc := NewFrameController(FrameConfig{Core: core, Title: "Big Game", SaveDir: dir})
+	fc := NewFrameController(FrameConfig{Core: short, Title: "Big Game", SaveDir: dir})
 	defer fc.Close()
+	if err := fc.LoadSavestate(1); err != nil {
+		t.Fatalf("short state should load: %v", err)
+	}
+	if len(short.got) != 8 {
+		t.Fatalf("core should receive a %d-byte image, got %d", 8, len(short.got))
+	}
+	if string(short.got[:4]) != "\x01\x02\x03\x04" {
+		t.Fatalf("state bytes must be preserved, got % x", short.got[:4])
+	}
+	for i := 4; i < 8; i++ {
+		if short.got[i] != 0xFF {
+			t.Fatalf("padding byte %d should be 0xFF, got %#x", i, short.got[i])
+		}
+	}
 
-	err := fc.LoadSavestate(1)
+	// A larger state means a newer layout this core cannot represent.
+	dir2 := t.TempDir()
+	core := &stubCore{state: []byte{1, 2, 3, 4}}
+	if err := writeStateFile(stateFilePath(dir2, "Big Game", 1), make([]byte, 8)); err != nil {
+		t.Fatal(err)
+	}
+	fc2 := NewFrameController(FrameConfig{Core: core, Title: "Big Game", SaveDir: dir2})
+	defer fc2.Close()
+	err := fc2.LoadSavestate(1)
 	if err == nil {
 		t.Fatal("expected a size-mismatch error")
 	}
 	if core.unser != 0 {
-		t.Fatal("core must not be asked to restore mismatched state")
+		t.Fatal("core must not be asked to restore an oversized state")
 	}
 	for _, want := range []string{"8 bytes", "4"} {
 		if !strings.Contains(err.Error(), want) {
