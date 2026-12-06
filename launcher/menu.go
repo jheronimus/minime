@@ -1421,12 +1421,14 @@ func (m *Menu) footerHints() []KeyHint {
 	}
 	switch m.page {
 	case menuPageOSK:
-		return []KeyHint{{"A", "Type"}, {"B", "Cancel"}, {"Y", "Layer"}, {"X", "Close"}}
+		return []KeyHint{{"A", "Type"}, {"B", "Cancel"}}
 	case menuPageGameSettings:
 		return []KeyHint{{"◀▶", "Change"}, {"X", "Default"}, {"B", "Back"}}
 	case menuPageAccounts:
 		return []KeyHint{{"A", "Edit"}, {"B", "Back"}}
-	case menuPageWiFi, menuPageBT, menuPageInterface:
+	case menuPageWiFi:
+		return []KeyHint{{"A", "Select"}, {"B", "Back"}}
+	case menuPageBT, menuPageInterface:
 		return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Toggle"}}
 	case menuPageKeyTest:
 		return []KeyHint{{"B", "Back"}}

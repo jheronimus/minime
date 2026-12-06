@@ -517,6 +517,10 @@ const (
 	IconTrophy             IconName = "trophy"
 	IconCheck              IconName = "check"
 	IconCartridge          IconName = "cartridge"
+	IconBackspace          IconName = "delete"
+	IconShift              IconName = "arrow-big-up"
+	IconSymbols            IconName = "hash"
+	IconLetters            IconName = "case-sensitive"
 )
 
 // batteryIcon picks the status-bar battery glyph for a charge level.
@@ -1077,6 +1081,7 @@ type StatusBar struct {
 	Battery   int // percent; negative hides
 	Charging  bool
 	Time      string
+	OnScrim   bool // drawn over the dark menu scrim: use light indicators
 }
 
 // drawStatusBar draws the indicators right-aligned along the top edge,
@@ -1090,28 +1095,36 @@ func drawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
 	right := w - margin
 	band := iconSize + 8
 
+	// The menu dims the launcher under a dark scrim; the light theme's
+	// charcoal indicators would vanish there, so flip them to the on-accent
+	// (white) foreground while the menu is open.
+	fg, pctColor := theme.text, theme.textMuted
+	if s.OnScrim {
+		fg, pctColor = theme.onAccent, theme.onAccent
+	}
+
 	if s.Time != "" {
 		tw := int(textWidth(s.Time, textSmall, weightRegular))
 		drawText(dst, s.Time, float64(right-tw), float64(vcenterY(8, band, textSmall, weightRegular)),
-			TextOptions{Size: textSmall, Color: theme.text})
+			TextOptions{Size: textSmall, Color: fg})
 		right -= tw + gap
 	}
 	if s.Battery >= 0 {
 		pct := fmt.Sprintf("%d%%", s.Battery)
 		pw := int(textWidth(pct, textSmall, weightRegular))
 		drawText(dst, pct, float64(right-pw), float64(vcenterY(8, band, textSmall, weightRegular)),
-			TextOptions{Size: textSmall, Color: theme.textMuted})
+			TextOptions{Size: textSmall, Color: pctColor})
 		right -= pw + gap
 		drawIcon(dst, batteryIcon(s.Battery, s.Charging),
-			image.Rect(right-22, 8, right, 8+band), IconOptions{})
+			image.Rect(right-22, 8, right, 8+band), IconOptions{Color: fg})
 		right -= 22 + gap
 	}
 	if s.Bluetooth {
-		drawIcon(dst, IconBluetooth, image.Rect(right-iconSize, 8, right, 8+band), IconOptions{})
+		drawIcon(dst, IconBluetooth, image.Rect(right-iconSize, 8, right, 8+band), IconOptions{Color: fg})
 		right -= iconSize + gap
 	}
 	if s.WiFi {
-		drawIcon(dst, IconWifi, image.Rect(right-iconSize, 8, right, 8+band), IconOptions{})
+		drawIcon(dst, IconWifi, image.Rect(right-iconSize, 8, right, 8+band), IconOptions{Color: fg})
 	}
 }
 
@@ -1338,26 +1351,32 @@ func (r *buttonRepeater) poll(mask uint32, dirs ...uint32) (pressed uint32) {
 	return pressed
 }
 
-// moveCursor advances cursor by the pressed up/down buttons, clamped to a
-// list of count rows.
+// moveCursor advances cursor by the pressed up/down buttons, rolling over at
+// either end of a list of count rows.
 func moveCursor(cursor int, pressed uint32, count int) int {
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && cursor > 0 {
-		cursor--
+	if count <= 0 {
+		return cursor
 	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 && cursor < count-1 {
-		cursor++
+	if pressed&(1<<DeviceIDJoypadUp) != 0 {
+		cursor = (cursor - 1 + count) % count
+	}
+	if pressed&(1<<DeviceIDJoypadDown) != 0 {
+		cursor = (cursor + 1) % count
 	}
 	return cursor
 }
 
-// moveCursorH advances cursor by the pressed left/right buttons, clamped to a
-// list of count values.
+// moveCursorH advances cursor by the pressed left/right buttons, rolling over
+// at either end of a list of count values.
 func moveCursorH(cursor int, pressed uint32, count int) int {
-	if pressed&(1<<DeviceIDJoypadLeft) != 0 && cursor > 0 {
-		cursor--
+	if count <= 0 {
+		return cursor
 	}
-	if pressed&(1<<DeviceIDJoypadRight) != 0 && cursor < count-1 {
-		cursor++
+	if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+		cursor = (cursor - 1 + count) % count
+	}
+	if pressed&(1<<DeviceIDJoypadRight) != 0 {
+		cursor = (cursor + 1) % count
 	}
 	return cursor
 }
@@ -1390,7 +1409,7 @@ type oskEvent uint8
 const (
 	oskNone   oskEvent = iota // typing happened; keep the prompt open
 	oskSubmit                 // OK or Start: the host takes the text
-	oskCancel                 // X, or backspace on empty text: close the prompt
+	oskCancel                 // B: close the prompt
 )
 
 // oskLayers covers all 95 printable ASCII chars (0x20..0x7E) in three layers.
@@ -1425,6 +1444,14 @@ var oskKeyBadges = map[string]string{
 	"SPC": "Y", "BS": "X", "OK": "START",
 }
 
+// oskKeyGlyphs maps modifier and action keycaps to the Lucide glyph drawn on
+// them in place of their internal label.
+var oskKeyGlyphs = map[string]IconName{
+	"SHF": IconShift, "shf": IconShift,
+	"123": IconSymbols, "abc": IconLetters,
+	"BS": IconBackspace, "OK": IconCheck,
+}
+
 // osk is the on-screen keyboard widget: a 3-layer QWERTY with a 2D cursor
 // and a text buffer. The host owns what happens to submitted text.
 type osk struct {
@@ -1432,6 +1459,7 @@ type osk struct {
 	layer  int // 0=lower, 1=upper, 2=symbols
 	row    int
 	col    int
+	reveal bool      // password shown in plain text (SELECT toggle)
 	lastAt time.Time // last typed rune, drives the masked reveal
 }
 
@@ -1441,6 +1469,7 @@ func (k *osk) open(initial string) {
 	k.layer = 0
 	k.row = 1
 	k.col = 0
+	k.reveal = false
 }
 
 // text returns the current buffer.
@@ -1465,33 +1494,51 @@ func (k *osk) update(pressed uint32) oskEvent {
 		k.buf = k.buf[:len(k.buf)-1]
 	}
 
+	// D-pad rolls over within the row and between rows.
 	rows := oskLayers[k.layer]
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && k.row > 0 {
-		k.row--
+	if pressed&(1<<DeviceIDJoypadUp) != 0 {
+		k.row = (k.row - 1 + len(rows)) % len(rows)
 	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 && k.row < len(rows)-1 {
-		k.row++
+	if pressed&(1<<DeviceIDJoypadDown) != 0 {
+		k.row = (k.row + 1) % len(rows)
 	}
-	if pressed&(1<<DeviceIDJoypadLeft) != 0 && k.col > 0 {
-		k.col--
+	cols := len(rows[k.row])
+	if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+		k.col = (k.col - 1 + cols) % cols
 	}
-	if pressed&(1<<DeviceIDJoypadRight) != 0 && k.col < len(rows[k.row])-1 {
-		k.col++
+	if pressed&(1<<DeviceIDJoypadRight) != 0 {
+		k.col = (k.col + 1) % cols
 	}
 
+	// Physical shortcuts advertised on the modifier/action keycaps.
+	if pressed&(1<<DeviceIDJoypadR2) != 0 {
+		switch k.layer {
+		case 0:
+			k.layer = 1
+		case 1:
+			k.layer = 0
+		}
+	}
+	if pressed&(1<<DeviceIDJoypadL2) != 0 {
+		if k.layer == 2 {
+			k.layer = 0
+		} else {
+			k.layer = 2
+		}
+	}
+	if pressed&(1<<DeviceIDJoypadSelect) != 0 {
+		k.reveal = !k.reveal
+	}
 	if pressed&(1<<DeviceIDJoypadY) != 0 {
-		k.layer = (k.layer + 1) % len(oskLayers)
+		k.buf = append(k.buf, ' ')
+		k.lastAt = time.Now()
+	}
+	if pressed&(1<<DeviceIDJoypadX) != 0 && len(k.buf) > 0 {
+		k.buf = k.buf[:len(k.buf)-1]
 	}
 	k.clamp()
 
-	if pressed&(1<<DeviceIDJoypadX) != 0 {
-		return oskCancel
-	}
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		if len(k.buf) > 0 {
-			k.buf = k.buf[:len(k.buf)-1]
-			return oskNone
-		}
 		return oskCancel
 	}
 	if pressed&(1<<DeviceIDJoypadStart) != 0 {
@@ -1499,7 +1546,7 @@ func (k *osk) update(pressed uint32) oskEvent {
 	}
 
 	if pressed&(1<<DeviceIDJoypadA) != 0 {
-		key := rows[k.row][k.col]
+		key := oskLayers[k.layer][k.row][k.col]
 		switch key {
 		case "BS":
 			if len(k.buf) > 0 {
@@ -1542,9 +1589,10 @@ func (k *osk) draw(screen *ebiten.Image, r image.Rectangle, masked bool) {
 	drawSurface(screen, field, SurfaceOptions{Radius: radiusKeycap, Fill: theme.surface, Border: theme.accent, BorderW: 2})
 
 	var input strings.Builder
+	hidden := masked && !k.reveal
 	showLast := time.Since(k.lastAt) < 700*time.Millisecond
 	for i, ch := range k.buf {
-		if !masked || (showLast && i == len(k.buf)-1) {
+		if !hidden || (showLast && i == len(k.buf)-1) {
 			input.WriteRune(ch)
 		} else {
 			input.WriteByte('*')
@@ -1557,6 +1605,20 @@ func (k *osk) draw(screen *ebiten.Image, r image.Rectangle, masked bool) {
 		cx := r.Min.X + 14 + int(textWidth(input.String(), textBody, weightRegular)) + 2
 		drawSurface(screen, image.Rect(cx, r.Min.Y+11, cx+2, r.Min.Y+fieldH-11),
 			SurfaceOptions{Radius: radiusPill, Fill: theme.accent})
+	}
+
+	// Masked prompts advertise SELECT as a show/hide toggle on the field.
+	if masked {
+		label := "Show"
+		if k.reveal {
+			label = "Hide"
+		}
+		badgeW := int(textWidth("SELECT", textTiny, weightSemiBold)) + 16
+		labelW := int(textWidth(label, textSmall, weightRegular))
+		bx := field.Max.X - 12 - labelW - 8 - badgeW
+		drawKeyBadge(screen, bx, field.Min.Y+(fieldH-24)/2, "SELECT")
+		drawText(screen, label, float64(bx+badgeW+8), float64(vcenterY(field.Min.Y, fieldH, textSmall, weightRegular)),
+			TextOptions{Size: textSmall, Color: theme.textMuted})
 	}
 
 	// Keycap grid.
@@ -1580,14 +1642,27 @@ func (k *osk) draw(screen *ebiten.Image, r image.Rectangle, masked bool) {
 			}
 			drawSurface(screen, cap, SurfaceOptions{Radius: radiusKeycap, Fill: fill})
 			labelColor := theme.text
+			badgeColor := theme.textMuted
 			if selected {
 				labelColor = theme.onAccent
+				badgeColor = theme.onAccent
 			}
-			drawText(screen, label, float64(x+keyW/2), float64(vcenterY(y, keyH, textBody, weightRegular)),
-				TextOptions{Size: textBody, Color: labelColor, Align: alignCenter})
+			switch {
+			case label == "SPC":
+				bar := image.Rect(x+keyW/2-16, y+keyH/2-3, x+keyW/2+16, y+keyH/2+3)
+				drawSurface(screen, bar, SurfaceOptions{Radius: 3, Fill: labelColor})
+			case oskKeyGlyphs[label] != "":
+				const glyphSize = 24
+				drawIcon(screen, oskKeyGlyphs[label], image.Rect(
+					x+(keyW-glyphSize)/2, y+(keyH-glyphSize)/2,
+					x+(keyW+glyphSize)/2, y+(keyH+glyphSize)/2), IconOptions{Color: labelColor})
+			default:
+				drawText(screen, label, float64(x+keyW/2), float64(vcenterY(y, keyH, textBody, weightRegular)),
+					TextOptions{Size: textBody, Color: labelColor, Align: alignCenter})
+			}
 			if b := oskKeyBadges[label]; b != "" {
 				drawText(screen, b, float64(x+keyW-7), float64(y+5),
-					TextOptions{Size: 9, Weight: weightSemiBold, Color: theme.textMuted, Align: alignRight})
+					TextOptions{Size: 9, Weight: weightSemiBold, Color: badgeColor, Align: alignRight})
 			}
 		}
 	}

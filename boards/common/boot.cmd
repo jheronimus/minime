@@ -1,4 +1,7 @@
-setenv bootargs "console=tty2 quiet loglevel=0 vt.global_cursor_default=0 root=/dev/ram0 rdinit=/init rootwait pm_async=off consoleblank=0 fbcon=nodeferred rtw88_core.disable_lps_deep=Y drm_kms_helper.drm_fbdev_overalloc=200 @BOOTARGS@"
+# Palette index 0 (the console background) is the bootsplash off-white
+# (#EDEBE4) and index 7 (default text) its charcoal, so fbcon is already the
+# splash colour before minime takes the display instead of flashing black.
+setenv bootargs "console=tty2 quiet loglevel=0 vt.global_cursor_default=0 root=/dev/ram0 rdinit=/init rootwait pm_async=off consoleblank=0 fbcon=nodeferred rtw88_core.disable_lps_deep=Y drm_kms_helper.drm_fbdev_overalloc=200 vt.default_red=0xED,0xaa,0x00,0xaa,0x00,0xaa,0x00,0x17,0x55,0xff,0x55,0xff,0x55,0xff,0x55,0xff vt.default_grn=0xEB,0x00,0xaa,0xaa,0x00,0x00,0xaa,0x18,0x55,0x55,0xff,0xff,0x55,0x55,0xff,0xff vt.default_blu=0xE4,0x00,0x00,0x00,0xaa,0xaa,0xaa,0x1C,0x55,0x55,0x55,0x55,0xff,0xff,0xff,0xff @BOOTARGS@"
 @EXTRA_ENV@
 
 setenv bootdevtype mmc
