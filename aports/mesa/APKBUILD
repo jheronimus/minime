@@ -1,3 +1,0 @@
-# Build marker. scripts/build-components.sh fetches Alpine's current Mesa
-# APKBUILD from the v3.25-stable branch and applies minime.patch before abuild.
-pkgname=mesa
