@@ -36,7 +36,7 @@ const (
 	rewindCadenceFrames = 16       // capture every N core frames (~267ms at 60fps)
 	rewindPoolSize      = 3        // concurrent serialize slots on the frame thread
 	rewindEntryCapacity = 4096     // metadata ring; bounds rewind depth for tiny cores
-	savestateSlotCount  = 8        // MinUI-compatible slot count
+	savestateSlotCount  = 20       // MinUI-compatible slot count
 	fastForwardSpeed    = 4        // TPS multiplier while Menu+L1 is held
 	thumbnailWidth      = 160
 	thumbnailHeight     = 120
