@@ -20,29 +20,10 @@ import (
 const (
 	// defaultDataCardRoot is where the initramfs mounts the secondary card.
 	defaultDataCardRoot = "/mnt/sdcard2"
-	// fallbackDataCardRoot is a writable substitute for launchers running on
-	// an image whose read-only rootfs has no /mnt/sdcard2 yet.
-	fallbackDataCardRoot = "/run/sdcard2"
 	// dataCardLabel marks a FAT32 volume as a Minime data card. The boot card
 	// keeps the "minime" label, so label probing tells the two apart.
 	dataCardLabel = "roms"
 )
-
-// dataCardRoot resolves the mount point of the secondary card. The initramfs
-// creates /mnt/sdcard2 before switching root; an older read-only rootfs has
-// none, so the launcher falls back to a writable tmpfs directory.
-func dataCardRoot() string {
-	if _, err := os.Stat(defaultDataCardRoot); err == nil {
-		return defaultDataCardRoot
-	}
-	if err := os.MkdirAll(defaultDataCardRoot, 0755); err == nil {
-		return defaultDataCardRoot
-	}
-	if _, err := os.Stat(fallbackDataCardRoot); err != nil {
-		_ = os.MkdirAll(fallbackDataCardRoot, 0755)
-	}
-	return fallbackDataCardRoot
-}
 
 // Card is one mounted Minime root: the boot card, or the optional data card.
 type Card struct {
@@ -79,7 +60,7 @@ const (
 type CardManager struct {
 	mu     sync.RWMutex
 	system Card
-	root   string // mount point of the secondary card: see dataCardRoot()
+	root   string // mount point of the secondary card
 	data   *Card
 	state  dataCardState
 	device string // device in the second slot, mounted or awaiting a format
@@ -89,7 +70,7 @@ type CardManager struct {
 
 // NewCardManager returns a manager whose boot card is systemRoot.
 func NewCardManager(systemRoot string) *CardManager {
-	return &CardManager{system: Card{Root: systemRoot}, root: dataCardRoot()}
+	return &CardManager{system: Card{Root: systemRoot}, root: defaultDataCardRoot}
 }
 
 // Cards returns the mounted roots, boot card first.

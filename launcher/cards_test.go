@@ -7,6 +7,13 @@ import (
 	"time"
 )
 
+func TestNewCardManagerUsesInitramfsDataCardMountpoint(t *testing.T) {
+	manager := NewCardManager(t.TempDir())
+	if manager.root != "/mnt/sdcard2" {
+		t.Fatalf("data card root = %q, want /mnt/sdcard2", manager.root)
+	}
+}
+
 // TestScanROMsTwoCards covers the two-card library: each card is scanned on its
 // own, so a game that exists on both cards stays two entries, and every entry
 // knows the card its saves and art belong to.
