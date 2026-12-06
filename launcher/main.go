@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"syscall"
 	"time"
 	"unsafe"
@@ -114,7 +115,10 @@ func (a *app) launch(req *LaunchRequest, slot int) {
 	}
 	if slot >= 0 {
 		if err := session.LoadState(slot); err != nil {
+			fmt.Fprintf(os.Stderr, "resume slot %d failed: %v\n", slot, err)
 			a.browser.SetStatus("Resume failed, starting over: " + err.Error())
+		} else {
+			fmt.Fprintf(os.Stderr, "resume slot %d ok\n", slot)
 		}
 	}
 	a.session = session
@@ -873,7 +877,8 @@ func main() {
 	}()
 
 	// MINIME_LAUNCH_SYSTEM/MINIME_LAUNCH_ROM boot straight into a game for
-	// on-device profiling and smoke tests; unset in normal runs.
+	// on-device profiling and smoke tests, MINIME_LAUNCH_SLOT resumes a savestate
+	// slot on the way in; unset in normal runs.
 	if rom := os.Getenv("MINIME_LAUNCH_ROM"); rom != "" {
 		system := os.Getenv("MINIME_LAUNCH_SYSTEM")
 		corePath, err := ResolveCorePath(system)
@@ -885,7 +890,15 @@ func main() {
 			a.splash.Close()
 			a.splash = nil
 		}
-		a.launch(&LaunchRequest{CorePath: corePath, ROMPath: rom}, -1)
+		slot := -1
+		if s := os.Getenv("MINIME_LAUNCH_SLOT"); s != "" {
+			if n, err := strconv.Atoi(s); err != nil || n < 0 || n >= savestateSlotCount {
+				fmt.Fprintf(os.Stderr, "launch: bad MINIME_LAUNCH_SLOT %q\n", s)
+			} else {
+				slot = n
+			}
+		}
+		a.launch(&LaunchRequest{CorePath: corePath, ROMPath: rom}, slot)
 		if a.session == nil {
 			os.Exit(1)
 		}
