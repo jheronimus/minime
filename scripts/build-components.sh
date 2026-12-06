@@ -26,7 +26,6 @@ ALPINE_DL_DIR="${ALPINE_DL_DIR:-/alpine-dl/src}"
 ALPINE_JOBS="${ALPINE_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
 MINIME_ROOT="${MINIME_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-ALPINE_APORTS_BRANCH="${ALPINE_BRANCH#v}-stable"
 
 BOARD="${BOARD:-h700}"
 while [ $# -gt 0 ]; do
@@ -114,38 +113,8 @@ resolve_minirootfs() {
 	MINIROOTFS_TAR="${mm_path}"
 }
 
-prepare_mesa_apk() {
-	upstream_dir=$(mktemp -d "${ALPINE_BUILD_DIR}/mesa-aports.XXXXXX")
-	generated_dir="${ALPINE_BUILD_DIR}/mesa"
-
-	if ! git clone --quiet --depth 1 --filter=blob:none --single-branch \
-		--branch "${ALPINE_APORTS_BRANCH}" --sparse \
-		https://github.com/alpinelinux/aports.git "${upstream_dir}"; then
-		rm -rf "${upstream_dir}"
-		die "could not fetch Alpine aports branch ${ALPINE_APORTS_BRANCH}"
-	fi
-	if ! git -C "${upstream_dir}" sparse-checkout set main/mesa; then
-		rm -rf "${upstream_dir}"
-		die "could not select Alpine Mesa recipe"
-	fi
-
-	upstream_commit=$(git -C "${upstream_dir}" rev-parse --short HEAD)
-	rm -rf "${generated_dir}"
-	mkdir -p "${generated_dir}"
-	cp -a "${upstream_dir}/main/mesa/." "${generated_dir}/"
-	if ! patch --batch --forward --fuzz=0 -p1 -d "${generated_dir}" \
-		<"${MINIME_ROOT}/aports/mesa/minime.patch"; then
-		rm -rf "${upstream_dir}" "${generated_dir}"
-		die "Minime Mesa patch no longer applies to Alpine aports ${upstream_commit}"
-	fi
-	rm -rf "${upstream_dir}"
-
-	log "Mesa APKBUILD: Alpine aports ${ALPINE_APORTS_BRANCH}@${upstream_commit}"
-	printf '%s\n' "${generated_dir}"
-}
-
-# Build locally maintained APKs and Mesa from Alpine's current aports recipe.
-# Each maintained APKBUILD opts into the cross toolchain with arch="aarch64".
+# Build the locally vendored APKs. Each APKBUILD opts into the cross toolchain
+# with arch="aarch64" and gcc-aarch64/binutils-aarch64 makedepends.
 build_local_apks() {
 	CBUILD="$(uname -m)-alpine-linux-musl"
 	CHOST="aarch64-alpine-linux-musl"
@@ -164,40 +133,22 @@ build_local_apks() {
 	build_tinykernel
 
 	# Keep in sync with the Local packages section of packages.txt.
-	ALPINE_PKGS="fatresize mesa mdnsd libretro-beetle-ngp libretro-beetle-pce-fast libretro-beetle-supergrafx libretro-beetle-wswan libretro-fbneo libretro-fceumm libretro-flycast libretro-gambatte libretro-handy libretro-melonds libretro-mgba libretro-mupen64plus-next libretro-pcsx-rearmed libretro-picodrive libretro-ppsspp libretro-snes9x libretro-yabause"
+	ALPINE_PKGS="fatresize mdnsd libretro-beetle-ngp libretro-beetle-pce-fast libretro-beetle-supergrafx libretro-beetle-wswan libretro-fbneo libretro-fceumm libretro-flycast libretro-gambatte libretro-handy libretro-melonds libretro-mgba libretro-mupen64plus-next libretro-pcsx-rearmed libretro-picodrive libretro-ppsspp libretro-snes9x libretro-yabause"
 
 	for ALPINE_PKG in ${ALPINE_PKGS}; do
 		pkg_dir="${MINIME_ROOT}/aports/${ALPINE_PKG}"
 		[ -d "${pkg_dir}" ] || die "missing aports/${ALPINE_PKG}"
 
-		apkbuild_dir="${pkg_dir}"
-		if [ "${ALPINE_PKG}" = mesa ]; then
-			apkbuild_dir=$(prepare_mesa_apk)
-			pkg_meta=$(CARCH="${CARCH}" sh -c \
-				'. "$1"; printf "%s\n%s\n%s\n" "$pkgname" "$pkgver" "$pkgrel"' \
-				sh "${apkbuild_dir}/APKBUILD")
-			pkg_name=$(printf '%s\n' "${pkg_meta}" | sed -n '1p')
-			pkg_ver=$(printf '%s\n' "${pkg_meta}" | sed -n '2p')
-			pkg_rel=$(printf '%s\n' "${pkg_meta}" | sed -n '3p')
-		else
-			pkg_name=$(sed -n 's/^pkgname=//p' "${apkbuild_dir}/APKBUILD")
-			pkg_ver=$(sed -n 's/^pkgver=//p' "${apkbuild_dir}/APKBUILD")
-			pkg_rel=$(sed -n 's/^pkgrel=//p' "${apkbuild_dir}/APKBUILD")
-		fi
+		pkg_name=$(sed -n 's/^pkgname=//p' "${pkg_dir}/APKBUILD")
+		pkg_ver=$(sed -n 's/^pkgver=//p' "${pkg_dir}/APKBUILD")
+		pkg_rel=$(sed -n 's/^pkgrel=//p' "${pkg_dir}/APKBUILD")
 		[ -n "${pkg_name}" ] && [ -n "${pkg_ver}" ] && [ -n "${pkg_rel}" ] ||
 			die "missing pkgname/pkgver/pkgrel in aports/${ALPINE_PKG}/APKBUILD"
 
 		apk_dir="${ALPINE_PACKAGES_DIR}/aports/${CARCH}"
 		apk_file="${apk_dir}/${pkg_name}-${pkg_ver}-r${pkg_rel}.apk"
 		stamp_file="${apk_dir}/.${pkg_name}-${pkg_ver}-r${pkg_rel}.sha256"
-		pkg_hash=$(
-			{
-				find "${apkbuild_dir}" -type f -exec sha256sum {} +
-				if [ "${ALPINE_PKG}" = mesa ]; then
-					sha256sum "${MINIME_ROOT}/aports/mesa/minime.patch"
-				fi
-			} | LC_ALL=C sort -k2 | sha256sum | awk '{print $1}'
-		)
+		pkg_hash=$(find "${pkg_dir}" -type f -exec sha256sum {} + | LC_ALL=C sort -k2 | sha256sum | awk '{print $1}')
 
 		if [ "${FORCE_PKGS_REBUILD:-0}" != "1" ] &&
 			[ -f "${apk_file}" ] &&
@@ -207,7 +158,7 @@ build_local_apks() {
 			continue
 		fi
 
-		cd "${apkbuild_dir}"
+		cd "${pkg_dir}"
 		log "abuild: ${ALPINE_PKG}"
 		MAKEFLAGS="-j${ALPINE_JOBS}" \
 			abuild -r -P "${ALPINE_PACKAGES_DIR}" -D "${ALPINE_DL_DIR}" -c

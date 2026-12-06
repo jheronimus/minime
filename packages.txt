@@ -82,8 +82,8 @@ alsa-plugins
 libsamplerate
 
 # --- GLES / DRM / GBM / KMS / Vulkan (Mesa Panfrost & PanVK) --------------
-# Mesa is built locally from Alpine's current v3.25-stable aports recipe,
-# patched to include only Panfrost; its runtime split packages are below.
+# Mesa is installed from Alpine's standard packages; runtime split packages
+# are listed here.
 mesa-gl
 mesa-dri-gallium
 mesa-egl
@@ -115,7 +115,6 @@ libstdc++
 #               invokes it.
 # Both are additive: build the aports and re-add the line when you want them.
 fatresize
-mesa
 mdnsd
 libretro-beetle-ngp
 libretro-beetle-pce-fast
