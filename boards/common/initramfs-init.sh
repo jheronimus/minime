@@ -133,7 +133,7 @@ bootdev_card() {
 	bd="${bd%% *}"
 	dev="/dev/mmcblk${bd%%:*}p${bd##*:}"
 	[ -b "$dev" ] || return 1
-	[ "$(blkid -s TYPE -o value "$dev" 2>/dev/null)" = "vfat" ] || return 1
+	blkid -s TYPE "$dev" 2>/dev/null | grep -Fq 'TYPE="vfat"' || return 1
 	echo "$dev"
 	return 0
 }
@@ -172,7 +172,7 @@ mkdir -p /mnt/sdcard2
 for dev in /dev/mmcblk*p1 /dev/vd*1 /dev/sd*1; do
 	[ -b "$dev" ] || continue
 	[ "$dev" = "$CARD_DEV" ] && continue
-	[ "$(blkid -s LABEL -o value "$dev" 2>/dev/null)" = "roms" ] || continue
+	blkid -s LABEL "$dev" 2>/dev/null | grep -Fq 'LABEL="roms"' || continue
 	if [ "$CLEAN_SHUTDOWN" -eq 0 ]; then
 		log_card "[INITRAMFS] Checking data-card FAT filesystem on $dev..."
 		run_fat_fsck "$dev"
