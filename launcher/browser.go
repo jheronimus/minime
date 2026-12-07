@@ -970,21 +970,19 @@ func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 		y := margin + row*(cardH+gap)
 		g := b.games[i]
 		slot := b.ensureArt(g, near)
-		record := b.library.Record(g.RomsDir(), g.System, g.Title)
 		opts := ThumbnailOptions{
-			Scrim:      true,
-			Title:      g.Title,
-			Focused:    i == b.cursor,
-			Fit:        fitCover,
-			WheelTitle: record.ScrapeStatus != ScrapeStatusScraped,
-			StyleSeed:  g.System + "\x00" + g.Title,
+			Scrim:     true,
+			Title:     g.Title,
+			Focused:   i == b.cursor,
+			Fit:       fitCover,
+			StyleSeed: g.System + "\x00" + g.Title,
 		}
 		if slot.state == artReady {
 			if slot.img != nil {
 				opts.Image = slot.img
 			}
 			opts.Logo = slot.logo
-			opts.WheelTitle = opts.WheelTitle || slot.img == nil || slot.logo == nil
+			opts.WheelTitle = slot.logo == nil
 		} else {
 			opts.WheelTitle = true
 		}
@@ -1029,15 +1027,13 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 		}
 		g := b.games[i]
 		slot := b.ensureArt(g, near)
-		record := b.library.Record(g.RomsDir(), g.System, g.Title)
 		x := cx + off*unit - int(slideUnits*float64(unit))
 		r := image.Rect(x, cardY, x+cardW, cardY+cardH)
 		opts := ThumbnailOptions{
-			Scrim:      true,
-			Title:      g.Title,
-			Focused:    off == 0,
-			WheelTitle: record.ScrapeStatus != ScrapeStatusScraped,
-			StyleSeed:  g.System + "\x00" + g.Title,
+			Scrim:     true,
+			Title:     g.Title,
+			Focused:   off == 0,
+			StyleSeed: g.System + "\x00" + g.Title,
 		}
 		if slot.state == artReady {
 			if slot.img != nil {
@@ -1045,7 +1041,7 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 				opts.Fit = fitCover
 			}
 			opts.Logo = slot.logo
-			opts.WheelTitle = opts.WheelTitle || slot.img == nil || slot.logo == nil
+			opts.WheelTitle = slot.logo == nil
 		} else {
 			opts.WheelTitle = true
 		}
