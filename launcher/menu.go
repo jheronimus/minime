@@ -20,12 +20,16 @@ const (
 	MenuActionClose
 	MenuActionQuitGame
 	MenuActionPoweroff
+	// MenuActionDiscSwapped closes the menu after a tray change so the app
+	// can show the swap notice over the resumed game.
+	MenuActionDiscSwapped
 )
 
 type menuPage int
 
 const (
 	menuPageMain menuPage = iota
+	menuPageOptions
 	menuPageWiFi
 	menuPageBT
 	menuPageOSK
@@ -69,11 +73,12 @@ type Menu struct {
 	scraper  *Scraper
 	sfx      *SoundEffects
 
-	open   bool
-	inGame bool
-	title  string
-	page   menuPage
-	cursor int // -1 focuses the savestate strip, 0.. the rows
+	open    bool
+	inGame  bool
+	title   string
+	page    menuPage
+	parents []menuPage // pages B unwinds through; empty at the top level
+	cursor  int        // 0.. the rows
 
 	repeater buttonRepeater
 
@@ -105,6 +110,9 @@ type Menu struct {
 
 	// discs exposes the running core's disc tray; nil when no game runs.
 	discs DiscsBackend
+
+	// discSwapped is the zero-based tray index inserted by the last swap.
+	discSwapped int
 }
 
 // CoreOptionsBackend exposes the running core's options to the menu. It is
@@ -197,6 +205,7 @@ func (m *Menu) Open(inGame bool, title string) {
 	}
 	m.title = title
 	m.page = menuPageMain
+	m.parents = m.parents[:0]
 	m.cursor = 0
 	m.ssConfirmSlot = -1
 	m.repeater.reset(m.currentMask())
@@ -204,8 +213,8 @@ func (m *Menu) Open(inGame bool, title string) {
 
 	if inGame {
 		m.refreshSavestates()
-		// Scroll the strip so the first empty slot (the shortcut save target)
-		// is focused, however many states the game already has.
+		// The Save entry opens on the shortcut's target slot, the first empty
+		// one after the newest state.
 		if m.savestates != nil {
 			m.ssSlot = m.savestates.ActiveStateSlot()
 		}
@@ -242,10 +251,24 @@ func (m *Menu) isBusy() bool {
 	return m.busy
 }
 
-// backToMain resets the cursor and status for the main page.
-func (m *Menu) backToMain() {
+// enterPage pushes the current page for B to unwind to.
+func (m *Menu) enterPage(p menuPage) {
+	m.parents = append(m.parents, m.page)
+	m.page = p
+	m.cursor = 0
+	m.setStatus("")
+}
+
+// backToParent pops to the page that opened the current one (the main page at
+// the top level).
+func (m *Menu) backToParent() {
 	m.sfx.PlayBack()
-	m.page = menuPageMain
+	if n := len(m.parents); n > 0 {
+		m.page = m.parents[n-1]
+		m.parents = m.parents[:n-1]
+	} else {
+		m.page = menuPageMain
+	}
 	m.cursor = 0
 	m.setStatus("")
 }
@@ -343,6 +366,8 @@ func (m *Menu) Update() MenuAction {
 	switch m.page {
 	case menuPageMain:
 		return m.updateMain(pressed)
+	case menuPageOptions:
+		return m.updateOptions(pressed)
 	case menuPageWiFi:
 		return m.updateWiFi(pressed)
 	case menuPageBT:
@@ -370,7 +395,11 @@ func (m *Menu) Update() MenuAction {
 type mainItemID int
 
 const (
-	mainItemVideo mainItemID = iota
+	mainItemContinue mainItemID = iota
+	mainItemSave
+	mainItemLoad
+	mainItemOptions
+	mainItemVideo
 	mainItemInterface
 	mainItemGameSettings
 	mainItemWiFi
@@ -390,75 +419,91 @@ type mainItem struct {
 	stepper bool
 }
 
-// mainItems builds the card rows for the current context. In-game the rows sit
-// below the save-state strip; B on any page resumes, so there is no Resume row.
+// mainItems builds the full-screen menu rows for the current context. In-game
+// the list follows MinUI and Allium (Continue, Save, Load, Options, ... Quit);
+// the launcher keeps its flat list of system pages.
 func (m *Menu) mainItems() []mainItem {
-	wifiVal := "Off"
-	if m.wifi != nil {
-		st := m.wifi.State()
-		switch {
-		case !st.Available:
-			wifiVal = "N/A"
-		case st.ConnectedSSID != "":
-			wifiVal = st.ConnectedSSID + " · Connected"
-		case st.Powered:
-			wifiVal = "On"
+	if m.inGame {
+		items := []mainItem{
+			{id: mainItemContinue, label: "Continue"},
+			{id: mainItemSave, label: "Save"},
+			{id: mainItemLoad, label: "Load"},
+			{id: mainItemOptions, label: "Options"},
 		}
+		// Multi-disc games get a tray entry before Quit; single-disc cores
+		// never show it.
+		if n := m.diskCount(); n > 1 {
+			items = append(items, mainItem{id: mainItemDisks, label: "Switch Disc", value: fmt.Sprintf("%d/%d", m.currentDisk(n)+1, n)})
+		}
+		return append(items, mainItem{id: mainItemQuitGame, label: "Quit"})
 	}
 
-	btVal := "Off"
-	if m.bt != nil {
-		st := m.bt.State()
-		if !st.Available {
-			btVal = "N/A"
-		} else if st.Powered {
-			connected := 0
-			for _, d := range st.Devices {
-				if d.Connected {
-					connected++
-				}
-			}
-			if connected > 0 {
-				btVal = fmt.Sprintf("%d connected", connected)
-			} else {
-				btVal = "On"
-			}
-		}
-	}
-
+	themeVal := interfaceThemes[themeIndexByName(m.settingTheme())].name
 	updateVal := "Check for updates"
 	if m.getPendingUpdate() != nil {
 		updateVal = "Update ready to install"
 	}
-
-	themeVal := interfaceThemes[themeIndexByName(m.settingTheme())].name
-
-	if m.inGame {
-		items := []mainItem{
-			{id: mainItemVideo, label: "Video Settings"},
-			{id: mainItemGameSettings, label: "Core Settings"},
-		}
-		// Multi-disc games get a tray entry between the settings and the
-		// network rows; single-disc cores never show it.
-		if n := m.diskCount(); n > 1 {
-			items = append(items, mainItem{id: mainItemDisks, label: "Swap Disk", value: fmt.Sprintf("%d/%d", m.currentDisk(n)+1, n)})
-		}
-		return append(items,
-			mainItem{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
-			mainItem{id: mainItemBT, label: "Bluetooth", value: btVal},
-			mainItem{id: mainItemQuitGame, label: "Quit Game"},
-			mainItem{id: mainItemPoweroff, label: "Power Off"},
-		)
-	}
 	return []mainItem{
-		{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
-		{id: mainItemBT, label: "Bluetooth", value: btVal},
+		{id: mainItemWiFi, label: "Wi-Fi", value: m.wifiValue()},
+		{id: mainItemBT, label: "Bluetooth", value: m.bluetoothValue()},
 		{id: mainItemAccounts, label: "Online Accounts", value: m.accountsValue()},
-		{id: mainItemInterface, label: "Interface", value: themeVal},
+		{id: mainItemInterface, label: "Interface", value: themeVal, stepper: true},
 		{id: mainItemKeyTest, label: "Key Tester"},
 		{id: mainItemUpdate, label: "System Update", value: updateVal},
 		{id: mainItemPoweroff, label: "Power Off"},
 	}
+}
+
+// optionsItems is the in-game Options page: the system toggles plus the two
+// settings pages the pause menu offers.
+func (m *Menu) optionsItems() []mainItem {
+	return []mainItem{
+		{id: mainItemWiFi, label: "Wi-Fi", value: m.wifiValue()},
+		{id: mainItemBT, label: "Bluetooth", value: m.bluetoothValue()},
+		{id: mainItemGameSettings, label: "Core Options"},
+		{id: mainItemVideo, label: "Video Options"},
+	}
+}
+
+// wifiValue summarizes the Wi-Fi radio state for a menu row.
+func (m *Menu) wifiValue() string {
+	if m.wifi == nil {
+		return "Off"
+	}
+	st := m.wifi.State()
+	switch {
+	case !st.Available:
+		return "N/A"
+	case st.ConnectedSSID != "":
+		return st.ConnectedSSID + " · Connected"
+	case st.Powered:
+		return "On"
+	}
+	return "Off"
+}
+
+// bluetoothValue summarizes the Bluetooth radio state for a menu row.
+func (m *Menu) bluetoothValue() string {
+	if m.bt == nil {
+		return "Off"
+	}
+	st := m.bt.State()
+	switch {
+	case !st.Available:
+		return "N/A"
+	case st.Powered:
+		connected := 0
+		for _, d := range st.Devices {
+			if d.Connected {
+				connected++
+			}
+		}
+		if connected > 0 {
+			return fmt.Sprintf("%d connected", connected)
+		}
+		return "On"
+	}
+	return "Off"
 }
 
 // diskCount returns the running core's disc count, 0 when it exposes none.
@@ -509,9 +554,7 @@ func (m *Menu) cycleInterface(dir int) {
 }
 
 func (m *Menu) enterInterface() {
-	m.page = menuPageInterface
-	m.cursor = 0
-	m.setStatus("")
+	m.enterPage(menuPageInterface)
 }
 
 func (m *Menu) toggleInterfaceSounds() {
@@ -527,7 +570,7 @@ func (m *Menu) toggleInterfaceSounds() {
 
 func (m *Menu) updateInterface(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToMain()
+		m.backToParent()
 		return MenuActionNone
 	}
 	prev := m.cursor
@@ -566,9 +609,9 @@ func (m *Menu) drawInterface(screen *ebiten.Image, w, h int) {
 		soundsVal = "Off"
 	}
 
-	content := m.drawCard(screen, w, h, 420, 2*pitchRow+cardBottomPad)
-	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Theme", Value: themeVal, Stepper: true, Selected: m.cursor == 0})
-	drawRow(screen, rowRect(content, 1), RowOptions{Label: "Interface Sounds", Value: soundsVal, Stepper: true, Selected: m.cursor == 1})
+	content := m.drawScreen(screen, w, h)
+	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Theme", Value: themeVal, Stepper: true, Selected: m.cursor == 0, OnScrim: true})
+	drawRow(screen, rowRect(content, 1), RowOptions{Label: "Interface Sounds", Value: soundsVal, Stepper: true, Selected: m.cursor == 1, OnScrim: true})
 }
 
 // --- Key Tester ---
@@ -600,25 +643,23 @@ const testRowH = 34
 
 // enterKeyTest opens the button tester, which exists only in launcher mode.
 func (m *Menu) enterKeyTest() {
-	m.page = menuPageKeyTest
-	m.cursor = 0
-	m.setStatus("")
+	m.enterPage(menuPageKeyTest)
 }
 
 func (m *Menu) updateKeyTest(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToMain()
+		m.backToParent()
 	}
 	return MenuActionNone
 }
 
 func (m *Menu) drawKeyTest(screen *ebiten.Image, w, h int) {
-	content := m.drawCard(screen, w, h, 520, len(testGroups)*testRowH+cardBottomPad)
+	content := m.drawScreen(screen, w, h)
 	raw := m.currentMask()
 	for i, g := range testGroups {
 		r := image.Rect(content.Min.X, content.Min.Y+i*testRowH, content.Max.X, content.Min.Y+(i+1)*testRowH)
 		drawText(screen, g.label, float64(r.Min.X+16), float64(vcenterY(r.Min.Y, r.Dy(), textSmall, weightRegular)),
-			TextOptions{Size: textSmall, Color: theme.textMuted})
+			TextOptions{Size: textSmall, Color: theme.menuTextMuted})
 		x := r.Min.X + 150
 		y := r.Min.Y + (r.Dy()-30)/2
 		for _, k := range g.keys {
@@ -653,60 +694,45 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		return MenuActionClose
 	}
 
-	if m.inGame && m.cursor < 0 {
-		// Focus is on the save-state strip: left/right picks a slot, A loads
-		// it (or saves into an empty one), X deletes, Y saves.
-		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-			m.ssSlot = (m.ssSlot + savestateSlotCount - 1) % savestateSlotCount
-			m.sfx.PlayNav()
-		}
-		if pressed&(1<<DeviceIDJoypadRight) != 0 {
-			m.ssSlot = (m.ssSlot + 1) % savestateSlotCount
-			m.sfx.PlayNav()
-		}
-		if pressed&(1<<DeviceIDJoypadDown) != 0 {
-			m.cursor = 0
-			m.sfx.PlayNav()
-		}
-		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
-			return m.stripActivate()
-		}
-		if pressed&(1<<DeviceIDJoypadY) != 0 {
-			m.saveSelected()
-		}
-		if pressed&(1<<DeviceIDJoypadX) != 0 {
-			m.deleteState(m.ssSlot)
-		}
-		return MenuActionNone
-	}
-
 	m.cursor = min(m.cursor, max(0, len(items)-1))
-	if pressed&(1<<DeviceIDJoypadUp) != 0 && m.cursor == 0 && m.inGame && m.savestates != nil {
-		m.cursor = -1 // up from the first row focuses the save-state strip
-		m.sfx.PlayNav()
-		return MenuActionNone
-	}
 	prev := m.cursor
 	m.cursor = moveCursor(m.cursor, pressed, len(items))
 	if m.cursor != prev {
 		m.sfx.PlayNav()
+		m.focusSlot(items[m.cursor])
 	}
 
 	it := items[m.cursor]
 	switch {
-	case pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 && it.stepper:
-		dir := 1
-		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-			dir = -1
-		}
-		if it.id == mainItemInterface {
+	case pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0:
+		switch it.id {
+		case mainItemSave, mainItemLoad:
+			m.stepSlot(pressed)
+		case mainItemInterface:
+			dir := 1
+			if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+				dir = -1
+			}
 			m.cycleInterface(dir)
 			m.sfx.PlayNav()
 		}
+	case pressed&(1<<DeviceIDJoypadX) != 0 && (it.id == mainItemSave || it.id == mainItemLoad):
+		m.deleteState(m.ssSlot)
 	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
 		switch it.id {
+		case mainItemContinue:
+			m.sfx.PlayBack()
+			m.Close()
+			return MenuActionClose
+		case mainItemSave:
+			m.saveSlot(m.ssSlot)
+		case mainItemLoad:
+			return m.loadSlot(m.ssSlot)
+		case mainItemOptions:
+			m.sfx.PlayEnter()
+			m.enterOptions()
 		case mainItemVideo:
-			m.showStub("Video Settings")
+			m.showStub("Video Options")
 		case mainItemGameSettings:
 			m.sfx.PlayEnter()
 			m.enterGameSettings()
@@ -744,26 +770,77 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 	return MenuActionNone
 }
 
-// stripActivate loads the focused save-state slot when it exists, otherwise
-// saves into that empty slot.
-func (m *Menu) stripActivate() MenuAction {
-	slot := m.ssSlot
-	if slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
-		if err := m.savestates.LoadState(slot); err != nil {
-			m.setStatus("Load failed: " + err.Error())
-			return MenuActionNone
-		}
-		m.Close()
-		return MenuActionClose
+// enterOptions opens the in-game Options page.
+func (m *Menu) enterOptions() {
+	m.enterPage(menuPageOptions)
+}
+
+// updateOptions routes the Options page to the service and settings pages.
+func (m *Menu) updateOptions(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.backToParent()
+		return MenuActionNone
 	}
-	m.saveState(slot)
+	items := m.optionsItems()
+	m.cursor = min(m.cursor, max(0, len(items)-1))
+	prev := m.cursor
+	m.cursor = moveCursor(m.cursor, pressed, len(items))
+	if m.cursor != prev {
+		m.sfx.PlayNav()
+	}
+	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) == 0 {
+		return MenuActionNone
+	}
+	switch items[m.cursor].id {
+	case mainItemWiFi:
+		m.sfx.PlayEnter()
+		m.enterWiFi()
+	case mainItemBT:
+		m.sfx.PlayEnter()
+		m.enterBT()
+	case mainItemGameSettings:
+		m.sfx.PlayEnter()
+		m.enterGameSettings()
+	case mainItemVideo:
+		m.showStub("Video Options")
+	}
 	return MenuActionNone
 }
 
-// saveSelected saves into the strip's focused slot, asking before overwriting
-// an existing state.
-func (m *Menu) saveSelected() {
-	slot := m.ssSlot
+// focusSlot seeds the slot preview when Save or Load takes focus: Save opens
+// on the shortcut's target slot, Load on the newest state.
+func (m *Menu) focusSlot(it mainItem) {
+	if m.savestates == nil {
+		return
+	}
+	switch it.id {
+	case mainItemSave:
+		m.ssSlot = min(m.savestates.ActiveStateSlot(), savestateSlotCount-1)
+	case mainItemLoad:
+		if newest := newestSavestate(m.ssSlots); newest != nil {
+			m.ssSlot = newest.Slot
+		} else {
+			m.ssSlot = min(m.savestates.ActiveStateSlot(), savestateSlotCount-1)
+		}
+	}
+}
+
+// stepSlot moves the Save/Load preview by one slot.
+func (m *Menu) stepSlot(pressed uint32) {
+	dir := 1
+	if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+		dir = -1
+	}
+	m.ssSlot = (m.ssSlot + dir + savestateSlotCount) % savestateSlotCount
+	m.sfx.PlayNav()
+}
+
+// saveSlot writes into the previewed slot, asking before overwriting.
+func (m *Menu) saveSlot(slot int) {
+	if m.savestates == nil {
+		m.setStatus("Save states unavailable")
+		return
+	}
 	if slot >= 0 && slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
 		m.requestOverwrite(slot, false)
 		return
@@ -771,18 +848,36 @@ func (m *Menu) saveSelected() {
 	m.saveState(slot)
 }
 
+// loadSlot restores the previewed slot and resumes the game.
+func (m *Menu) loadSlot(slot int) MenuAction {
+	if m.savestates == nil {
+		return MenuActionNone
+	}
+	if slot < 0 || slot >= len(m.ssSlots) || !m.ssSlots[slot].Exists {
+		m.setStatus(fmt.Sprintf("Slot %d is empty", slot+1))
+		return MenuActionNone
+	}
+	if err := m.savestates.LoadState(slot); err != nil {
+		m.setStatus("Load failed: " + err.Error())
+		return MenuActionNone
+	}
+	m.Close()
+	return MenuActionClose
+}
+
 // saveState writes the current state into the given slot and refreshes the
-// strip, scrolling it to the next empty slot.
+// preview so the new thumbnail shows.
 func (m *Menu) saveState(slot int) {
+	if m.savestates == nil {
+		return
+	}
 	if err := m.savestates.SaveStateSlot(slot); err != nil {
 		m.setStatus("Save failed: " + err.Error())
 	} else {
 		m.setStatus(fmt.Sprintf("Saved state slot %d", slot+1))
 	}
 	m.refreshSavestates()
-	if m.savestates != nil {
-		m.ssSlot = m.savestates.ActiveStateSlot()
-	}
+	m.ssSlot = slot
 }
 
 // requestOverwrite raises the overwrite confirmation for an occupied slot.
@@ -850,14 +945,12 @@ func (m *Menu) enterAccounts() {
 		m.setStatus("Accounts unavailable")
 		return
 	}
-	m.page = menuPageAccounts
-	m.cursor = 0
-	m.setStatus("")
+	m.enterPage(menuPageAccounts)
 }
 
 func (m *Menu) updateAccounts(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToMain()
+		m.backToParent()
 		return MenuActionNone
 	}
 	m.cursor = moveCursor(m.cursor, pressed, 2)
@@ -918,10 +1011,10 @@ func stringDeref(p *string) string {
 }
 
 func (m *Menu) drawAccounts(screen *ebiten.Image, w, h int) {
+	content := m.drawScreen(screen, w, h)
 	if m.settings == nil {
-		content := m.drawCard(screen, w, h, 420, 40)
 		drawText(screen, "Accounts unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.textMuted})
+			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
 	st := m.settings.Snapshot()
@@ -935,17 +1028,14 @@ func (m *Menu) drawAccounts(screen *ebiten.Image, w, h int) {
 		pass = strings.Repeat("*", min(len(p), 20))
 	}
 
-	content := m.drawCard(screen, w, h, 420, 2*pitchRow+44)
-	drawRow(screen, rowRect(content, 0), RowOptions{Label: "ScreenScraper Login", Value: user, Selected: m.cursor == 0, Chevron: true})
-	drawRow(screen, rowRect(content, 1), RowOptions{Label: "ScreenScraper Password", Value: pass, Selected: m.cursor == 1, Chevron: true})
+	drawRow(screen, rowRect(content, 0), RowOptions{Label: "ScreenScraper Login", Value: user, Selected: m.cursor == 0, OnScrim: true})
+	drawRow(screen, rowRect(content, 1), RowOptions{Label: "ScreenScraper Password", Value: pass, Selected: m.cursor == 1, OnScrim: true})
 	drawText(screen, "Game art is scraped automatically while online.", float64(content.Min.X), float64(content.Min.Y+2*pitchRow+6),
-		TextOptions{Size: textSmall, Color: theme.textMuted})
+		TextOptions{Size: textSmall, Color: theme.menuTextMuted})
 }
 
 func (m *Menu) enterWiFi() {
-	m.page = menuPageWiFi
-	m.cursor = 0
-	m.setStatus("")
+	m.enterPage(menuPageWiFi)
 	m.scanInterval = 5 * time.Second
 	m.lastScanTrig = time.Time{}
 	if m.wifi != nil && m.wifi.State().Powered {
@@ -971,7 +1061,7 @@ func (m *Menu) tickWiFiScan() {
 
 func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToMain()
+		m.backToParent()
 		return MenuActionNone
 	}
 	if m.wifi == nil {
@@ -1048,9 +1138,7 @@ func (m *Menu) connectWiFi(net WiFiNetwork, passphrase string) {
 }
 
 func (m *Menu) enterBT() {
-	m.page = menuPageBT
-	m.cursor = 0
-	m.setStatus("")
+	m.enterPage(menuPageBT)
 	if m.bt != nil && m.bt.State().Powered {
 		m.bt.StartDiscoveryAsync()
 	}
@@ -1061,7 +1149,7 @@ func (m *Menu) updateBT(pressed uint32) MenuAction {
 		if m.bt != nil {
 			m.bt.StopDiscoveryAsync()
 		}
-		m.backToMain()
+		m.backToParent()
 		return MenuActionNone
 	}
 	if m.bt == nil {
@@ -1174,7 +1262,7 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToMain()
+		m.backToParent()
 		return MenuActionNone
 	}
 	if pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
@@ -1182,12 +1270,12 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 	}
 	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
 		if m.cursor == 1 {
-			m.backToMain()
+			m.backToParent()
 			return MenuActionNone
 		}
 		sess := m.getUpdateSession()
 		if sess == nil {
-			m.backToMain()
+			m.backToParent()
 			return MenuActionNone
 		}
 		m.setBusy(true)
@@ -1236,15 +1324,13 @@ func (m *Menu) enterGameSettings() {
 		return
 	}
 	m.gsItems = items
-	m.page = menuPageGameSettings
-	m.cursor = 0
+	m.enterPage(menuPageGameSettings)
 	m.gsShownAt = time.Now()
-	m.setStatus("")
 }
 
 func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToMain()
+		m.backToParent()
 		return MenuActionNone
 	}
 	if len(m.gsItems) == 0 {
@@ -1285,9 +1371,8 @@ func (m *Menu) enterDisks() {
 		m.setStatus("No disc changes available")
 		return
 	}
-	m.page = menuPageDisks
+	m.enterPage(menuPageDisks)
 	m.cursor = m.currentDisk(n)
-	m.setStatus("")
 }
 
 // updateDisks routes the tray: A inserts the focused disc and resumes, B backs
@@ -1295,11 +1380,11 @@ func (m *Menu) enterDisks() {
 func (m *Menu) updateDisks(pressed uint32) MenuAction {
 	n := m.diskCount()
 	if n <= 1 {
-		m.backToMain()
+		m.backToParent()
 		return MenuActionNone
 	}
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToMain()
+		m.backToParent()
 		return MenuActionNone
 	}
 	m.cursor = min(m.cursor, n-1)
@@ -1313,26 +1398,35 @@ func (m *Menu) updateDisks(pressed uint32) MenuAction {
 	}
 
 	// Inserting the disc that is already in the tray just resumes.
-	if m.cursor != m.discs.CurrentDisk() {
+	inserted := m.cursor != m.discs.CurrentDisk()
+	if inserted {
 		if err := m.discs.SwapDisk(m.cursor); err != nil {
 			m.setStatus("Disc change failed: " + err.Error())
 			return MenuActionNone
 		}
 		m.sfx.PlayEnter()
+		m.discSwapped = m.cursor
 	}
 	m.Close()
+	if inserted {
+		return MenuActionDiscSwapped
+	}
 	return MenuActionClose
 }
 
+// SwappedDisc returns the 1-based disc inserted by the last tray change.
+func (m *Menu) SwappedDisc() int {
+	return m.discSwapped + 1
+}
+
 func (m *Menu) drawDisks(screen *ebiten.Image, w, h int) {
+	content := m.drawScreen(screen, w, h)
 	n := m.diskCount()
 	if n <= 1 {
-		content := m.drawCard(screen, w, h, 420, 40)
 		drawText(screen, "No disc changes available", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.textMuted})
+			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	content := m.drawCard(screen, w, h, 420, min(n, 6)*pitchRow+cardBottomPad)
 	start, maxRows := scrollWindow(m.cursor, content.Dy(), pitchRow)
 	current := m.currentDisk(n)
 	for i := start; i < n && i-start < maxRows; i++ {
@@ -1342,7 +1436,7 @@ func (m *Menu) drawDisks(screen *ebiten.Image, w, h int) {
 			value = "Inserted"
 		}
 		drawRow(screen, image.Rect(content.Min.X, content.Min.Y+(i-start)*pitchRow, content.Max.X, content.Min.Y+(i-start)*pitchRow+40), RowOptions{
-			Label: fmt.Sprintf("Disc %d", i+1), Value: value, Checked: &on, Selected: m.cursor == i,
+			Label: fmt.Sprintf("Disc %d", i+1), Value: value, Checked: &on, Selected: m.cursor == i, OnScrim: true,
 		})
 	}
 }
@@ -1379,7 +1473,7 @@ func cycleChoice(choices []CoreOptionChoice, cur string, dir int) string {
 	return choices[(curIdx+dir+len(choices))%len(choices)].Value
 }
 
-// --- Savestates strip ---
+// --- Savestates preview ---
 
 // refreshSavestates re-snapshots the slots and clears cached thumbnails.
 func (m *Menu) refreshSavestates() {
@@ -1390,8 +1484,8 @@ func (m *Menu) refreshSavestates() {
 	m.ssImgs = make(map[int]*ebiten.Image)
 }
 
-// stateThumb decodes and caches the strip thumbnail of a slot, returning nil
-// when the slot has none.
+// stateThumb decodes and caches the preview thumbnail of a slot, returning
+// nil when the slot has none.
 func (m *Menu) stateThumb(slot int) *ebiten.Image {
 	if m.savestates == nil || slot >= len(m.ssSlots) || !m.ssSlots[slot].HasThumbnail {
 		return nil
@@ -1407,51 +1501,11 @@ func (m *Menu) stateThumb(slot int) *ebiten.Image {
 	return img
 }
 
-// stateStripHeight is the vertical space the strip occupies inside the card:
-// caption, thumbnails, captions and pagination dots.
-const stateStripHeight = 114
-
-// drawStateStrip renders the save-state thumbnail strip of the pause menu
-// (mockup 03): a three-slot window over the eight slots, with captions and
-// pagination dots. Returns the y where the menu rows resume.
-func (m *Menu) drawStateStrip(screen *ebiten.Image, content image.Rectangle) int {
-	drawText(screen, "Save States", float64(content.Min.X), float64(content.Min.Y+2),
-		TextOptions{Size: textSmall, Weight: weightSemiBold, Color: theme.textMuted})
-
-	const (
-		thumbW = 84
-		thumbH = 56
-		gap    = 8
-	)
-	stripY := content.Min.Y + 22
-	start := max(0, min(m.ssSlot-1, savestateSlotCount-3))
-	for i := range 3 {
-		slot := start + i
-		r := image.Rect(content.Min.X+i*(thumbW+gap), stripY, content.Min.X+i*(thumbW+gap)+thumbW, stripY+thumbH)
-		drawThumbnail(screen, r, ThumbnailOptions{
-			Image:   m.stateThumb(slot),
-			Focused: slot == m.ssSlot,
-			Filter:  ebiten.FilterNearest,
-		})
-		caption := fmt.Sprintf("Slot %d · Empty", slot+1)
-		if slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
-			caption = fmt.Sprintf("Slot %d · %s", slot+1, relativeTime(m.ssSlots[slot].ModTime))
-		}
-		color := theme.textMuted
-		if slot == m.ssSlot {
-			color = theme.accent
-		}
-		drawText(screen, caption, float64(r.Min.X), float64(stripY+thumbH+4), TextOptions{Size: textSmall, Color: color})
-	}
-	drawPageDots(screen, (content.Min.X+content.Max.X)/2, stripY+thumbH+22, savestateSlotCount, m.ssSlot)
-	return content.Min.Y + stateStripHeight
-}
-
 // --- Full-Screen MinUI / Allium-Inspired Renderer ---
 
-// Draw renders the menu overlay: the dimmed backdrop, the floating card for
-// the current page, contextual key hints and transient notices. The caller
-// draws the underlying launcher or paused game first.
+// Draw renders the full-screen menu: the dimmed frame, the current page and
+// contextual key hints. The caller draws the underlying launcher or paused
+// game first.
 func (m *Menu) Draw(screen *ebiten.Image) {
 	if !m.open {
 		return
@@ -1465,7 +1519,7 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		// place, mirroring the other pages.
 		m.drawUpdateConfirm(screen, w, h)
 		if st := m.getStatus(); st != "" {
-			drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.text})
+			drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.menuText})
 		}
 		m.osd.draw(screen)
 		return
@@ -1480,6 +1534,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 	switch m.page {
 	case menuPageMain:
 		m.drawMain(screen, w, h)
+	case menuPageOptions:
+		m.drawOptions(screen, w, h)
 	case menuPageWiFi:
 		m.drawWiFi(screen, w, h)
 	case menuPageBT:
@@ -1502,20 +1558,22 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		m.drawSaveConfirm(screen)
 	}
 
-	// Contextual key hints below the card; a transient status message takes
-	// the hints' place while set.
+	// Contextual key hints along the bottom; a transient status message takes
+	// their place while set.
 	if st := m.getStatus(); st != "" {
-		drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.text})
+		drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.menuText})
 	} else {
-		drawKeyHints(screen, 24, h-52, m.footerHints())
+		drawKeyHintsOnScrim(screen, 24, h-52, m.footerHints())
 	}
 
 	m.osd.draw(screen)
 }
 
-// cardTitle is the heading drawn on the modal card.
+// cardTitle is the heading drawn at the top-left of the menu.
 func (m *Menu) cardTitle() string {
 	switch m.page {
+	case menuPageOptions:
+		return "Options"
 	case menuPageWiFi:
 		return "Wi-Fi"
 	case menuPageBT:
@@ -1525,7 +1583,7 @@ func (m *Menu) cardTitle() string {
 	case menuPageUpdateProgress:
 		return "Updating System"
 	case menuPageGameSettings:
-		return "Core Settings"
+		return "Core Options"
 	case menuPageAccounts:
 		return "Online Accounts"
 	case menuPageInterface:
@@ -1533,10 +1591,7 @@ func (m *Menu) cardTitle() string {
 	case menuPageKeyTest:
 		return "Key Tester"
 	case menuPageDisks:
-		return "Swap Disk"
-	}
-	if m.inGame {
-		return "Paused · " + m.title
+		return "Switch Disc"
 	}
 	return m.title
 }
@@ -1561,116 +1616,142 @@ func (m *Menu) footerHints() []KeyHint {
 		return []KeyHint{{"B", "Back"}}
 	case menuPageDisks:
 		return []KeyHint{{"A", "Insert"}, {"B", "Back"}}
+	case menuPageOptions:
+		return []KeyHint{{"A", "Select"}, {"B", "Back"}}
 	}
+	// Main page: the save-state entries advertise their slot controls.
 	if m.inGame {
-		return []KeyHint{{"A", "Select"}, {"B", "Resume"}, {"◀▶", "Change"}}
+		items := m.mainItems()
+		if m.cursor >= 0 && m.cursor < len(items) {
+			switch items[m.cursor].id {
+			case mainItemSave:
+				return []KeyHint{{"A", "Save"}, {"◀▶", "Slot"}, {"X", "Delete"}, {"B", "Resume"}}
+			case mainItemLoad:
+				return []KeyHint{{"A", "Load"}, {"◀▶", "Slot"}, {"X", "Delete"}, {"B", "Resume"}}
+			}
+		}
+		return []KeyHint{{"A", "Select"}, {"B", "Resume"}}
 	}
 	return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Change"}}
 }
 
-// cardHeaderH is the title band height of the modal card: heading plus
-// divider. cardBottomPad is the card's lower padding; page contentH values
-// include it.
-const (
-	cardHeaderH   = 56
-	cardBottomPad = 16
-)
+// menuMarginX is the left inset of the full-screen heading and rows.
+const menuMarginX = 28
 
-// menuCardRect computes the centered modal card for a content height
-// (including the bottom pad).
-func menuCardRect(w, h, cardW, contentH int) image.Rectangle {
-	cardH := min(cardHeaderH+contentH, h-92)
-	x := (w - cardW) / 2
-	y := (h - cardH) / 2
-	return image.Rect(x, y, x+cardW, y+cardH)
+// menuEntryPitch is the row pitch of the main and Options pages.
+const menuEntryPitch = 46
+
+// drawScreen paints the full-screen menu shell over the frozen frame — the
+// backdrop scrim and the page heading — and returns the content column pages
+// render into. Like MinUI and Allium there is no panel: entries sit directly
+// on the dimmed frame.
+func (m *Menu) drawScreen(screen *ebiten.Image, w, h int) image.Rectangle {
+	screen.Fill(theme.menuScrim)
+	drawText(screen, m.cardTitle(), float64(menuMarginX), 20,
+		TextOptions{Size: textTitle + 6, Weight: weightBold, Color: theme.menuText})
+	return image.Rect(menuMarginX, 64, w-menuMarginX, h-64)
 }
 
-// drawCard draws the modal shell — dimmed backdrop, floating panel, heading
-// and divider — and returns the content rect the page renders into.
-func (m *Menu) drawCard(screen *ebiten.Image, w, h int, cardW, contentH int) image.Rectangle {
-	return m.drawCardAt(screen, menuCardRect(w, h, cardW, contentH))
-}
-
-// drawCardAt draws the modal shell at an explicit rect, used by pages that
-// shift the card to make room for extra chrome.
-func (m *Menu) drawCardAt(screen *ebiten.Image, r image.Rectangle) image.Rectangle {
-	drawModal(screen, r)
-	drawText(screen, m.cardTitle(), float64(r.Min.X+20), float64(r.Min.Y+12),
-		TextOptions{Size: textTitle, Weight: weightSemiBold})
-	drawSurface(screen, image.Rect(r.Min.X+20, r.Min.Y+cardHeaderH-12, r.Max.X-20, r.Min.Y+cardHeaderH-11),
-		SurfaceOptions{Radius: 0, Fill: theme.border})
-	return image.Rect(r.Min.X+20, r.Min.Y+cardHeaderH, r.Max.X-20, r.Max.Y-cardBottomPad)
-}
-
-// pitchRow is the row pitch inside card lists; rows are 40 tall.
+// pitchRow is the row pitch of full-width list pages; rows are 40 tall.
 const pitchRow = 46
 
-// rowRect returns the rect of card row i.
+// rowRect returns the rect of full-width row i.
 func rowRect(content image.Rectangle, i int) image.Rectangle {
 	return image.Rect(content.Min.X, content.Min.Y+i*pitchRow, content.Max.X, content.Min.Y+i*pitchRow+40)
 }
 
+// drawEntry draws one main-page or Options-page entry: a pill that hugs its
+// label, MinUI-style, instead of a bar spanning the screen.
+func (m *Menu) drawEntry(screen *ebiten.Image, content image.Rectangle, row, index int, it mainItem) {
+	r := image.Rect(content.Min.X, content.Min.Y+row*menuEntryPitch, content.Max.X, content.Min.Y+row*menuEntryPitch+40)
+	w := int(textWidth(it.label, textBody+2, weightSemiBold)) + 48
+	if it.value != "" {
+		w += int(textWidth(it.value, textSmall, weightRegular)) + 26
+	}
+	r.Max.X = min(r.Max.X, r.Min.X+max(w, 168))
+	drawRow(screen, r, RowOptions{
+		Label:       it.label,
+		Value:       it.value,
+		Stepper:     it.stepper,
+		Selected:    m.cursor == index,
+		Large:       true,
+		OnScrim:     true,
+		Destructive: it.id == mainItemQuitGame || it.id == mainItemPoweroff,
+	})
+}
+
+// drawEntryList renders a scrolling entry list on the full-screen shell.
+func (m *Menu) drawEntryList(screen *ebiten.Image, w, h int, items []mainItem) image.Rectangle {
+	content := m.drawScreen(screen, w, h)
+	maxRows := max(1, content.Dy()/menuEntryPitch)
+	start, visible := scrollRows(m.cursor, len(items), maxRows)
+	for i := start; i < start+visible; i++ {
+		m.drawEntry(screen, content, i-start, i, items[i])
+	}
+	return content
+}
+
 func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
 	items := m.mainItems()
-
-	// In-game rows sit on a tighter 40px pitch below the save-state strip so
-	// the whole pause menu fits one card; launcher rows use the roomy 46px.
-	// Either way the rows scroll through a window that fits the card instead
-	// of overflowing it.
-	const pitch, rowH = 46, 40
-	if m.inGame {
-		const gamePitch, gameRowH = 40, 36
-		avail := h - 92 - cardHeaderH - cardBottomPad - stateStripHeight
-		maxRows := max(1, (avail-gameRowH)/gamePitch+1)
-		start, visible := scrollRows(m.cursor, len(items), maxRows)
-		contentH := stateStripHeight + (visible-1)*gamePitch + gameRowH + cardBottomPad
-		content := m.drawCard(screen, w, h, 420, contentH)
-		rowsY := m.drawStateStrip(screen, content)
-		for i := start; i < start+visible; i++ {
-			it := items[i]
-			drawRow(screen, image.Rect(content.Min.X, rowsY+(i-start)*gamePitch, content.Max.X, rowsY+(i-start)*gamePitch+gameRowH), RowOptions{
-				Label:       it.label,
-				Value:       it.value,
-				Stepper:     it.stepper,
-				Selected:    m.cursor == i,
-				Chevron:     it.id != mainItemQuitGame && it.id != mainItemPoweroff,
-				Destructive: it.id == mainItemQuitGame || it.id == mainItemPoweroff,
-			})
+	content := m.drawEntryList(screen, w, h, items)
+	// Save and Load carry the slot preview; every other entry leaves the right
+	// side of the screen to the game frame.
+	if m.inGame && m.cursor >= 0 && m.cursor < len(items) {
+		switch items[m.cursor].id {
+		case mainItemSave, mainItemLoad:
+			m.drawSlotPreview(screen, content)
 		}
-		return
-	}
-
-	avail := h - 92 - cardHeaderH - cardBottomPad
-	maxRows := max(1, (avail-rowH)/pitch+1)
-	start, visible := scrollRows(m.cursor, len(items), maxRows)
-	content := m.drawCard(screen, w, h, 420, (visible-1)*pitch+rowH+cardBottomPad)
-	for i := start; i < start+visible; i++ {
-		it := items[i]
-		drawRow(screen, image.Rect(content.Min.X, content.Min.Y+(i-start)*pitch, content.Max.X, content.Min.Y+(i-start)*pitch+rowH), RowOptions{
-			Label:       it.label,
-			Value:       it.value,
-			Stepper:     it.stepper,
-			Selected:    m.cursor == i,
-			Chevron:     it.id != mainItemQuitGame && it.id != mainItemPoweroff,
-			Destructive: it.id == mainItemQuitGame || it.id == mainItemPoweroff,
-		})
 	}
 }
 
+func (m *Menu) drawOptions(screen *ebiten.Image, w, h int) {
+	m.drawEntryList(screen, w, h, m.optionsItems())
+}
+
+// drawSlotPreview paints the focused save-state slot beside the menu:
+// thumbnail (or an empty-slot plaque), caption and slot dots.
+func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle) {
+	const (
+		thumbW = 256
+		thumbH = 176
+	)
+	if m.ssSlot < 0 || m.ssSlot >= len(m.ssSlots) {
+		return
+	}
+	info := m.ssSlots[m.ssSlot]
+	r := image.Rect(content.Max.X-thumbW, content.Min.Y, content.Max.X, content.Min.Y+thumbH)
+
+	caption := fmt.Sprintf("Slot %d · Empty", m.ssSlot+1)
+	if info.Exists {
+		caption = fmt.Sprintf("Slot %d · %s", m.ssSlot+1, relativeTime(info.ModTime))
+	}
+	switch img := m.stateThumb(m.ssSlot); {
+	case img != nil:
+		drawThumbnail(screen, r, ThumbnailOptions{
+			Image:   img,
+			Badge:   caption,
+			Scrim:   true,
+			Focused: true,
+			Filter:  ebiten.FilterNearest,
+		})
+	case info.Exists:
+		drawThumbnail(screen, r, ThumbnailOptions{Emblem: true, Title: fmt.Sprintf("Slot %d", m.ssSlot+1), Focused: true})
+	default:
+		drawThumbnail(screen, r, ThumbnailOptions{Emblem: true, Title: "Empty", Focused: true})
+	}
+	drawText(screen, caption, float64(r.Min.X), float64(r.Max.Y+8),
+		TextOptions{Size: textSmall, Color: theme.menuTextMuted})
+	drawPageDots(screen, (r.Min.X+r.Max.X)/2, r.Max.Y+28, savestateSlotCount, m.ssSlot, true)
+}
+
 func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
+	content := m.drawScreen(screen, w, h)
 	if m.wifi == nil {
-		content := m.drawCard(screen, w, h, 420, 40)
 		drawText(screen, "Wi-Fi unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.textMuted})
+			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
 	st := m.wifi.State()
-
-	rows := 1
-	if st.Powered {
-		rows += len(st.Networks)
-	}
-	content := m.drawCard(screen, w, h, 420, rows*pitchRow+cardBottomPad)
 
 	toggleVal := "Off"
 	if st.Powered {
@@ -1679,7 +1760,7 @@ func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 	if st.Scanning {
 		toggleVal = "On (Scanning...)"
 	}
-	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Wi-Fi", Value: toggleVal, Selected: m.cursor == 0, Chevron: true})
+	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Wi-Fi", Value: toggleVal, Selected: m.cursor == 0, OnScrim: true})
 
 	if !st.Powered {
 		return
@@ -1701,25 +1782,19 @@ func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 			right = "Saved  " + right
 		}
 		drawRow(screen, rowRect(content, 1+i-start), RowOptions{
-			Label: n.SSID, Value: right, Selected: m.cursor == i+1, Chevron: true,
+			Label: n.SSID, Value: right, Selected: m.cursor == i+1, OnScrim: true,
 		})
 	}
 }
 
 func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
+	content := m.drawScreen(screen, w, h)
 	if m.bt == nil {
-		content := m.drawCard(screen, w, h, 420, 40)
 		drawText(screen, "Bluetooth unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.textMuted})
+			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
 	st := m.bt.State()
-
-	rows := 1
-	if st.Powered {
-		rows += len(st.Devices)
-	}
-	content := m.drawCard(screen, w, h, 420, rows*pitchRow+cardBottomPad)
 
 	toggleVal := "Off"
 	if st.Powered {
@@ -1728,7 +1803,7 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 			toggleVal = "On (Scanning...)"
 		}
 	}
-	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Bluetooth", Value: toggleVal, Selected: m.cursor == 0, Chevron: true})
+	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Bluetooth", Value: toggleVal, Selected: m.cursor == 0, OnScrim: true})
 
 	if !st.Powered {
 		return
@@ -1746,19 +1821,21 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 			right = d.Kind.String() + " | Paired"
 		}
 		drawRow(screen, rowRect(content, 1+i-start), RowOptions{
-			Label: d.Name, Value: right, Selected: m.cursor == i+1, Chevron: true,
+			Label: d.Name, Value: right, Selected: m.cursor == i+1, OnScrim: true,
 		})
 	}
 }
 
 func (m *Menu) drawOSK(screen *ebiten.Image, w, h int) {
-	// Card sized for the keyboard: field, gap, and four keycap rows.
-	const (
-		oskCardW = 520
-		oskH     = 40 + 14 + 4*42 + 3*8 // field + gap + keycap grid
-	)
-	content := m.drawCard(screen, w, h, oskCardW, oskH+cardBottomPad)
-	m.kb.draw(screen, content, m.oskReq.masked)
+	content := m.drawScreen(screen, w, h)
+	// The keycap grid is sized for a comfortable width and centered in the
+	// full-screen content column.
+	const kbH = 40 + 14 + 4*42 + 3*8 // field + gap + keycap grid
+	kbW := min(content.Dx(), 560)
+	r := image.Rect(
+		(content.Min.X+content.Max.X-kbW)/2, content.Min.Y+max(0, (content.Dy()-kbH)/2),
+		(content.Min.X+content.Max.X+kbW)/2, content.Min.Y+max(0, (content.Dy()-kbH)/2)+kbH)
+	m.kb.draw(screen, r, m.oskReq.masked)
 }
 
 // drawSaveConfirm asks whether an occupied savestate slot may be overwritten.
@@ -1791,11 +1868,10 @@ func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, h int) {
 func (m *Menu) drawUpdateProgress(screen *ebiten.Image, w, h int) {
 	p := m.getUpProgress()
 
-	const cardW = 320
-	content := m.drawCard(screen, w, h, cardW, 132)
+	content := m.drawScreen(screen, w, h)
 
 	drawText(screen, p.Message, float64(content.Min.X), float64(content.Min.Y+2),
-		TextOptions{Size: textBody, Weight: weightSemiBold})
+		TextOptions{Size: textBody, Weight: weightSemiBold, Color: theme.menuText})
 
 	// One bar covers the whole install: download, extraction and applying all
 	// report into the same percentage.
@@ -1807,50 +1883,46 @@ func (m *Menu) drawUpdateProgress(screen *ebiten.Image, w, h int) {
 	drawProgressBar(screen, bar, max(0.02, frac)) // never fully empty while working
 
 	drawText(screen, "Do not power off the device.", float64(content.Min.X), float64(content.Min.Y+62),
-		TextOptions{Size: textSmall, Color: theme.textMuted})
+		TextOptions{Size: textSmall, Color: theme.menuTextMuted})
 }
 
 func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
+	content := m.drawScreen(screen, w, h)
 	if len(m.gsItems) == 0 {
-		content := m.drawCard(screen, w, h, 420, 40)
 		drawText(screen, "No core options", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.textMuted})
+			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	r := menuCardRect(w, h, 420, min(len(m.gsItems), 6)*pitchRow+cardBottomPad)
-	// Lift the card one row so the focused option's help text fits between it
-	// and the key hints at the bottom of the screen.
-	content := m.drawCardAt(screen, r.Sub(image.Pt(0, pitchRow)))
-	start, maxRows := scrollWindow(m.cursor, content.Dy(), pitchRow)
+	// The focused option's help text keeps the bottom band; the list scrolls in
+	// the space above it.
+	help := image.Rect(content.Min.X, content.Max.Y-46, content.Max.X, content.Max.Y)
+	list := image.Rect(content.Min.X, content.Min.Y, content.Max.X, help.Min.Y-8)
+	start, maxRows := scrollWindow(m.cursor, list.Dy(), pitchRow)
 	for i := start; i < len(m.gsItems) && i-start < maxRows; i++ {
 		opt := m.gsItems[i]
 		value := choiceLabel(opt, opt.Value)
 		if opt.Value != opt.Default {
 			value += " *"
 		}
-		drawRow(screen, image.Rect(content.Min.X, content.Min.Y+(i-start)*pitchRow, content.Max.X, content.Min.Y+(i-start)*pitchRow+40), RowOptions{
-			Label: opt.Label, Value: value, Selected: m.cursor == i,
+		drawRow(screen, image.Rect(list.Min.X, list.Min.Y+(i-start)*pitchRow, list.Max.X, list.Min.Y+(i-start)*pitchRow+40), RowOptions{
+			Label: opt.Label, Value: value, Selected: m.cursor == i, OnScrim: true,
 		})
 	}
-	m.drawOptionHelp(screen, content, h)
+	m.drawOptionHelp(screen, help)
 }
 
-// drawOptionHelp shows the focused option's description at the bottom of the
-// screen, scrolling a line at a time so long core help strings can be read
-// without leaving the list.
-func (m *Menu) drawOptionHelp(screen *ebiten.Image, content image.Rectangle, h int) {
+// drawOptionHelp shows the focused option's description in the band below the
+// list, scrolling a line at a time so long core help strings can be read
+// without leaving the page.
+func (m *Menu) drawOptionHelp(screen *ebiten.Image, r image.Rectangle) {
 	if m.cursor < 0 || m.cursor >= len(m.gsItems) {
 		return
 	}
 	desc := m.gsItems[m.cursor].Description
-	if desc == "" {
+	if desc == "" || r.Dy() < 16 {
 		return
 	}
-	r := image.Rect(content.Min.X, max(content.Max.Y+8, h-96), content.Max.X, h-60)
-	if r.Dy() < 16 {
-		return
-	}
-	drawAutoScrollText(screen, r, desc, time.Since(m.gsShownAt), AutoScrollOptions{})
+	drawAutoScrollText(screen, r, desc, time.Since(m.gsShownAt), AutoScrollOptions{Color: theme.menuTextMuted})
 }
 
 // choiceLabel returns the display label of the active value, falling back to

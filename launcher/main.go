@@ -463,6 +463,16 @@ func (a *app) update() error {
 			if a.session != nil {
 				a.session.Resume()
 			}
+		case MenuActionDiscSwapped:
+			if a.session != nil {
+				a.session.Resume()
+			}
+			a.osd.show(NoticeOptions{
+				Icon:      IconCheck,
+				Title:     "Disc Inserted",
+				Subtitle:  fmt.Sprintf("Disc %d", a.menu.SwappedDisc()),
+				Placement: noticeTopLeft,
+			})
 		case MenuActionQuitGame:
 			a.closeSession()
 		case MenuActionPoweroff:

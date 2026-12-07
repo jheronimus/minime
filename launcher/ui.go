@@ -49,6 +49,12 @@ type Theme struct {
 	onAccent     color.RGBA
 	scrim        color.RGBA // backdrop dim behind modals
 	shadow       color.RGBA // drop-shadow tint under floating surfaces
+
+	// The full-screen menu replaces the card with text over a dimmed frame,
+	// like MinUI and Allium; these are its backdrop and foreground colors.
+	menuScrim     color.RGBA
+	menuText      color.RGBA
+	menuTextMuted color.RGBA
 }
 
 // Palette from the design doc: DMG-inspired warm neutrals with magenta-pink.
@@ -66,6 +72,10 @@ var (
 		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
 		scrim:        color.RGBA{0x18, 0x16, 0x14, 0x7E},
 		shadow:       color.RGBA{0x17, 0x18, 0x1C, 0x30},
+
+		menuScrim:     color.RGBA{0x12, 0x10, 0x0D, 0xC4},
+		menuText:      color.RGBA{0xF7, 0xF4, 0xEC, 0xFF},
+		menuTextMuted: color.RGBA{0xC2, 0xBC, 0xAE, 0xFF},
 	}
 	darkTheme = Theme{
 		bg:           color.RGBA{0x14, 0x14, 0x12, 0xFF},
@@ -78,6 +88,10 @@ var (
 		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
 		scrim:        color.RGBA{0x00, 0x00, 0x00, 0x8C},
 		shadow:       color.RGBA{0x00, 0x00, 0x00, 0x3C},
+
+		menuScrim:     color.RGBA{0x00, 0x00, 0x00, 0xD2},
+		menuText:      color.RGBA{0xF0, 0xEE, 0xE4, 0xFF},
+		menuTextMuted: color.RGBA{0x9B, 0x98, 0x8C, 0xFF},
 	}
 )
 
@@ -807,6 +821,7 @@ type RowOptions struct {
 	Filled      bool     // muted pill fill when not selected
 	Centered    bool     // label centered: action button
 	Large       bool     // larger, semibold label
+	OnScrim     bool     // row sits on the full-screen menu backdrop
 }
 
 func drawRow(dst *ebiten.Image, r image.Rectangle, o RowOptions) {
@@ -829,11 +844,13 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, o RowOptions) {
 	}
 	drawSurface(dst, r, SurfaceOptions{Radius: radiusPill, Fill: fill})
 
-	labelColor := theme.text
+	labelColor, valueColor := theme.text, theme.textMuted
+	if o.OnScrim {
+		labelColor, valueColor = theme.menuText, theme.menuTextMuted
+	}
 	if o.Destructive {
 		labelColor = theme.accent
 	}
-	valueColor := theme.textMuted
 	if o.Selected {
 		labelColor, valueColor = theme.onAccent, theme.onAccent
 	}
@@ -1204,11 +1221,25 @@ type KeyHint struct {
 
 // drawKeyHints draws the hint row starting at (x, y).
 func drawKeyHints(dst *ebiten.Image, x, y int, hints []KeyHint) {
+	drawKeyHintsStyle(dst, x, y, hints, false)
+}
+
+// drawKeyHintsOnScrim draws the hint row for the full-screen menu: light
+// labels and light button badges over the dimmed frame.
+func drawKeyHintsOnScrim(dst *ebiten.Image, x, y int, hints []KeyHint) {
+	drawKeyHintsStyle(dst, x, y, hints, true)
+}
+
+func drawKeyHintsStyle(dst *ebiten.Image, x, y int, hints []KeyHint, onScrim bool) {
 	const badgeH = 24
+	textColor := theme.textMuted
+	if onScrim {
+		textColor = theme.menuTextMuted
+	}
 	for _, hint := range hints {
-		bw := drawKeyBadge(dst, x, y, hint.Badge)
+		bw := drawKeyBadgeStyle(dst, x, y, hint.Badge, onScrim)
 		drawText(dst, hint.Text, float64(x+bw+8), float64(vcenterY(y, badgeH, textSmall, weightRegular)),
-			TextOptions{Size: textSmall, Color: theme.textMuted})
+			TextOptions{Size: textSmall, Color: textColor})
 		x += bw + 8 + int(textWidth(hint.Text, textSmall, weightRegular)) + 18
 	}
 }
@@ -1216,6 +1247,10 @@ func drawKeyHints(dst *ebiten.Image, x, y int, hints []KeyHint) {
 // drawKeyBadge draws one button badge — circle for single letters, pill for
 // words, chevron pair for "◀▶" — returning its width.
 func drawKeyBadge(dst *ebiten.Image, x, y int, badge string) int {
+	return drawKeyBadgeStyle(dst, x, y, badge, false)
+}
+
+func drawKeyBadgeStyle(dst *ebiten.Image, x, y int, badge string, onScrim bool) int {
 	const badgeH = 24
 	w := badgeH
 	if badge == "◀▶" {
@@ -1223,14 +1258,19 @@ func drawKeyBadge(dst *ebiten.Image, x, y int, badge string) int {
 	} else if len(badge) > 1 {
 		w = int(textWidth(badge, textTiny, weightSemiBold)) + 16
 	}
-	drawSurface(dst, image.Rect(x, y, x+w, y+badgeH), SurfaceOptions{Radius: radiusPill, Fill: theme.text})
+	fill, glyph := theme.text, theme.onAccent
+	if onScrim {
+		// Light badge, dark glyph: the reference menus' button chips.
+		fill, glyph = theme.menuText, theme.bg
+	}
+	drawSurface(dst, image.Rect(x, y, x+w, y+badgeH), SurfaceOptions{Radius: radiusPill, Fill: fill})
 	switch badge {
 	case "◀▶":
-		drawIcon(dst, IconChevronLeft, image.Rect(x+6, y+7, x+16, y+17), IconOptions{Color: theme.onAccent})
-		drawIcon(dst, IconChevronRight, image.Rect(x+20, y+7, x+30, y+17), IconOptions{Color: theme.onAccent})
+		drawIcon(dst, IconChevronLeft, image.Rect(x+6, y+7, x+16, y+17), IconOptions{Color: glyph})
+		drawIcon(dst, IconChevronRight, image.Rect(x+20, y+7, x+30, y+17), IconOptions{Color: glyph})
 	default:
 		drawText(dst, badge, float64(x+w/2), float64(vcenterY(y, badgeH, textTiny, weightSemiBold)),
-			TextOptions{Size: textTiny, Weight: weightSemiBold, Color: theme.onAccent, Align: alignCenter})
+			TextOptions{Size: textTiny, Weight: weightSemiBold, Color: glyph, Align: alignCenter})
 	}
 	return w
 }
@@ -1284,16 +1324,21 @@ func drawKeyCap(dst *ebiten.Image, r image.Rectangle, label string, pressed bool
 }
 
 // drawPageDots draws count round dots centered on centerX with the active one
-// in accent.
-func drawPageDots(dst *ebiten.Image, centerX, y, count, active int) {
-	const (
-		dot = 5
-		gap = 15
-	)
+// in accent. onScrim switches the idle dots to the menu's light foreground.
+func drawPageDots(dst *ebiten.Image, centerX, y, count, active int, onScrim bool) {
+	const dot = 5
+	gap := 15
+	if count > 16 {
+		gap = 11
+	}
+	idle := theme.border
+	if onScrim {
+		idle = theme.menuTextMuted
+	}
 	startX := centerX - count*gap/2 + dot/2
 	cy := float32(y + dot/2)
 	for i := range count {
-		c := theme.border
+		c := idle
 		if i == active {
 			c = theme.accent
 		}
