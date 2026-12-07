@@ -1641,14 +1641,21 @@ const menuMarginX = 28
 // menuEntryPitch is the row pitch of the main and Options pages.
 const menuEntryPitch = 46
 
+// menuTrayReserve is the right-edge room kept clear of the heading for the
+// status tray (clock, battery, Bluetooth, Wi-Fi), so long titles ellipsize
+// instead of running underneath it.
+const menuTrayReserve = 190
+
 // drawScreen paints the full-screen menu shell over the frozen frame — the
 // backdrop scrim and the page heading — and returns the content column pages
 // render into. Like MinUI and Allium there is no panel: entries sit directly
 // on the dimmed frame.
 func (m *Menu) drawScreen(screen *ebiten.Image, w, h int) image.Rectangle {
 	screen.Fill(theme.menuScrim)
-	drawText(screen, m.cardTitle(), float64(menuMarginX), 20,
-		TextOptions{Size: textTitle + 6, Weight: weightBold, Color: theme.menuText})
+	const titleSize, titleWeight = textTitle + 6, weightBold
+	title := ellipsizeText(m.cardTitle(), float64(w-menuMarginX-menuTrayReserve), titleSize, titleWeight)
+	drawText(screen, title, float64(menuMarginX), 20,
+		TextOptions{Size: titleSize, Weight: titleWeight, Color: theme.menuText})
 	return image.Rect(menuMarginX, 64, w-menuMarginX, h-64)
 }
 

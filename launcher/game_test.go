@@ -6,6 +6,21 @@ import (
 	"time"
 )
 
+// TestSessionTitleUsesDisplayName keeps the in-game menu on the clean game
+// name while savestates stay keyed by the ROM-derived storage title.
+func TestSessionTitleUsesDisplayName(t *testing.T) {
+	s := &GameSession{title: "Final Fantasy VII (USA) (Disc 1)", displayTitle: "Final Fantasy VII"}
+	if got := s.Title(); got != "Final Fantasy VII" {
+		t.Fatalf("Title() = %q, want the clean display name", got)
+	}
+
+	// Sessions built without a display name fall back to the storage title.
+	bare := &GameSession{title: "Loop"}
+	if got := bare.Title(); got != "Loop" {
+		t.Fatalf("Title() = %q, want the storage title fallback", got)
+	}
+}
+
 // TestSessionCoreLoopStopsOnPause pins the threading contract the menu and the
 // savestate backend rely on: while paused, no goroutine is running the core, so
 // they may touch core state directly.

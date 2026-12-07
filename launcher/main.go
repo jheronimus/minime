@@ -78,14 +78,20 @@ type launchPrompt struct {
 
 // newLaunchPrompt returns nil when the game has no savestates to offer.
 func newLaunchPrompt(req *LaunchRequest, saveDir string) *launchPrompt {
-	title := gameTitle(req.ROMPath)
-	slots := FindSavestates(saveDir, title)
+	// Savestates stay keyed by the ROM-derived title; only the label the prompt
+	// shows uses the clean game name.
+	storageTitle := gameTitle(req.ROMPath)
+	label := req.Title
+	if label == "" {
+		label = parseBaseTitle(filepath.Base(req.ROMPath))
+	}
+	slots := FindSavestates(saveDir, storageTitle)
 	newest := newestSavestate(slots)
 	if newest == nil {
 		return nil
 	}
-	p := &launchPrompt{req: req, title: title, slot: newest.Slot, saved: newest.ModTime}
-	if img, err := decodeImageFile(thumbnailPath(saveDir, title, newest.Slot)); err == nil {
+	p := &launchPrompt{req: req, title: label, slot: newest.Slot, saved: newest.ModTime}
+	if img, err := decodeImageFile(thumbnailPath(saveDir, storageTitle, newest.Slot)); err == nil {
 		p.thumb = ebiten.NewImageFromImage(img)
 	}
 	return p
@@ -101,6 +107,7 @@ func (a *app) launch(req *LaunchRequest, slot int) {
 	session, err := NewGameSession(SessionConfig{
 		CorePath:  req.CorePath,
 		ROMPath:   req.ROMPath,
+		Title:     req.Title,
 		SystemDir: sysDir,
 		SaveDir:   saveDir,
 		Platform:  a.platform,
@@ -565,8 +572,9 @@ func (a *app) Draw(screen *ebiten.Image) {
 		a.menu.Draw(screen)
 	}
 
-	// Launcher chrome: status bar on every launcher-context screen.
-	if a.session == nil {
+	// Launcher chrome: status bar on every launcher-context screen, and over
+	// the full-screen in-game menu so the tray stays put there too.
+	if a.session == nil || (a.menu != nil && a.menu.IsOpen()) {
 		a.drawLauncherChrome(screen)
 	}
 
@@ -601,8 +609,8 @@ func (a *app) drawLauncherChrome(screen *ebiten.Image) {
 		s.Charging = bat.Charging
 	}
 	s.Time = time.Now().Format("15:04")
-	// The menu dims the launcher under its dark scrim, so the tray switches to
-	// light indicators while it is open.
+	// The menu covers the launcher with its palette backdrop, so the tray
+	// switches to the menu's foreground colors while it is open.
 	s.OnScrim = a.menu != nil && a.menu.IsOpen()
 	drawStatusBar(screen, screen.Bounds().Dx(), s)
 }

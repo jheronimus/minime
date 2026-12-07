@@ -24,9 +24,12 @@ import (
 )
 
 // SessionConfig provides the dependencies needed to execute an emulation session.
+// Title is the clean display name for the menu; empty falls back to a cleaned
+// ROM filename.
 type SessionConfig struct {
 	CorePath  string
 	ROMPath   string
+	Title     string
 	SystemDir string
 	SaveDir   string
 	Platform  *PlatformService
@@ -37,12 +40,13 @@ type SessionConfig struct {
 
 // GameSession coordinates execution of an active Libretro core and ROM.
 type GameSession struct {
-	title    string
-	core     *Core
-	platform *PlatformService
-	input    *InputService
-	renderer FrameRenderer
-	frame    *FrameController
+	title        string // storage key for savestates and screenshots
+	displayTitle string // clean name shown in the menu
+	core         *Core
+	platform     *PlatformService
+	input        *InputService
+	renderer     FrameRenderer
+	frame        *FrameController
 
 	audioBuf    *AudioBuffer
 	audioPlayer *oto.Player
@@ -157,6 +161,10 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	}
 
 	title := gameTitle(cfg.ROMPath)
+	displayTitle := cfg.Title
+	if displayTitle == "" {
+		displayTitle = parseBaseTitle(filepath.Base(cfg.ROMPath))
+	}
 	coreID := coreName(cfg.CorePath)
 	var persistedOptions map[string]string
 	if cfg.Settings != nil {
@@ -164,6 +172,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	}
 	s := &GameSession{
 		title:            title,
+		displayTitle:     displayTitle,
 		core:             core,
 		platform:         cfg.Platform,
 		input:            cfg.Input,
@@ -430,8 +439,11 @@ func (s *GameSession) Run() error {
 	return nil
 }
 
-// Title returns the display title of the running ROM.
+// Title returns the clean display title of the running ROM.
 func (s *GameSession) Title() string {
+	if s.displayTitle != "" {
+		return s.displayTitle
+	}
 	return s.title
 }
 
