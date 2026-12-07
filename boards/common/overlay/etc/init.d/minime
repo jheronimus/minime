@@ -5,77 +5,80 @@
 description="Minime Launcher"
 
 start() {
-	minime_start_impl
+    minime_start_impl
 }
 
 stop() {
-	minime_stop_impl
+    minime_stop_impl
 }
 
 depend() {
-	need localmount udev
-	after fb-unblank
+    need localmount udev
+    after fb-unblank
 }
 
 minime_start_impl() {
-	ebegin "Starting Minime"
+    ebegin "Starting Minime"
 
-	dmesg -n 1 2>/dev/null || true
+    dmesg -n 1 2>/dev/null || true
 
-	# Audio routing (speakers, wired jack, Bluetooth, HDMI) is owned by the
-	# launcher's device service, which probes the codec and applies the route.
-	# Unmute and max hardware master channels on boot
-	amixer -q sset 'Line Out' 100% unmute >/dev/null 2>&1 || true
-	amixer -q sset 'Master' 100% unmute >/dev/null 2>&1 || true
-	amixer -q sset 'Speaker' unmute >/dev/null 2>&1 || true
-	amixer -q sset 'DAC' 100% unmute >/dev/null 2>&1 || true
+    # Audio routing (speakers, wired jack, Bluetooth, HDMI) is owned by the
+    # launcher's device service, which probes the codec and applies the route.
+    # Unmute and max hardware master channels on boot
+    amixer -q sset 'Line Out' 100% unmute >/dev/null 2>&1 || true
+    amixer -q sset 'Master' 100% unmute >/dev/null 2>&1 || true
+    amixer -q sset 'Speaker' unmute >/dev/null 2>&1 || true
+    amixer -q sset 'DAC' 100% unmute >/dev/null 2>&1 || true
 
-	export HOME=/mnt/sdcard
-	export XDG_RUNTIME_DIR=/run
-	# Keep library state on the card but out of its root: mGBA creates
-	# $XDG_CONFIG_HOME/mgba and Mesa writes its shader cache under
-	# $XDG_CACHE_HOME, so point both inside the hidden Minime tree.
-	export XDG_CONFIG_HOME=/mnt/sdcard/.minime/config
-	export XDG_CACHE_HOME=/mnt/sdcard/.minime/cache
-	mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" 2>/dev/null || true
-	export PATH="/usr/bin:/bin:/sbin:/usr/sbin:${PATH:-}"
+    export HOME=/mnt/sdcard
+    export XDG_RUNTIME_DIR=/run
+    # Keep library state on the card but out of its root: mGBA creates
+    # $XDG_CONFIG_HOME/mgba and Mesa writes its shader cache under
+    # $XDG_CACHE_HOME, so point both inside the hidden Minime tree.
+    export XDG_CONFIG_HOME=/mnt/sdcard/.minime/config
+    export XDG_CACHE_HOME=/mnt/sdcard/.minime/cache
+    mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" 2>/dev/null || true
+    export PATH="/usr/bin:/bin:/sbin:/usr/sbin:${PATH:-}"
 
-	# Run the system binary, unless a newer one was dropped on the card: dev
-	# builds and on-device tests live there, while updates replace the image.
-	BIN="/mnt/sdcard/minime"
-	if [ ! -x "$BIN" ] || { [ -x "/usr/bin/minime" ] && [ "/usr/bin/minime" -nt "$BIN" ]; }; then
-		BIN="/usr/bin/minime"
-	fi
+    # Run the system binary, unless a newer one was dropped on the card: dev
+    # builds and on-device tests live there, while updates replace the image.
+    BIN="/mnt/sdcard/minime"
+    if [ ! -x "$BIN" ] || { [ -x "/usr/bin/minime" ] && [ "/usr/bin/minime" -nt "$BIN" ]; }; then
+        BIN="/usr/bin/minime"
+    fi
 
-	if [ ! -x "$BIN" ]; then
-		eend 1 "No minime binary found"
-		return 1
-	fi
+    if [ ! -x "$BIN" ]; then
+        eend 1 "No minime binary found"
+        return 1
+    fi
 
-	# Launcher stderr belongs with the other per-boot logs, not the 32 MB
-	# /tmp tmpfs.  The initramfs establishes .minime/logs/current before
-	# this service runs; fall back to the logs root if it is missing.
-	LOGS_DIR="/mnt/sdcard/.minime/logs"
-	boot_id="$(cat "${LOGS_DIR}/current" 2>/dev/null || true)"
-	LOG_DIR="${LOGS_DIR}/${boot_id}"
-	[ -d "${LOG_DIR}" ] || LOG_DIR="${LOGS_DIR}"
-	mkdir -p "${LOG_DIR}" 2>/dev/null || true
+    # Launcher stderr belongs with the other per-boot logs, not the 32 MB
+    # /tmp tmpfs.  The initramfs establishes .minime/logs/current before
+    # this service runs; fall back to the logs root if it is missing.
+    LOGS_DIR="/mnt/sdcard/.minime/logs"
+    boot_id="$(cat "${LOGS_DIR}/current" 2>/dev/null || true)"
+    LOG_DIR="${LOGS_DIR}/${boot_id}"
+    [ -d "${LOG_DIR}" ] || LOG_DIR="${LOGS_DIR}"
+    mkdir -p "${LOG_DIR}" 2>/dev/null || true
 
-	( cd /mnt/sdcard 2>/dev/null || true; "$BIN" </dev/console >>"${LOG_DIR}/minime.log" 2>&1 ) &
-	echo $! >/run/minime.pid
+    (
+        cd /mnt/sdcard 2>/dev/null || true
+        "$BIN" </dev/console >>"${LOG_DIR}/minime.log" 2>&1
+    ) &
+    echo $! >/run/minime.pid
 
-	eend 0
+    eend 0
 }
 
 minime_stop_impl() {
-	ebegin "Stopping Minime"
+    ebegin "Stopping Minime"
 
-	if [ -f /run/minime.pid ]; then
-		pid="$(cat /run/minime.pid)"
-		pkill -P "$pid" 2>/dev/null || true
-		kill "$pid" 2>/dev/null || true
-		rm -f /run/minime.pid
-	fi
+    if [ -f /run/minime.pid ]; then
+        pid="$(cat /run/minime.pid)"
+        pkill -P "$pid" 2>/dev/null || true
+        kill "$pid" 2>/dev/null || true
+        rm -f /run/minime.pid
+    fi
 
-	eend 0
+    eend 0
 }

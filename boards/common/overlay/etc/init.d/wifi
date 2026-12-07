@@ -8,11 +8,11 @@
 description="Wi-Fi service (iwd)"
 
 start() {
-	minime_start_impl
+    minime_start_impl
 }
 
 stop() {
-	minime_stop_impl
+    minime_stop_impl
 }
 
 # --- Configuration ---
@@ -31,132 +31,132 @@ wifi_driver_wait_seconds=5
 # --- Helper functions ---
 
 log_boot() {
-	/usr/share/minime/scripts/log-boot.sh WIFI "$@" 2>/dev/null || true
+    /usr/share/minime/scripts/log-boot.sh WIFI "$@" 2>/dev/null || true
 }
 
 write_profile() {
-	ssid="$1"
-	psk="$2"
-	[ -n "$ssid" ] || return 0
+    ssid="$1"
+    psk="$2"
+    [ -n "$ssid" ] || return 0
 
-	name="$(printf '%s' "$ssid" | tr ' /' '__')"
-	profile="${iwd_state_dir}/${name}.psk"
+    name="$(printf '%s' "$ssid" | tr ' /' '__')"
+    profile="${iwd_state_dir}/${name}.psk"
 
-	{
-		printf '[Security]\n'
-		[ -z "$psk" ] || printf 'Passphrase=%s\n' "$psk"
-		printf '[Settings]\nAutoConnect=true\n'
-	} >"${profile}" 2>/dev/null
+    {
+        printf '[Security]\n'
+        [ -z "$psk" ] || printf 'Passphrase=%s\n' "$psk"
+        printf '[Settings]\nAutoConnect=true\n'
+    } >"${profile}" 2>/dev/null
 
-	chmod 600 "${profile}" 2>/dev/null || true
+    chmod 600 "${profile}" 2>/dev/null || true
 }
 
 seed_iwd_profiles() {
-	[ -d "${iwd_seed_dir}" ] || return 0
-	mkdir -p "${iwd_state_dir}"
-	for profile in "${iwd_seed_dir}"/*.psk; do
-		[ -f "${profile}" ] || continue
-		cp -f "${profile}" "${iwd_state_dir}/" 2>/dev/null || true
-	done
+    [ -d "${iwd_seed_dir}" ] || return 0
+    mkdir -p "${iwd_state_dir}"
+    for profile in "${iwd_seed_dir}"/*.psk; do
+        [ -f "${profile}" ] || continue
+        cp -f "${profile}" "${iwd_state_dir}/" 2>/dev/null || true
+    done
 }
 
 check_wifi_hardware() {
-	i=0
-	if command -v rfkill >/dev/null 2>&1; then
-		rfkill unblock wifi >/dev/null 2>&1 || true
-	fi
-	while [ "${i}" -lt "${wifi_driver_wait_seconds}" ]; do
-		if ip link show "${wifi_interface}" >/dev/null 2>&1; then
-			return 0
-		fi
-		i=$((i + 1))
-		sleep 1
-	done
-	return 1
+    i=0
+    if command -v rfkill >/dev/null 2>&1; then
+        rfkill unblock wifi >/dev/null 2>&1 || true
+    fi
+    while [ "${i}" -lt "${wifi_driver_wait_seconds}" ]; do
+        if ip link show "${wifi_interface}" >/dev/null 2>&1; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 1
+    done
+    return 1
 }
 
 # Resolve the per-boot log directory established by the initramfs.
 resolve_diagnostic_log() {
-	logs_dir="/mnt/sdcard/.minime/logs"
-	boot_id="$(cat "${logs_dir}/current" 2>/dev/null || true)"
-	if [ -n "${boot_id}" ] && [ -d "${logs_dir}/${boot_id}" ]; then
-		printf '%s' "${logs_dir}/${boot_id}/wifi.diagnostics"
-	else
-		printf '%s' "${logs_dir}/wifi.diagnostics"
-	fi
+    logs_dir="/mnt/sdcard/.minime/logs"
+    boot_id="$(cat "${logs_dir}/current" 2>/dev/null || true)"
+    if [ -n "${boot_id}" ] && [ -d "${logs_dir}/${boot_id}" ]; then
+        printf '%s' "${logs_dir}/${boot_id}/wifi.diagnostics"
+    else
+        printf '%s' "${logs_dir}/wifi.diagnostics"
+    fi
 }
 
 log_failure_diagnostics() {
-	reason="$1"
-	{
-		printf '%s\n' "reason=${reason}"
-		printf '%s ' "/sys/class/net/${wifi_interface}:"
-		if [ -e "/sys/class/net/${wifi_interface}" ]; then
-			printf '%s\n' "present"
-			ip link show "${wifi_interface}" 2>&1 || true
-		else
-			printf '%s\n' "missing"
-		fi
-		printf '%s\n' "/sys/bus/sdio/devices:"
-		ls -la /sys/bus/sdio/devices 2>&1 || true
-		printf '%s\n' "iwctl station ${wifi_interface} show:"
-		if command -v iwctl >/dev/null 2>&1; then
-			iwctl station "${wifi_interface}" show 2>&1 || true
-		else
-			printf '%s\n' "iwctl missing"
-		fi
-		printf '%s\n' "iwd profiles:"
-		ls -la "${iwd_state_dir}" 2>&1 || true
-	} >>"${diagnostic_logfile}"
-	if [ -d /mnt/sdcard ]; then
-		log_boot "startup failed: ${reason}; diagnostics in ${diagnostic_logfile}"
-	fi
-	logger -t wifi "startup failed: ${reason}; diagnostics in ${diagnostic_logfile}" 2>/dev/null || true
-	echo "wifi: startup failed: ${reason}" >&2
+    reason="$1"
+    {
+        printf '%s\n' "reason=${reason}"
+        printf '%s ' "/sys/class/net/${wifi_interface}:"
+        if [ -e "/sys/class/net/${wifi_interface}" ]; then
+            printf '%s\n' "present"
+            ip link show "${wifi_interface}" 2>&1 || true
+        else
+            printf '%s\n' "missing"
+        fi
+        printf '%s\n' "/sys/bus/sdio/devices:"
+        ls -la /sys/bus/sdio/devices 2>&1 || true
+        printf '%s\n' "iwctl station ${wifi_interface} show:"
+        if command -v iwctl >/dev/null 2>&1; then
+            iwctl station "${wifi_interface}" show 2>&1 || true
+        else
+            printf '%s\n' "iwctl missing"
+        fi
+        printf '%s\n' "iwd profiles:"
+        ls -la "${iwd_state_dir}" 2>&1 || true
+    } >>"${diagnostic_logfile}"
+    if [ -d /mnt/sdcard ]; then
+        log_boot "startup failed: ${reason}; diagnostics in ${diagnostic_logfile}"
+    fi
+    logger -t wifi "startup failed: ${reason}; diagnostics in ${diagnostic_logfile}" 2>/dev/null || true
+    echo "wifi: startup failed: ${reason}" >&2
 }
 
 # --- OpenRC service ---
 
 depend() {
-	need localmount dbus
-	after fb-unblank minime
+    need localmount dbus
+    after fb-unblank minime
 }
 
 minime_start_impl() {
-	ebegin "Starting Wi-Fi (iwd)"
+    ebegin "Starting Wi-Fi (iwd)"
 
-	diagnostic_logfile="$(resolve_diagnostic_log)"
-	mkdir -p "${diagnostic_logfile%/*}" 2>/dev/null || true
+    diagnostic_logfile="$(resolve_diagnostic_log)"
+    mkdir -p "${diagnostic_logfile%/*}" 2>/dev/null || true
 
-	if ! check_wifi_hardware; then
-		log_failure_diagnostics "missing-${wifi_interface}"
-		eend 1 "no ${wifi_interface} interface found"
-		return 1
-	fi
+    if ! check_wifi_hardware; then
+        log_failure_diagnostics "missing-${wifi_interface}"
+        eend 1 "no ${wifi_interface} interface found"
+        return 1
+    fi
 
-	mkdir -p "${iwd_state_dir}"
-	seed_iwd_profiles
+    mkdir -p "${iwd_state_dir}"
+    seed_iwd_profiles
 
-	# Start iwd with STATE_DIRECTORY pointing to the SD card
-	iwd_bin="$(command -v iwd 2>/dev/null || echo /usr/libexec/iwd)"
-	if ! env STATE_DIRECTORY="${iwd_state_dir}" start-stop-daemon -S -q -b -m \
-		-p "${iwd_pidfile}" \
-		-x "${iwd_bin}" -- 2>>"${diagnostic_logfile}"; then
-		log_failure_diagnostics "iwd-failed-to-start"
-		eend 1 "iwd failed to start"
-		return 1
-	fi
-	eend 0
+    # Start iwd with STATE_DIRECTORY pointing to the SD card
+    iwd_bin="$(command -v iwd 2>/dev/null || echo /usr/libexec/iwd)"
+    if ! env STATE_DIRECTORY="${iwd_state_dir}" start-stop-daemon -S -q -b -m \
+        -p "${iwd_pidfile}" \
+        -x "${iwd_bin}" -- 2>>"${diagnostic_logfile}"; then
+        log_failure_diagnostics "iwd-failed-to-start"
+        eend 1 "iwd failed to start"
+        return 1
+    fi
+    eend 0
 }
 
 minime_stop_impl() {
-	ebegin "Stopping Wi-Fi"
-	start-stop-daemon -K -q -p "${iwd_pidfile}" 2>/dev/null || true
-	rm -f "${iwd_pidfile}"
+    ebegin "Stopping Wi-Fi"
+    start-stop-daemon -K -q -p "${iwd_pidfile}" 2>/dev/null || true
+    rm -f "${iwd_pidfile}"
 }
 
 reload() {
-	ebegin "Reloading Wi-Fi"
-	seed_iwd_profiles
-	eend 0
+    ebegin "Reloading Wi-Fi"
+    seed_iwd_profiles
+    eend 0
 }

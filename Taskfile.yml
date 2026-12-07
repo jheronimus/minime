@@ -4,6 +4,17 @@ version: '3'
 
 vars:
   DEFAULT_BOARD: 'h700'
+  SHELL_SCRIPTS: |
+    boards/common/scripts/*.sh
+    boards/common/overlay/etc/init.d/*
+    scripts/build.sh
+    scripts/build-bootloader.sh
+    scripts/build-launcher.sh
+    scripts/build-components.sh
+    scripts/build-erofs.sh
+    scripts/build-image.sh
+    scripts/check-boards.sh
+    scripts/check-packages.sh
 
 tasks:
   default:
@@ -162,14 +173,6 @@ tasks:
       - go test -v ./launcher
       - ./scripts/check-boards.sh
       - ./scripts/check-packages.sh
-      - |
-        set -eu
-        shellcheck -s sh \
-          scripts/build.sh \
-          scripts/build-bootloader.sh \
-          scripts/build-launcher.sh \
-          scripts/build-components.sh \
-          scripts/build-erofs.sh \
-          scripts/build-image.sh \
-          scripts/check-boards.sh \
-          scripts/check-packages.sh
+      - set -eu
+      - shellcheck -s busybox $(echo "{{.SHELL_SCRIPTS}}" | tr '\n' ' ')
+      - shfmt -ln posix -i 4 -ci -w $(echo "{{.SHELL_SCRIPTS}}" | tr '\n' ' ')

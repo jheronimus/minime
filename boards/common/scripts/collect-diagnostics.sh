@@ -15,23 +15,23 @@ mkdir -p "${STAGE}/logs" "${STAGE}/minime"
 trap 'rm -rf "${STAGE}" 2>/dev/null || true' EXIT HUP INT TERM
 
 copy_logs() {
-	# Per-boot log dirs from the persistent logger.
-	if [ -d "${ROOT}/.minime/logs" ]; then
-		cp -a "${ROOT}/.minime/logs/." "${STAGE}/logs/" 2>/dev/null || true
-	fi
-	# Legacy root-level logs.
-	cp -f "${ROOT}/boot.log" "${STAGE}/logs/" 2>/dev/null || true
-	cp -f "${ROOT}/wifi.diagnostics" "${STAGE}/logs/" 2>/dev/null || true
-	# Current kernel ring buffer (live).
-	dmesg >"${STAGE}/logs/dmesg.current" 2>/dev/null || true
+    # Per-boot log dirs from the persistent logger.
+    if [ -d "${ROOT}/.minime/logs" ]; then
+        cp -a "${ROOT}/.minime/logs/." "${STAGE}/logs/" 2>/dev/null || true
+    fi
+    # Legacy root-level logs.
+    cp -f "${ROOT}/boot.log" "${STAGE}/logs/" 2>/dev/null || true
+    cp -f "${ROOT}/wifi.diagnostics" "${STAGE}/logs/" 2>/dev/null || true
+    # Current kernel ring buffer (live).
+    dmesg >"${STAGE}/logs/dmesg.current" 2>/dev/null || true
 }
 
 copy_config() {
-	cp -f "${ROOT}/.minime/config/device.cfg" "${STAGE}/minime/" 2>/dev/null || true
-	cp -f "${ROOT}/.minime/manifest.json" "${STAGE}/minime/" 2>/dev/null || true
-	if [ -d "${ROOT}/.minime/config" ]; then
-		cp -a "${ROOT}/.minime/config/." "${STAGE}/minime/config/" 2>/dev/null || true
-	fi
+    cp -f "${ROOT}/.minime/config/device.cfg" "${STAGE}/minime/" 2>/dev/null || true
+    cp -f "${ROOT}/.minime/manifest.json" "${STAGE}/minime/" 2>/dev/null || true
+    if [ -d "${ROOT}/.minime/config" ]; then
+        cp -a "${ROOT}/.minime/config/." "${STAGE}/minime/config/" 2>/dev/null || true
+    fi
 }
 
 copy_logs
@@ -41,8 +41,8 @@ STAMP="$(date +%Y%m%d 2>/dev/null || date 2>/dev/null || echo unknown)"
 OUT="${ROOT}/minime-diagnostics-${STAMP}.tar.gz"
 rm -f "${OUT}"
 tar -czf "${OUT}" -C "${STAGE}" . 2>/dev/null || {
-	echo "collect-diagnostics: tar failed" >&2
-	exit 1
+    echo "collect-diagnostics: tar failed" >&2
+    exit 1
 }
 sync
 echo "${OUT}"
