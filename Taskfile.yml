@@ -15,6 +15,7 @@ vars:
     scripts/build-image.sh
     scripts/check-boards.sh
     scripts/check-packages.sh
+    boards/common/initramfs-init.sh
 
 tasks:
   default:
