@@ -7,15 +7,6 @@
 
 description="Wi-Fi service (iwd)"
 
-start() {
-    minime_start_impl
-}
-
-stop() {
-    minime_stop_impl
-}
-
-# --- Configuration ---
 wifi_interface="wlan0"
 iwd_state_dir="/mnt/sdcard/.minime/config/iwd"
 iwd_seed_dir="/mnt/sdcard/.minime/config/iwd/seed"
@@ -25,8 +16,53 @@ dbus_pidfile="/run/dbus/pid"
 iwd_pidfile="/run/iwd.pid"
 diagnostic_logfile=""
 
-# --- Timeouts ---
 wifi_driver_wait_seconds=5
+
+depend() {
+    need localmount dbus
+    after fb-unblank minime
+}
+
+start() {
+    ebegin "Starting Wi-Fi (iwd)"
+
+    diagnostic_logfile="$(resolve_diagnostic_log)"
+    mkdir -p "${diagnostic_logfile%/*}" 2>/dev/null || true
+
+    if ! check_wifi_hardware; then
+        log_failure_diagnostics "missing-${wifi_interface}"
+        eend 1 "no ${wifi_interface} interface found"
+        return 1
+    fi
+
+    mkdir -p "${iwd_state_dir}"
+    seed_iwd_profiles
+
+    # Start iwd with STATE_DIRECTORY pointing to the SD card
+    iwd_bin="$(command -v iwd 2>/dev/null || echo /usr/libexec/iwd)"
+    if ! env STATE_DIRECTORY="${iwd_state_dir}" start-stop-daemon -S -q -b -m \
+        -p "${iwd_pidfile}" \
+        -x "${iwd_bin}" -- 2>>"${diagnostic_logfile}"; then
+        log_failure_diagnostics "iwd-failed-to-start"
+        eend 1 "iwd failed to start"
+        return 1
+    fi
+    eend 0
+}
+
+stop() {
+    ebegin "Stopping Wi-Fi"
+    start-stop-daemon -K -q -p "${iwd_pidfile}" 2>/dev/null || true
+    rm -f "${iwd_pidfile}"
+}
+
+reload() {
+    ebegin "Reloading Wi-Fi"
+    seed_iwd_profiles
+    eend 0
+}
+
+
 
 # --- Helper functions ---
 
@@ -113,50 +149,4 @@ log_failure_diagnostics() {
     fi
     logger -t wifi "startup failed: ${reason}; diagnostics in ${diagnostic_logfile}" 2>/dev/null || true
     echo "wifi: startup failed: ${reason}" >&2
-}
-
-# --- OpenRC service ---
-
-depend() {
-    need localmount dbus
-    after fb-unblank minime
-}
-
-minime_start_impl() {
-    ebegin "Starting Wi-Fi (iwd)"
-
-    diagnostic_logfile="$(resolve_diagnostic_log)"
-    mkdir -p "${diagnostic_logfile%/*}" 2>/dev/null || true
-
-    if ! check_wifi_hardware; then
-        log_failure_diagnostics "missing-${wifi_interface}"
-        eend 1 "no ${wifi_interface} interface found"
-        return 1
-    fi
-
-    mkdir -p "${iwd_state_dir}"
-    seed_iwd_profiles
-
-    # Start iwd with STATE_DIRECTORY pointing to the SD card
-    iwd_bin="$(command -v iwd 2>/dev/null || echo /usr/libexec/iwd)"
-    if ! env STATE_DIRECTORY="${iwd_state_dir}" start-stop-daemon -S -q -b -m \
-        -p "${iwd_pidfile}" \
-        -x "${iwd_bin}" -- 2>>"${diagnostic_logfile}"; then
-        log_failure_diagnostics "iwd-failed-to-start"
-        eend 1 "iwd failed to start"
-        return 1
-    fi
-    eend 0
-}
-
-minime_stop_impl() {
-    ebegin "Stopping Wi-Fi"
-    start-stop-daemon -K -q -p "${iwd_pidfile}" 2>/dev/null || true
-    rm -f "${iwd_pidfile}"
-}
-
-reload() {
-    ebegin "Reloading Wi-Fi"
-    seed_iwd_profiles
-    eend 0
 }
