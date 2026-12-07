@@ -33,15 +33,6 @@ func profilerEnabled() bool {
 	return os.Getenv("MINIME_PROFILE") != ""
 }
 
-// audioSinkEnabled is false under MINIME_NOAUDIO: an A/B switch that drops
-// core samples before they reach the audio device, so a stall in the audio
-// thread can be told apart from frame work.
-var audioSinkEnabled = os.Getenv("MINIME_NOAUDIO") == ""
-
-// presentEnabled is false under MINIME_NOPRESENT, the matching A/B switch for
-// the scaled screen blit in Draw.
-var presentEnabled = os.Getenv("MINIME_NOPRESENT") == ""
-
 // frameProfiler accumulates one second of stage timings. The mutex is only
 // taken while profiling is enabled: stages arrive from the emulation goroutine
 // (core, callbacks, frame period) and from the app loop (upload and present),

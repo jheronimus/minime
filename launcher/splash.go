@@ -84,7 +84,8 @@ func (s *SoundEffects) play(pcm []byte) {
 			kept = append(kept, prev)
 		}
 	}
-	s.players = append(kept, p)
+	kept = append(kept, p)
+	s.players = kept
 	s.mu.Unlock()
 }
 

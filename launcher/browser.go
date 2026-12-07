@@ -90,27 +90,56 @@ func (g GameEntry) SaveDir() string { return filepath.Join(g.Root, "saves") }
 
 // LaunchRequest is emitted when the user selects a game to run. Root is the
 // card the ROM lives on; its saves and screenshots belong to that card. Title
-// is the clean display name from the browser, not the ROM filename.
+// is the clean display name from the browser, not the ROM filename. Slot is the
+// savestate to resume, or -1 to start fresh.
 type LaunchRequest struct {
 	CorePath string
 	ROMPath  string
 	Root     string
 	Title    string
+	Slot     int
 }
 
-// EnsureDirs creates roms/<system>, bios, and saves directories if missing.
-func EnsureDirs(root string) error {
-	for _, sys := range Systems {
-		if err := os.MkdirAll(filepath.Join(root, "roms", sys), 0755); err != nil {
-			return fmt.Errorf("create roms/%s: %w", sys, err)
-		}
+// saveDirFor returns the savestate directory of the card the ROM lives on.
+func saveDirFor(req *LaunchRequest) string {
+	if req != nil && req.Root != "" {
+		return filepath.Join(req.Root, "saves")
 	}
-	for _, dir := range []string{"bios", "saves"} {
-		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
-			return fmt.Errorf("create %s: %w", dir, err)
-		}
+	saveDir, _ := filepath.Abs("saves")
+	return saveDir
+}
+
+// launchPrompt is the resume / start-over prompt shown when launching a game
+// that already has a savestate (mockup 06).
+type launchPrompt struct {
+	req    *LaunchRequest
+	title  string
+	slot   int       // savestate slot Resume restores
+	saved  time.Time // when that slot was written
+	cursor int       // 0 = Resume, 1 = Start Over
+
+	thumb *ebiten.Image
+}
+
+// newLaunchPrompt returns nil when the game has no savestates to offer.
+func newLaunchPrompt(req *LaunchRequest, saveDir string) *launchPrompt {
+	// Savestates stay keyed by the ROM-derived title; only the label the prompt
+	// shows uses the clean game name.
+	storageTitle := gameTitle(req.ROMPath)
+	label := req.Title
+	if label == "" {
+		label = parseBaseTitle(filepath.Base(req.ROMPath))
 	}
-	return nil
+	slots := FindSavestates(saveDir, storageTitle)
+	newest := newestSavestate(slots)
+	if newest == nil {
+		return nil
+	}
+	p := &launchPrompt{req: req, title: label, slot: newest.Slot, saved: newest.ModTime}
+	if img, err := decodeImageFile(thumbnailPath(saveDir, storageTitle, newest.Slot)); err == nil {
+		p.thumb = ebiten.NewImageFromImage(img)
+	}
+	return p
 }
 
 // ResolveCorePath locates the libretro core binary for a system.
@@ -424,6 +453,12 @@ type Browser struct {
 
 	repeater buttonRepeater
 
+	// prompt holds the resume / start-over chooser while it is open; the
+	// browser does not navigate while it is up.
+	prompt         *launchPrompt
+	promptRepeater buttonRepeater
+	sfx            *SoundEffects
+
 	// Grid artwork cache, keyed by artKey(game). Slots are decoded off-thread
 	// and uploaded on the main goroutine during Draw.
 	scraper  *Scraper
@@ -480,6 +515,12 @@ func (b *Browser) SetRoots(romsDirs []string) {
 		}
 	}
 	b.rescan()
+}
+
+// SetSounds attaches the interface sounds played while resolving the launch
+// prompt.
+func (b *Browser) SetSounds(sfx *SoundEffects) {
+	b.sfx = sfx
 }
 
 // SetScraper attaches the background art scraper and enqueues the current
@@ -599,13 +640,17 @@ func (b *Browser) Update() *LaunchRequest {
 	if b.input != nil {
 		mask = b.input.RawState()
 	}
-	pressed := b.pollButtons(mask)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if b.prompt != nil {
+		return b.updatePrompt(mask)
+	}
+	pressed := b.pollButtons(mask)
+
 	if b.picking != nil {
-		b.verCur = moveCursor(b.verCur, pressed, len(b.picking.Versions))
+		b.verCur = moveCursor(b.verCur, pressed, len(b.picking.Versions), DeviceIDJoypadUp, DeviceIDJoypadDown)
 		if pressed&(1<<DeviceIDJoypadB) != 0 {
 			b.picking = nil
 			return nil
@@ -617,7 +662,7 @@ func (b *Browser) Update() *LaunchRequest {
 			root := b.picking.Root
 			b.picking = nil
 			_ = SaveVersion(filepath.Join(root, "roms"), sys, title, v.RelPath)
-			return b.buildLaunch(sys, v.Path, root, title)
+			return b.withPrompt(b.buildLaunch(sys, v.Path, root, title))
 		}
 		return nil
 	}
@@ -652,7 +697,7 @@ func (b *Browser) Update() *LaunchRequest {
 			return nil
 		}
 		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
-			return b.launchOrPick(g)
+			return b.beginLaunch(g)
 		}
 		return nil
 	}
@@ -686,10 +731,93 @@ func (b *Browser) Update() *LaunchRequest {
 	}
 
 	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
-		return b.launchOrPick(g)
+		return b.beginLaunch(g)
 	}
 
 	return nil
+}
+
+// beginLaunch resolves the game's version before handing it to withPrompt.
+func (b *Browser) beginLaunch(g GameEntry) *LaunchRequest {
+	return b.withPrompt(b.launchOrPick(g))
+}
+
+// withPrompt shows the resume prompt when the game already has savestates, so
+// progress is never resumed or restarted by accident. It returns the request
+// only when launching can proceed directly.
+func (b *Browser) withPrompt(req *LaunchRequest) *LaunchRequest {
+	if req == nil {
+		return nil
+	}
+	if p := newLaunchPrompt(req, saveDirFor(req)); p != nil {
+		b.prompt = p
+		return nil
+	}
+	return req
+}
+
+// updatePrompt resolves the Resume / Start Over chooser and returns the request
+// with its savestate slot set when the player confirms.
+func (b *Browser) updatePrompt(mask uint32) *LaunchRequest {
+	pressed := b.promptRepeater.poll(mask) // edge-only: no auto-repeat
+	p := b.prompt
+	switch {
+	case pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0:
+		p.cursor = 1 - p.cursor
+		b.sfx.PlayNav()
+	case pressed&(1<<DeviceIDJoypadB) != 0:
+		b.sfx.PlayBack()
+		b.prompt = nil // back to the browser without launching
+	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
+		b.sfx.PlayEnter()
+		b.prompt = nil
+		if p.cursor == 0 {
+			p.req.Slot = p.slot
+		}
+		return p.req
+	}
+	return nil
+}
+
+// drawPrompt renders the resume prompt (mockup 06): the saved frame with its
+// badge above the Resume / Start Over actions.
+func (b *Browser) drawPrompt(screen *ebiten.Image) {
+	p := b.prompt
+	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
+
+	const (
+		cardW  = 360
+		thumbH = 190
+		pitch  = 44
+	)
+	cardH := 20 + thumbH + 16 + 2*pitch + 20
+	x := (w - cardW) / 2
+	y := (h - cardH) / 2
+	drawModal(screen, image.Rect(x, y, x+cardW, y+cardH))
+
+	drawThumbnail(screen, image.Rect(x+20, y+20, x+cardW-20, y+20+thumbH), ThumbnailOptions{
+		Image:   p.thumb,
+		Emblem:  p.thumb == nil,
+		Title:   p.title,
+		Badge:   fmt.Sprintf("Saved %s · Slot %d", relativeTime(p.saved), p.slot+1),
+		Scrim:   true,
+		Focused: true,
+		Filter:  ebiten.FilterNearest,
+	})
+
+	ay := y + 20 + thumbH + 16
+	for i, label := range []string{"Resume", "Start Over"} {
+		drawRow(screen, image.Rect(x+20, ay, x+cardW-20, ay+40), RowOptions{
+			Label:    label,
+			Centered: true,
+			Large:    true,
+			Filled:   true,
+			Selected: p.cursor == i,
+		})
+		ay += pitch
+	}
+
+	drawKeyHints(screen, 24, h-52, []KeyHint{{"A", "Confirm"}, {"B", "Cancel"}}, false)
 }
 
 // launchOrPick launches the remembered version of g, or opens the picker when
@@ -740,6 +868,7 @@ func (b *Browser) buildLaunch(system, romPath, root, title string) *LaunchReques
 		ROMPath:  romPath,
 		Root:     root,
 		Title:    title,
+		Slot:     -1,
 	}
 }
 
@@ -772,7 +901,7 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 		drawKeyHints(screen, 16, h-32, []KeyHint{
 			{"A", "Launch"},
 			{"MENU", "Settings"},
-		})
+		}, false)
 	}
 
 	if len(b.games) == 0 {
@@ -782,9 +911,12 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 
 	if b.hdmi {
 		b.drawGrid(screen, w, h)
-		return
+	} else {
+		b.drawCarousel(screen, w, h)
 	}
-	b.drawCarousel(screen, w, h)
+	if b.prompt != nil {
+		b.drawPrompt(screen)
+	}
 }
 
 // TV grid geometry: at least four columns and four rows, so a 65" screen
@@ -959,7 +1091,7 @@ func (b *Browser) drawVersionPicker(screen *ebiten.Image, w, h int) {
 	drawKeyHints(screen, 16, h-32, []KeyHint{
 		{"A", "Launch & Save"},
 		{"B", "Back"},
-	})
+	}, false)
 }
 
 // ensureArt returns the artwork slot for a game, queueing a decode job the

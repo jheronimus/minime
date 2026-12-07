@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -377,9 +378,7 @@ func (c *bluezClient) refreshObjects() {
 
 	c.mu.RLock()
 	connectingSnapshot := make(map[dbus.ObjectPath]bool, len(c.connecting))
-	for k, v := range c.connecting {
-		connectingSnapshot[k] = v
-	}
+	maps.Copy(connectingSnapshot, c.connecting)
 	c.mu.RUnlock()
 
 	for path, ifaces := range objs {

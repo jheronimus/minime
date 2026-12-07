@@ -619,7 +619,7 @@ func (m *Menu) updateInterface(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, 2)
+	m.cursor = moveCursor(m.cursor, pressed, 2, DeviceIDJoypadUp, DeviceIDJoypadDown)
 	if m.cursor != prev {
 		m.sfx.PlayNav()
 	}
@@ -741,7 +741,7 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 
 	m.cursor = min(m.cursor, max(0, len(items)-1))
 	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, len(items))
+	m.cursor = moveCursor(m.cursor, pressed, len(items), DeviceIDJoypadUp, DeviceIDJoypadDown)
 	if m.cursor != prev {
 		m.sfx.PlayNav()
 		m.focusSlot(items[m.cursor])
@@ -837,7 +837,7 @@ func (m *Menu) updateOptions(pressed uint32) MenuAction {
 	items := m.optionsItems()
 	m.cursor = min(m.cursor, max(0, len(items)-1))
 	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, len(items))
+	m.cursor = moveCursor(m.cursor, pressed, len(items), DeviceIDJoypadUp, DeviceIDJoypadDown)
 	if m.cursor != prev {
 		m.sfx.PlayNav()
 	}
@@ -1006,7 +1006,7 @@ func (m *Menu) updateAccounts(pressed uint32) MenuAction {
 		m.backToParent()
 		return MenuActionNone
 	}
-	m.cursor = moveCursor(m.cursor, pressed, 2)
+	m.cursor = moveCursor(m.cursor, pressed, 2, DeviceIDJoypadUp, DeviceIDJoypadDown)
 	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
 		st := m.settings.Snapshot()
 		if m.cursor == 0 {
@@ -1128,7 +1128,7 @@ func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 	}
 	m.cursor = min(m.cursor, max(0, totalRows-1))
 
-	if moved := moveCursor(m.cursor, pressed, totalRows); moved != m.cursor {
+	if moved := moveCursor(m.cursor, pressed, totalRows, DeviceIDJoypadUp, DeviceIDJoypadDown); moved != m.cursor {
 		m.cursor = moved
 		m.scanInterval = 5 * time.Second // moved off the idle window: rescan soon
 	}
@@ -1215,7 +1215,7 @@ func (m *Menu) updateBT(pressed uint32) MenuAction {
 		totalRows += len(st.Devices)
 	}
 	m.cursor = min(m.cursor, max(0, totalRows-1))
-	m.cursor = moveCursor(m.cursor, pressed, totalRows)
+	m.cursor = moveCursor(m.cursor, pressed, totalRows, DeviceIDJoypadUp, DeviceIDJoypadDown)
 
 	if m.cursor == 0 {
 		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
@@ -1390,7 +1390,7 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
 	}
 	m.cursor = min(m.cursor, len(m.gsItems)-1)
 	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, len(m.gsItems))
+	m.cursor = moveCursor(m.cursor, pressed, len(m.gsItems), DeviceIDJoypadUp, DeviceIDJoypadDown)
 	if m.cursor != prev {
 		m.gsShownAt = time.Now() // restart the help scroll for the new option
 	}
@@ -1441,7 +1441,7 @@ func (m *Menu) updateDisks(pressed uint32) MenuAction {
 	}
 	m.cursor = min(m.cursor, n-1)
 	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, n)
+	m.cursor = moveCursor(m.cursor, pressed, n, DeviceIDJoypadUp, DeviceIDJoypadDown)
 	if m.cursor != prev {
 		m.sfx.PlayNav()
 	}
@@ -1615,7 +1615,7 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 	if st := m.getStatus(); st != "" {
 		drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.menuText})
 	} else {
-		drawKeyHintsOnScrim(screen, 24, h-52, m.footerHints())
+		drawKeyHints(screen, 24, h-52, m.footerHints(), true)
 	}
 
 	m.osd.draw(screen)
@@ -1744,9 +1744,8 @@ func (m *Menu) drawEntry(screen *ebiten.Image, content image.Rectangle, row, ind
 // drawEntryList renders a scrolling entry list on the full-screen shell.
 func (m *Menu) drawEntryList(screen *ebiten.Image, w, h int, items []mainItem) image.Rectangle {
 	content := m.drawScreen(screen, w, h)
-	maxRows := max(1, content.Dy()/menuEntryPitch)
-	start, visible := scrollRows(m.cursor, len(items), maxRows)
-	for i := start; i < start+visible; i++ {
+	start, maxRows := scrollWindow(m.cursor, content.Dy(), menuEntryPitch)
+	for i := start; i < start+min(maxRows, len(items)-start); i++ {
 		m.drawEntry(screen, content, i-start, i, items[i])
 	}
 	return content
@@ -1901,12 +1900,13 @@ func (m *Menu) drawOSK(screen *ebiten.Image, w, h int) {
 
 // drawSaveConfirm asks whether an occupied savestate slot may be overwritten.
 func (m *Menu) drawSaveConfirm(screen *ebiten.Image) {
-	drawDialog(screen, DialogOptions{
+	d := dialog{
 		Title:    "Overwrite Save?",
-		Subtitle: fmt.Sprintf("Slot %d already has a save state.", m.ssConfirmSlot+1),
+		Body:     fmt.Sprintf("Slot %d already has a save state.", m.ssConfirmSlot+1),
 		Actions:  []string{"Overwrite", "Cancel"},
 		Selected: m.ssConfirmCursor,
-	})
+	}
+	d.draw(screen)
 }
 
 func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, h int) {
@@ -1916,12 +1916,13 @@ func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, h int) {
 	if info != nil {
 		msg = fmt.Sprintf("Testing build ready for %s (%.1f MB)", info.Board, float64(info.AssetSize)/(1024*1024))
 	}
-	drawDialog(screen, DialogOptions{
+	d := dialog{
 		Title:    "System Update",
-		Subtitle: msg,
+		Body:     msg,
 		Actions:  []string{"Install & Reboot", "Cancel"},
 		Selected: m.cursor,
-	})
+	}
+	d.draw(screen)
 }
 
 // drawUpdateProgress renders the OTA install screen: status line, progress

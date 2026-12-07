@@ -556,13 +556,7 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 	if !ok {
 		content = ebiten.NewImage(r.Dx(), r.Dy())
 		b := src.Bounds()
-		var scale float64
-		var dx, dy int
-		if fit == fitCover {
-			scale, dx, dy = coverRect(b.Dx(), b.Dy(), r.Dx(), r.Dy())
-		} else {
-			scale, dx, dy = fitRect(b.Dx(), b.Dy(), r.Dx(), r.Dy())
-		}
+		scale, dx, dy := fitRect(b.Dx(), b.Dy(), r.Dx(), r.Dy(), fit)
 		opts := &ebiten.DrawImageOptions{Filter: filter}
 		opts.GeoM.Scale(scale, scale)
 		opts.GeoM.Translate(float64(dx), float64(dy))
@@ -787,7 +781,7 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 		if o.Logo != nil {
 			box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*55/100, r.Max.X-16, r.Max.Y-16)
 			b := o.Logo.Bounds()
-			scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy())
+			scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), fitContain)
 			// A short black offset copy under the logo gives pale and dark
 			// wheel art alike a readable edge over a busy screenshot.
 			shadow := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
@@ -1130,17 +1124,48 @@ func drawModal(dst *ebiten.Image, r image.Rectangle) {
 	drawSurface(dst, r, SurfaceOptions{Radius: radiusPanel, Fill: theme.surface, Shadow: true})
 }
 
-// DialogOptions describes a blocking confirmation dialog (mockup 04, system).
-type DialogOptions struct {
+// dialogEvent reports what one input poll did to an open dialog.
+type dialogEvent uint8
+
+const (
+	dialogNone      dialogEvent = iota // no answer yet
+	dialogMoved                        // the cursor moved between actions
+	dialogConfirmed                    // the selected action was chosen
+	dialogCancelled                    // B: the last action was chosen
+)
+
+// dialog is the shared blocking modal (mockup 04, system): a title, a body and
+// stacked actions. It serves both live prompts — update routes input into it and
+// onAnswer runs when it closes — and static confirmations, which set the fields
+// and only draw.
+type dialog struct {
 	Title    string
-	Subtitle string
+	Body     string
 	Actions  []string
 	Selected int
+	onAnswer func(choice int)
 }
 
-// drawDialog renders a centered modal dialog with stacked action buttons; the
-// selected action is the accent pill, others the muted pearl.
-func drawDialog(dst *ebiten.Image, o DialogOptions) {
+// update edge-detects navigation through the actions. A pulls the trigger,
+// Start confirms the selection and B cancels, answering with the last action.
+func (d *dialog) update(pressed uint32) dialogEvent {
+	if len(d.Actions) > 1 && pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
+		d.Selected = 1 - d.Selected
+		return dialogMoved
+	}
+	switch {
+	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
+		return dialogConfirmed
+	case pressed&(1<<DeviceIDJoypadB) != 0:
+		d.Selected = max(0, len(d.Actions)-1)
+		return dialogCancelled
+	}
+	return dialogNone
+}
+
+// draw renders the centered modal with stacked action buttons; the selected
+// action is the accent pill, the others the muted pearl.
+func (d *dialog) draw(dst *ebiten.Image) {
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	const (
 		dialogW = 300
@@ -1150,19 +1175,19 @@ func drawDialog(dst *ebiten.Image, o DialogOptions) {
 	titleH := int(textHeight("Ay", textTitle, weightSemiBold))
 	subLineH := int(textHeight("Ay", textSmall, weightRegular)) + 4
 	var subLines []string
-	for _, line := range strings.Split(strings.TrimRight(o.Subtitle, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(d.Body, "\n"), "\n") {
 		if strings.TrimSpace(line) != "" {
 			subLines = append(subLines, line)
 		}
 	}
 	subH := len(subLines) * subLineH
-	boxH := 24 + titleH + 4 + subH + 14 + len(o.Actions)*rowH + (len(o.Actions)-1)*rowGap + 24
+	boxH := 24 + titleH + 4 + subH + 14 + len(d.Actions)*rowH + (len(d.Actions)-1)*rowGap + 24
 	x, y := (w-dialogW)/2, (h-boxH)/2
 	drawModal(dst, image.Rect(x, y, x+dialogW, y+boxH))
 
 	cx := x + dialogW/2
 	cy := y + 24
-	drawText(dst, o.Title, float64(cx), float64(cy), TextOptions{Size: textTitle, Weight: weightSemiBold, Align: alignCenter})
+	drawText(dst, d.Title, float64(cx), float64(cy), TextOptions{Size: textTitle, Weight: weightSemiBold, Align: alignCenter})
 	cy += titleH + 4
 	for _, line := range subLines {
 		drawText(dst, line, float64(cx), float64(cy), TextOptions{Size: textSmall, Color: theme.textMuted, Align: alignCenter})
@@ -1171,13 +1196,13 @@ func drawDialog(dst *ebiten.Image, o DialogOptions) {
 	cy += 14
 	ax := x + 24
 	aw := dialogW - 48
-	for i, a := range o.Actions {
+	for i, a := range d.Actions {
 		drawRow(dst, image.Rect(ax, cy, ax+aw, cy+rowH), RowOptions{
 			Label:    a,
 			Centered: true,
 			Large:    true,
 			Filled:   true,
-			Selected: i == o.Selected,
+			Selected: i == d.Selected,
 		})
 		cy += rowH + rowGap
 	}
@@ -1245,25 +1270,16 @@ type KeyHint struct {
 	Text  string
 }
 
-// drawKeyHints draws the hint row starting at (x, y).
-func drawKeyHints(dst *ebiten.Image, x, y int, hints []KeyHint) {
-	drawKeyHintsStyle(dst, x, y, hints, false)
-}
-
-// drawKeyHintsOnScrim draws the hint row for the full-screen menu: labels in
-// the palette's muted foreground and badges in its text color.
-func drawKeyHintsOnScrim(dst *ebiten.Image, x, y int, hints []KeyHint) {
-	drawKeyHintsStyle(dst, x, y, hints, true)
-}
-
-func drawKeyHintsStyle(dst *ebiten.Image, x, y int, hints []KeyHint, onScrim bool) {
+// drawKeyHints draws the hint row starting at (x, y). onScrim switches both
+// labels and badges to the full-screen menu's palette foreground.
+func drawKeyHints(dst *ebiten.Image, x, y int, hints []KeyHint, onScrim bool) {
 	const badgeH = 24
 	textColor := theme.textMuted
 	if onScrim {
 		textColor = theme.menuTextMuted
 	}
 	for _, hint := range hints {
-		bw := drawKeyBadgeStyle(dst, x, y, hint.Badge, onScrim)
+		bw := drawKeyBadge(dst, x, y, hint.Badge, onScrim)
 		drawText(dst, hint.Text, float64(x+bw+8), float64(vcenterY(y, badgeH, textSmall, weightRegular)),
 			TextOptions{Size: textSmall, Color: textColor})
 		x += bw + 8 + int(textWidth(hint.Text, textSmall, weightRegular)) + 18
@@ -1272,11 +1288,7 @@ func drawKeyHintsStyle(dst *ebiten.Image, x, y int, hints []KeyHint, onScrim boo
 
 // drawKeyBadge draws one button badge — circle for single letters, pill for
 // words, chevron pair for "◀▶" — returning its width.
-func drawKeyBadge(dst *ebiten.Image, x, y int, badge string) int {
-	return drawKeyBadgeStyle(dst, x, y, badge, false)
-}
-
-func drawKeyBadgeStyle(dst *ebiten.Image, x, y int, badge string, onScrim bool) int {
+func drawKeyBadge(dst *ebiten.Image, x, y int, badge string, onScrim bool) int {
 	const badgeH = 24
 	w := badgeH
 	if badge == "◀▶" {
@@ -1381,35 +1393,17 @@ func drawFPSOverlay(screen *ebiten.Image) {
 	})
 }
 
-// relativeTime formats t as a short age ("just now", "2m ago", "3h ago",
-// "1d ago") for badges and captions.
-func relativeTime(t time.Time) string {
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm ago", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(d.Hours()))
-	default:
-		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
-	}
-}
-
 // --- Image utilities ---
 
-// fitRect returns the uniform scale and centered top-left offset that fit a
-// srcW×srcH image inside an availW×availH box.
-func fitRect(srcW, srcH, availW, availH int) (scale float64, x, y int) {
-	scale = min(float64(availW)/float64(srcW), float64(availH)/float64(srcH))
-	return scale, (availW - int(float64(srcW)*scale)) / 2, (availH - int(float64(srcH)*scale)) / 2
-}
-
-// coverRect returns the uniform scale and centered top-left offset that fill
-// an availW×availH box with a srcW×srcH image, cropping the overflow.
-func coverRect(srcW, srcH, availW, availH int) (scale float64, x, y int) {
-	scale = max(float64(availW)/float64(srcW), float64(availH)/float64(srcH))
+// fitRect returns the uniform scale and centered top-left offset that place a
+// srcW×srcH image in an availW×availH box: fitContain letterboxes, fitCover
+// crops the overflow.
+func fitRect(srcW, srcH, availW, availH int, fit imageFit) (scale float64, x, y int) {
+	w, h := float64(availW)/float64(srcW), float64(availH)/float64(srcH)
+	scale = min(w, h)
+	if fit == fitCover {
+		scale = max(w, h)
+	}
 	return scale, (availW - int(float64(srcW)*scale)) / 2, (availH - int(float64(srcH)*scale)) / 2
 }
 
@@ -1491,54 +1485,28 @@ func (r *buttonRepeater) poll(mask uint32, dirs ...uint32) (pressed uint32) {
 	return pressed
 }
 
-// moveCursor advances cursor by the pressed up/down buttons, rolling over at
-// either end of a list of count rows.
-func moveCursor(cursor int, pressed uint32, count int) int {
+// moveCursor advances cursor by the pressed prev/next buttons, rolling over at
+// either end of count entries. prev and next are DeviceIDJoypad* indices: lists
+// pass Up/Down, the OSK's columns pass Left/Right.
+func moveCursor(cursor int, pressed uint32, count int, prev, next uint32) int {
 	if count <= 0 {
 		return cursor
 	}
-	if pressed&(1<<DeviceIDJoypadUp) != 0 {
+	if pressed&(1<<prev) != 0 {
 		cursor = (cursor - 1 + count) % count
 	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 {
+	if pressed&(1<<next) != 0 {
 		cursor = (cursor + 1) % count
 	}
 	return cursor
 }
 
-// moveCursorH advances cursor by the pressed left/right buttons, rolling over
-// at either end of a list of count values.
-func moveCursorH(cursor int, pressed uint32, count int) int {
-	if count <= 0 {
-		return cursor
-	}
-	if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-		cursor = (cursor - 1 + count) % count
-	}
-	if pressed&(1<<DeviceIDJoypadRight) != 0 {
-		cursor = (cursor + 1) % count
-	}
-	return cursor
-}
-
-// scrollWindow returns the row window [start, start+maxRows) of a list
-// viewH tall with rowH rows, keeping cursor visible.
+// scrollWindow returns the row window [start, start+maxRows) of a list viewH
+// tall with rowH rows, keeping cursor visible.
 func scrollWindow(cursor, viewH, rowH int) (start, maxRows int) {
 	maxRows = max(1, viewH/rowH)
 	start = max(0, cursor-maxRows+1)
 	return start, maxRows
-}
-
-// scrollRows returns the first visible row and how many rows to draw when a
-// count-row list only has room for maxRows. The window follows the cursor so
-// the selection never leaves the card.
-func scrollRows(cursor, count, maxRows int) (start, visible int) {
-	if count <= 0 {
-		return 0, 0
-	}
-	maxRows = max(1, min(maxRows, count))
-	start = max(0, cursor-maxRows+1)
-	return start, min(maxRows, count-start)
 }
 
 // --- On-screen keyboard ---
@@ -1636,19 +1604,8 @@ func (k *osk) update(pressed uint32) oskEvent {
 
 	// D-pad rolls over within the row and between rows.
 	rows := oskLayers[k.layer]
-	if pressed&(1<<DeviceIDJoypadUp) != 0 {
-		k.row = (k.row - 1 + len(rows)) % len(rows)
-	}
-	if pressed&(1<<DeviceIDJoypadDown) != 0 {
-		k.row = (k.row + 1) % len(rows)
-	}
-	cols := len(rows[k.row])
-	if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-		k.col = (k.col - 1 + cols) % cols
-	}
-	if pressed&(1<<DeviceIDJoypadRight) != 0 {
-		k.col = (k.col + 1) % cols
-	}
+	k.row = moveCursor(k.row, pressed, len(rows), DeviceIDJoypadUp, DeviceIDJoypadDown)
+	k.col = moveCursor(k.col, pressed, len(rows[k.row]), DeviceIDJoypadLeft, DeviceIDJoypadRight)
 
 	// Physical shortcuts advertised on the modifier/action keycaps.
 	if pressed&(1<<DeviceIDJoypadR2) != 0 {
@@ -1756,7 +1713,7 @@ func (k *osk) draw(screen *ebiten.Image, r image.Rectangle, masked bool) {
 		badgeW := int(textWidth("SELECT", textTiny, weightSemiBold)) + 16
 		labelW := int(textWidth(label, textSmall, weightRegular))
 		bx := field.Max.X - 12 - labelW - 8 - badgeW
-		drawKeyBadge(screen, bx, field.Min.Y+(fieldH-24)/2, "SELECT")
+		drawKeyBadge(screen, bx, field.Min.Y+(fieldH-24)/2, "SELECT", false)
 		drawText(screen, label, float64(bx+badgeW+8), float64(vcenterY(field.Min.Y, fieldH, textSmall, weightRegular)),
 			TextOptions{Size: textSmall, Color: theme.textMuted})
 	}

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/hajimehoshi/ebiten/v2"
 )
 
 // BatteryState reports current battery capacity and charging status.
@@ -519,4 +521,24 @@ func readTrimmed(path string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(data)), nil
+}
+
+// setHDMIMode switches the launcher between the handheld layout and the
+// scaled TV layout and asks the window for 720p output.
+func (a *app) setHDMIMode(on bool) {
+	if a.browser != nil {
+		a.browser.SetHDMIMode(on)
+	}
+	if on {
+		ebiten.SetWindowSize(hdmiWidth, hdmiHeight)
+		return
+	}
+	w, h := defaultWidth, defaultHeight
+	if a.platform != nil {
+		st := a.platform.State()
+		if st.DisplayWidth > 0 && st.DisplayHeight > 0 {
+			w, h = st.DisplayWidth, st.DisplayHeight
+		}
+	}
+	ebiten.SetWindowSize(w, h)
 }

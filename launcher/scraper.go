@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -402,12 +403,7 @@ func ssScrapedPath(romsDir, system, title string) string {
 }
 
 func anyPathExists(paths []string) bool {
-	for _, p := range paths {
-		if fileExists(p) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(paths, fileExists)
 }
 
 // ssArtName builds an art filename with an extension matching the source
@@ -650,11 +646,6 @@ func (s *Scraper) needsArt(g GameEntry) bool {
 		// leave it for dead and retry now.
 	}
 	return true
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // requeue puts a job back at the front of the pending queue.

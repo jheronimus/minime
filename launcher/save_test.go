@@ -580,6 +580,7 @@ func TestSavestateSlotRotation(t *testing.T) {
 func TestLoadSavestateSizeTolerance(t *testing.T) {
 	dir := t.TempDir()
 	// A short state is padded up to the core's size and handed over intact.
+	//nolint:modernize // embedded fields have no elided form in struct literals
 	short := &recordingCore{stubCore: stubCore{state: make([]byte, 8)}, got: nil}
 	if err := writeStateFile(stateFilePath(dir, "Big Game", 1), []byte{1, 2, 3, 4}); err != nil {
 		t.Fatal(err)

@@ -39,6 +39,52 @@ type Update struct {
 	UpdatedAt    time.Time `json:"-"`
 }
 
+// appRoot returns the persistent app directory root: /mnt/sdcard on
+// handhelds, "." elsewhere.
+func appRoot() string {
+	if _, err := os.Stat("/mnt/sdcard"); err == nil {
+		return "/mnt/sdcard"
+	}
+	return "."
+}
+
+// EnsureDirs creates roms/<system>, bios, and saves directories if missing.
+func EnsureDirs(root string) error {
+	for _, sys := range Systems {
+		if err := os.MkdirAll(filepath.Join(root, "roms", sys), 0755); err != nil {
+			return fmt.Errorf("create roms/%s: %w", sys, err)
+		}
+	}
+	for _, dir := range []string{"bios", "saves"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			return fmt.Errorf("create %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+// fileExists reports whether path is a regular file or directory.
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// relativeTime formats t as a short age ("just now", "2m ago", "3h ago",
+// "1d ago") for badges and captions.
+func relativeTime(t time.Time) string {
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	}
+}
+
 // DetectBoard identifies the handheld SoC board (h700, rk3326, rk3566).
 func DetectBoard(rootDir string) (string, error) {
 	if data, err := os.ReadFile("/proc/device-tree/compatible"); err == nil {
@@ -515,84 +561,63 @@ func copyFile(src, dst string) error {
 	return nil
 }
 
-// syncSettings copies the live boot-card settings onto the data card.
-func syncSettings(sys, data Card) error {
-	btUnmounted := false
+// unmountBluetoothState detaches the live bluetooth state mount so a config
+// tree copy can replace it on disk. restore remounts it; live reports whether
+// the state file was detached (and may therefore be copied).
+func unmountBluetoothState(sys Card) (restore func(), live bool) {
+	if !isMountpoint(bluetoothMount) {
+		return func() {}, false
+	}
+	_ = exec.Command("umount", bluetoothMount).Run()
 	if isMountpoint(bluetoothMount) {
-		_ = exec.Command("umount", bluetoothMount).Run()
-		btUnmounted = !isMountpoint(bluetoothMount)
+		return func() {}, false
 	}
-	if btUnmounted {
-		defer func() { _ = mountBluetoothState(sys.ConfigDir()) }()
-	}
+	return func() { _ = mountBluetoothState(sys.ConfigDir()) }, true
+}
 
-	err := filepath.WalkDir(sys.ConfigDir(), func(path string, d fs.DirEntry, walkErr error) error {
+// copyConfigTree mirrors src's config tree into dst. While the bluetooth state
+// filesystem is still mounted, its live state file is skipped.
+func copyConfigTree(src, dst Card, skipBluetooth bool) error {
+	return filepath.WalkDir(src.ConfigDir(), func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
-		rel, relErr := filepath.Rel(sys.ConfigDir(), path)
+		rel, relErr := filepath.Rel(src.ConfigDir(), path)
 		if relErr != nil || rel == "." {
 			return nil
 		}
-		if !btUnmounted && rel == filepath.FromSlash(bluetoothStateRel) {
+		if skipBluetooth && rel == filepath.FromSlash(bluetoothStateRel) {
 			return nil
 		}
-		target := filepath.Join(data.ConfigDir(), rel)
+		target := filepath.Join(dst.ConfigDir(), rel)
 		if d.IsDir() {
 			return os.MkdirAll(target, 0755)
 		}
 		return copyFile(path, target)
 	})
-	if err != nil {
+}
+
+// syncSettings copies the live boot-card settings onto the data card.
+func syncSettings(sys, data Card) error {
+	restore, live := unmountBluetoothState(sys)
+	defer restore()
+	if err := copyConfigTree(sys, data, !live); err != nil {
 		return err
 	}
-	if err := markReplica(data); err != nil {
+	if err := writeMarker(data, replicaMarker); err != nil {
 		return err
 	}
-	return markSynced(sys)
+	return writeMarker(sys, configSyncedMarker)
 }
 
 // restoreSettings replaces the live boot-card settings with the data-card copy.
 func restoreSettings(sys, data Card) error {
-	btUnmounted := false
-	if isMountpoint(bluetoothMount) {
-		_ = exec.Command("umount", bluetoothMount).Run()
-		btUnmounted = !isMountpoint(bluetoothMount)
-	}
-
-	err := filepath.WalkDir(data.ConfigDir(), func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		rel, relErr := filepath.Rel(data.ConfigDir(), path)
-		if relErr != nil || rel == "." {
-			return nil
-		}
-		if !btUnmounted && rel == filepath.FromSlash(bluetoothStateRel) {
-			return nil
-		}
-		target := filepath.Join(sys.ConfigDir(), rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0755)
-		}
-		return copyFile(path, target)
-	})
-	if err != nil {
-		if btUnmounted {
-			_ = mountBluetoothState(sys.ConfigDir())
-		}
+	restore, live := unmountBluetoothState(sys)
+	defer restore()
+	if err := copyConfigTree(data, sys, !live); err != nil {
 		return err
 	}
-	if err := markSynced(sys); err != nil {
-		if btUnmounted {
-			_ = mountBluetoothState(sys.ConfigDir())
-		}
-		return err
-	}
-	if btUnmounted {
-		return mountBluetoothState(sys.ConfigDir())
-	}
-	return nil
+	return writeMarker(sys, configSyncedMarker)
 }
 
 // isReplica reports whether the data card's config is this device's mirror.
@@ -600,21 +625,11 @@ func isReplica(card Card) bool {
 	return fileExists(filepath.Join(card.ConfigDir(), replicaMarker))
 }
 
-// markReplica marks the data card's config as this device's settings mirror.
-func markReplica(card Card) error {
+// writeMarker stamps a marker file in the card's config directory.
+func writeMarker(card Card, name string) error {
 	if err := os.MkdirAll(card.ConfigDir(), 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(card.ConfigDir(), replicaMarker),
-		[]byte(time.Now().Format(time.RFC3339)+"\n"), 0644)
-}
-
-// markSynced records that the boot card's settings have been reconciled with
-// the data card.
-func markSynced(card Card) error {
-	if err := os.MkdirAll(card.ConfigDir(), 0755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(card.ConfigDir(), configSyncedMarker),
+	return os.WriteFile(filepath.Join(card.ConfigDir(), name),
 		[]byte(time.Now().Format(time.RFC3339)+"\n"), 0644)
 }
