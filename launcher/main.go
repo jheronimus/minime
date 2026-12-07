@@ -124,6 +124,7 @@ func (a *app) launch(req *LaunchRequest, slot int) {
 	a.session = session
 	a.menu.SetCoreOptions(session)
 	a.menu.SetSavestates(session)
+	a.menu.SetDiscs(session)
 	// The app loop presents the newest frame; the session paces the core on its
 	// own goroutine from here on.
 	ebiten.SetTPS(ebiten.SyncWithFPS)
@@ -145,6 +146,7 @@ func (a *app) closeSession() {
 	}
 	a.menu.SetCoreOptions(nil)
 	a.menu.SetSavestates(nil)
+	a.menu.SetDiscs(nil)
 	_ = a.session.Close()
 	a.session = nil
 	a.paused = false

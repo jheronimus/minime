@@ -250,6 +250,37 @@ func TestScrollWindow(t *testing.T) {
 	}
 }
 
+func TestAutoScrollLine(t *testing.T) {
+	const hold, step = 2 * time.Second, 2500 * time.Millisecond
+
+	// Text that fits needs no scrolling.
+	if got := autoScrollLine(2, 2, 10*time.Second, hold, step); got != 0 {
+		t.Fatalf("fitting text scrolled to line %d, want 0", got)
+	}
+
+	// The opening lines hold until the pause elapses.
+	if got := autoScrollLine(5, 2, hold-time.Millisecond, hold, step); got != 0 {
+		t.Fatalf("before hold: line %d, want 0", got)
+	}
+
+	// Then one line per step: 4 pages for 5 lines with 2 visible.
+	steps := []struct {
+		elapsed time.Duration
+		want    int
+	}{
+		{hold, 1},
+		{hold + step, 2},
+		{hold + 2*step, 3},
+		{hold + 3*step, 0}, // rolls over to the beginning
+		{hold + 5*step, 2}, // and keeps cycling
+	}
+	for _, s := range steps {
+		if got := autoScrollLine(5, 2, s.elapsed, hold, step); got != s.want {
+			t.Errorf("autoScrollLine at %v = %d, want %d", s.elapsed, got, s.want)
+		}
+	}
+}
+
 func TestFitRect(t *testing.T) {
 	scale, x, y := fitRect(100, 50, 200, 200)
 	if scale != 2 || x != 0 || y != 50 {

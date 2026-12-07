@@ -275,6 +275,11 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		case EnvironmentGetCoreOptionsVersion:
 			SetUint(data, 1)
 			return true
+		case EnvironmentSetDiskControlInterface:
+			// Registered during retro_init, before load_game fills in the disc
+			// count, so the menu queries it on demand rather than caching it.
+			core.SetDiskControlCallback(data)
+			return true
 		case EnvironmentGetLogInterface:
 			core.BindLogCallback(data)
 			return true
@@ -636,6 +641,51 @@ func (s *GameSession) ResetOption(key string) {
 			fmt.Fprintf(os.Stderr, "settings: reset core option %s/%s: %v\n", s.coreName, key, err)
 		}
 	}
+}
+
+// --- DiscsBackend, consumed by the menu ---
+
+// DiskCount reports how many discs the loaded game exposes. Cores without
+// disk control, and single-disc games, report 0 or 1.
+func (s *GameSession) DiskCount() int {
+	dc := s.core.DiskControlCallback
+	if dc == nil || dc.GetNumImages == nil {
+		return 0
+	}
+	return int(dc.GetNumImages())
+}
+
+// CurrentDisk reports the index of the inserted disc.
+func (s *GameSession) CurrentDisk() int {
+	dc := s.core.DiskControlCallback
+	if dc == nil || dc.GetImageIndex == nil {
+		return 0
+	}
+	return int(dc.GetImageIndex())
+}
+
+// SwapDisk ejects the tray, selects the given disc and closes it again. The
+// menu calls this only while the session is paused.
+func (s *GameSession) SwapDisk(index int) error {
+	dc := s.core.DiskControlCallback
+	if dc == nil || dc.SetImageIndex == nil || dc.GetNumImages == nil {
+		return errors.New("core does not support disc changes")
+	}
+	n := int(dc.GetNumImages())
+	if index < 0 || index >= n {
+		return fmt.Errorf("disc %d out of range (0-%d)", index, n-1)
+	}
+	if dc.SetEjectState != nil {
+		dc.SetEjectState(true)
+	}
+	ok := dc.SetImageIndex(uint(index))
+	if dc.SetEjectState != nil {
+		dc.SetEjectState(false)
+	}
+	if !ok {
+		return errors.New("core refused the disc change")
+	}
+	return nil
 }
 
 // Update implements ebiten.Game. Emulation runs on its own goroutine, so the

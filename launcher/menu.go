@@ -35,6 +35,7 @@ const (
 	menuPageAccounts
 	menuPageInterface
 	menuPageKeyTest
+	menuPageDisks
 )
 
 // Menu is the single context-aware overlay for both system and in-game
@@ -99,7 +100,11 @@ type Menu struct {
 	kb     osk
 
 	// Game settings page snapshot, refreshed on entry and after each edit
-	gsItems []CoreOption
+	gsItems   []CoreOption
+	gsShownAt time.Time // when the focused option's help text appeared
+
+	// discs exposes the running core's disc tray; nil when no game runs.
+	discs DiscsBackend
 }
 
 // CoreOptionsBackend exposes the running core's options to the menu. It is
@@ -129,6 +134,19 @@ type SavestatesBackend interface {
 // SetSavestates binds (or clears) the running game's savestate backend.
 func (m *Menu) SetSavestates(b SavestatesBackend) {
 	m.savestates = b
+}
+
+// DiscsBackend exposes a running multi-disc game's tray to the menu. It is
+// implemented by GameSession and nil while no game is running.
+type DiscsBackend interface {
+	DiskCount() int
+	CurrentDisk() int
+	SwapDisk(index int) error
+}
+
+// SetDiscs binds (or clears) the running game's disc tray backend.
+func (m *Menu) SetDiscs(b DiscsBackend) {
+	m.discs = b
 }
 
 // BindAccounts connects the Online accounts page to persistent settings and
@@ -343,6 +361,8 @@ func (m *Menu) Update() MenuAction {
 		return m.updateInterface(pressed)
 	case menuPageKeyTest:
 		return m.updateKeyTest(pressed)
+	case menuPageDisks:
+		return m.updateDisks(pressed)
 	}
 	return MenuActionNone
 }
@@ -358,6 +378,7 @@ const (
 	mainItemUpdate
 	mainItemAccounts
 	mainItemKeyTest
+	mainItemDisks
 	mainItemQuitGame
 	mainItemPoweroff
 )
@@ -413,14 +434,21 @@ func (m *Menu) mainItems() []mainItem {
 	themeVal := interfaceThemes[themeIndexByName(m.settingTheme())].name
 
 	if m.inGame {
-		return []mainItem{
+		items := []mainItem{
 			{id: mainItemVideo, label: "Video Settings"},
 			{id: mainItemGameSettings, label: "Core Settings"},
-			{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
-			{id: mainItemBT, label: "Bluetooth", value: btVal},
-			{id: mainItemQuitGame, label: "Quit Game"},
-			{id: mainItemPoweroff, label: "Power Off"},
 		}
+		// Multi-disc games get a tray entry between the settings and the
+		// network rows; single-disc cores never show it.
+		if n := m.diskCount(); n > 1 {
+			items = append(items, mainItem{id: mainItemDisks, label: "Swap Disk", value: fmt.Sprintf("%d/%d", m.currentDisk(n)+1, n)})
+		}
+		return append(items,
+			mainItem{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
+			mainItem{id: mainItemBT, label: "Bluetooth", value: btVal},
+			mainItem{id: mainItemQuitGame, label: "Quit Game"},
+			mainItem{id: mainItemPoweroff, label: "Power Off"},
+		)
 	}
 	return []mainItem{
 		{id: mainItemWiFi, label: "Wi-Fi", value: wifiVal},
@@ -431,6 +459,22 @@ func (m *Menu) mainItems() []mainItem {
 		{id: mainItemUpdate, label: "System Update", value: updateVal},
 		{id: mainItemPoweroff, label: "Power Off"},
 	}
+}
+
+// diskCount returns the running core's disc count, 0 when it exposes none.
+func (m *Menu) diskCount() int {
+	if m.discs == nil {
+		return 0
+	}
+	return max(0, m.discs.DiskCount())
+}
+
+// currentDisk clamps the inserted disc index to the available discs.
+func (m *Menu) currentDisk(n int) int {
+	if m.discs == nil {
+		return 0
+	}
+	return min(max(0, m.discs.CurrentDisk()), n-1)
 }
 
 // accountsValue summarizes the stored ScreenScraper account for the main menu.
@@ -666,6 +710,9 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		case mainItemGameSettings:
 			m.sfx.PlayEnter()
 			m.enterGameSettings()
+		case mainItemDisks:
+			m.sfx.PlayEnter()
+			m.enterDisks()
 		case mainItemWiFi:
 			m.sfx.PlayEnter()
 			m.enterWiFi()
@@ -1191,6 +1238,7 @@ func (m *Menu) enterGameSettings() {
 	m.gsItems = items
 	m.page = menuPageGameSettings
 	m.cursor = 0
+	m.gsShownAt = time.Now()
 	m.setStatus("")
 }
 
@@ -1203,7 +1251,11 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 	m.cursor = min(m.cursor, len(m.gsItems)-1)
+	prev := m.cursor
 	m.cursor = moveCursor(m.cursor, pressed, len(m.gsItems))
+	if m.cursor != prev {
+		m.gsShownAt = time.Now() // restart the help scroll for the new option
+	}
 
 	opt := m.gsItems[m.cursor]
 	if pressed&(1<<DeviceIDJoypadX) != 0 {
@@ -1222,6 +1274,77 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
 		}
 	}
 	return MenuActionNone
+}
+
+// --- Disc tray ---
+
+// enterDisks opens the disc list for the running multi-disc game.
+func (m *Menu) enterDisks() {
+	n := m.diskCount()
+	if n <= 1 {
+		m.setStatus("No disc changes available")
+		return
+	}
+	m.page = menuPageDisks
+	m.cursor = m.currentDisk(n)
+	m.setStatus("")
+}
+
+// updateDisks routes the tray: A inserts the focused disc and resumes, B backs
+// out without changing anything.
+func (m *Menu) updateDisks(pressed uint32) MenuAction {
+	n := m.diskCount()
+	if n <= 1 {
+		m.backToMain()
+		return MenuActionNone
+	}
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.backToMain()
+		return MenuActionNone
+	}
+	m.cursor = min(m.cursor, n-1)
+	prev := m.cursor
+	m.cursor = moveCursor(m.cursor, pressed, n)
+	if m.cursor != prev {
+		m.sfx.PlayNav()
+	}
+	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) == 0 {
+		return MenuActionNone
+	}
+
+	// Inserting the disc that is already in the tray just resumes.
+	if m.cursor != m.discs.CurrentDisk() {
+		if err := m.discs.SwapDisk(m.cursor); err != nil {
+			m.setStatus("Disc change failed: " + err.Error())
+			return MenuActionNone
+		}
+		m.sfx.PlayEnter()
+	}
+	m.Close()
+	return MenuActionClose
+}
+
+func (m *Menu) drawDisks(screen *ebiten.Image, w, h int) {
+	n := m.diskCount()
+	if n <= 1 {
+		content := m.drawCard(screen, w, h, 420, 40)
+		drawText(screen, "No disc changes available", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
+			TextOptions{Size: textBody, Color: theme.textMuted})
+		return
+	}
+	content := m.drawCard(screen, w, h, 420, min(n, 6)*pitchRow+cardBottomPad)
+	start, maxRows := scrollWindow(m.cursor, content.Dy(), pitchRow)
+	current := m.currentDisk(n)
+	for i := start; i < n && i-start < maxRows; i++ {
+		on := i == current
+		value := ""
+		if on {
+			value = "Inserted"
+		}
+		drawRow(screen, image.Rect(content.Min.X, content.Min.Y+(i-start)*pitchRow, content.Max.X, content.Min.Y+(i-start)*pitchRow+40), RowOptions{
+			Label: fmt.Sprintf("Disc %d", i+1), Value: value, Checked: &on, Selected: m.cursor == i,
+		})
+	}
 }
 
 // refreshGameSettings re-snapshots the options after an edit, keeping the cursor.
@@ -1371,6 +1494,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		m.drawInterface(screen, w, h)
 	case menuPageKeyTest:
 		m.drawKeyTest(screen, w, h)
+	case menuPageDisks:
+		m.drawDisks(screen, w, h)
 	}
 
 	if m.page == menuPageMain && m.ssConfirmSlot >= 0 {
@@ -1407,6 +1532,8 @@ func (m *Menu) cardTitle() string {
 		return "Interface"
 	case menuPageKeyTest:
 		return "Key Tester"
+	case menuPageDisks:
+		return "Swap Disk"
 	}
 	if m.inGame {
 		return "Paused · " + m.title
@@ -1432,6 +1559,8 @@ func (m *Menu) footerHints() []KeyHint {
 		return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Toggle"}}
 	case menuPageKeyTest:
 		return []KeyHint{{"B", "Back"}}
+	case menuPageDisks:
+		return []KeyHint{{"A", "Insert"}, {"B", "Back"}}
 	}
 	if m.inGame {
 		return []KeyHint{{"A", "Select"}, {"B", "Resume"}, {"◀▶", "Change"}}
@@ -1459,7 +1588,12 @@ func menuCardRect(w, h, cardW, contentH int) image.Rectangle {
 // drawCard draws the modal shell — dimmed backdrop, floating panel, heading
 // and divider — and returns the content rect the page renders into.
 func (m *Menu) drawCard(screen *ebiten.Image, w, h int, cardW, contentH int) image.Rectangle {
-	r := menuCardRect(w, h, cardW, contentH)
+	return m.drawCardAt(screen, menuCardRect(w, h, cardW, contentH))
+}
+
+// drawCardAt draws the modal shell at an explicit rect, used by pages that
+// shift the card to make room for extra chrome.
+func (m *Menu) drawCardAt(screen *ebiten.Image, r image.Rectangle) image.Rectangle {
 	drawModal(screen, r)
 	drawText(screen, m.cardTitle(), float64(r.Min.X+20), float64(r.Min.Y+12),
 		TextOptions{Size: textTitle, Weight: weightSemiBold})
@@ -1683,7 +1817,10 @@ func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
 			TextOptions{Size: textBody, Color: theme.textMuted})
 		return
 	}
-	content := m.drawCard(screen, w, h, 420, min(len(m.gsItems), 6)*pitchRow+cardBottomPad)
+	r := menuCardRect(w, h, 420, min(len(m.gsItems), 6)*pitchRow+cardBottomPad)
+	// Lift the card one row so the focused option's help text fits between it
+	// and the key hints at the bottom of the screen.
+	content := m.drawCardAt(screen, r.Sub(image.Pt(0, pitchRow)))
 	start, maxRows := scrollWindow(m.cursor, content.Dy(), pitchRow)
 	for i := start; i < len(m.gsItems) && i-start < maxRows; i++ {
 		opt := m.gsItems[i]
@@ -1695,6 +1832,25 @@ func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
 			Label: opt.Label, Value: value, Selected: m.cursor == i,
 		})
 	}
+	m.drawOptionHelp(screen, content, h)
+}
+
+// drawOptionHelp shows the focused option's description at the bottom of the
+// screen, scrolling a line at a time so long core help strings can be read
+// without leaving the list.
+func (m *Menu) drawOptionHelp(screen *ebiten.Image, content image.Rectangle, h int) {
+	if m.cursor < 0 || m.cursor >= len(m.gsItems) {
+		return
+	}
+	desc := m.gsItems[m.cursor].Description
+	if desc == "" {
+		return
+	}
+	r := image.Rect(content.Min.X, max(content.Max.Y+8, h-96), content.Max.X, h-60)
+	if r.Dy() < 16 {
+		return
+	}
+	drawAutoScrollText(screen, r, desc, time.Since(m.gsShownAt), AutoScrollOptions{})
 }
 
 // choiceLabel returns the display label of the active value, falling back to
