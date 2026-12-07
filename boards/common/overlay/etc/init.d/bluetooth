@@ -6,6 +6,11 @@
 
 description="Bluetooth stack (bluetoothd + bluealsad)"
 
+depend() {
+	need dbus
+	after udev-settle fb-unblank minime 
+}
+
 start() {
 	# Enable on first boot if no config directory exists yet
 	if [ ! -f /mnt/sdcard/.minime/config/bluetooth/enabled ] && [ ! -d /mnt/sdcard/.minime/config/bluetooth ]; then
@@ -126,11 +131,6 @@ stop() {
 # the image is rebuilt, so pairing is re-creatable but FAT is never at risk.
 STATE_FILE="/mnt/sdcard/.minime/config/bluetooth/state.fs"
 STATE_SIZE_MB=2
-
-depend() {
-	need dbus
-	after udev-settle fb-unblank minime 
-}
 
 mount_state_file() {
 	local attempt
