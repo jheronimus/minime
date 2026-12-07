@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"image"
 	"io/fs"
@@ -371,38 +370,6 @@ func collapseMultiDisc(versions []GameVersion) []GameVersion {
 	return out
 }
 
-func versionsFilePath(romsDir, system string) string {
-	return filepath.Join(romsDir, system, ".info", "versions.json")
-}
-
-// LoadVersions reads the saved version map (title -> relPath) for a system.
-func LoadVersions(romsDir, system string) map[string]string {
-	data, err := os.ReadFile(versionsFilePath(romsDir, system))
-	if err != nil {
-		return map[string]string{}
-	}
-	var m map[string]string
-	if err := json.Unmarshal(data, &m); err != nil || m == nil {
-		return map[string]string{}
-	}
-	return m
-}
-
-// SaveVersion persists the chosen version for a game in roms/<system>/.info/versions.json.
-func SaveVersion(romsDir, system, title, relPath string) error {
-	infoDir := filepath.Join(romsDir, system, ".info")
-	if err := os.MkdirAll(infoDir, 0755); err != nil {
-		return fmt.Errorf("create .info dir: %w", err)
-	}
-	m := LoadVersions(romsDir, system)
-	m[title] = relPath
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal versions: %w", err)
-	}
-	return os.WriteFile(versionsFilePath(romsDir, system), data, 0644)
-}
-
 // artState tracks whether a game's artwork tile is pending, decoding, or
 // ready (img is nil when no artwork file exists).
 type artState int
@@ -420,9 +387,10 @@ type artSlot struct {
 }
 
 type artJob struct {
-	key       string
-	bgPaths   []string
-	logoPaths []string
+	key           string
+	bgPaths       []string
+	logoPaths     []string
+	fallbackPaths []string
 }
 
 type artResult struct {
@@ -447,7 +415,7 @@ type Browser struct {
 	slideFrom  int
 	slideStart time.Time
 
-	// hdmi switches the launcher to the TV grid layout: a 4×4 page of cards
+	// hdmi switches the launcher to the TV grid layout: a 3×3 page of cards
 	// with row/column rollover instead of the horizontal carousel.
 	hdmi bool
 
@@ -461,11 +429,13 @@ type Browser struct {
 
 	// Grid artwork cache, keyed by artKey(game). Slots are decoded off-thread
 	// and uploaded on the main goroutine during Draw.
-	scraper  *Scraper
-	artMu    sync.Mutex
-	art      map[string]*artSlot
-	artJobs  chan artJob
-	artReady chan artResult
+	library    *GameLibrary
+	libraryErr error
+	scraper    *Scraper
+	artMu      sync.Mutex
+	art        map[string]*artSlot
+	artJobs    chan artJob
+	artReady   chan artResult
 
 	watcher *fsnotify.Watcher
 	stopCh  chan struct{}
@@ -478,6 +448,7 @@ func NewBrowser(romsDir string, input *InputService) *Browser {
 	b := &Browser{
 		roots:    []string{romsDir},
 		input:    input,
+		library:  NewGameLibrary(),
 		art:      make(map[string]*artSlot),
 		artJobs:  make(chan artJob, 32),
 		artReady: make(chan artResult, 32),
@@ -488,7 +459,7 @@ func NewBrowser(romsDir string, input *InputService) *Browser {
 	if w, err := fsnotify.NewWatcher(); err == nil {
 		b.watcher = w
 		for _, root := range b.roots {
-			b.addWatchTree(root)
+			b.addCardWatches(root)
 		}
 		b.wg.Go(b.watchLoop)
 	}
@@ -511,7 +482,7 @@ func (b *Browser) SetRoots(romsDirs []string) {
 	}
 	if b.watcher != nil {
 		for _, root := range romsDirs {
-			b.addWatchTree(root)
+			b.addCardWatches(root)
 		}
 	}
 	b.rescan()
@@ -529,8 +500,9 @@ func (b *Browser) SetScraper(s *Scraper) {
 	b.mu.Lock()
 	b.scraper = s
 	games := slices.Clone(b.games)
+	libraryErr := b.libraryErr
 	b.mu.Unlock()
-	if s != nil {
+	if s != nil && libraryErr == nil {
 		s.Enqueue(games)
 	}
 }
@@ -558,6 +530,11 @@ func (b *Browser) addWatchTree(root string) {
 	})
 }
 
+func (b *Browser) addCardWatches(romsDir string) {
+	b.addWatchTree(romsDir)
+	b.addWatchTree(filepath.Join(filepath.Dir(filepath.Clean(romsDir)), "saves"))
+}
+
 func (b *Browser) watchLoop() {
 	var timer *time.Timer
 	defer func() {
@@ -582,6 +559,10 @@ func (b *Browser) watchLoop() {
 					b.addWatchTree(ev.Name)
 				}
 			}
+			if root, ok := b.saveRootFor(ev.Name); ok {
+				b.invalidateRootArt(root)
+				continue
+			}
 			if !ev.Has(fsnotify.Create) && !ev.Has(fsnotify.Write) && !ev.Has(fsnotify.Remove) && !ev.Has(fsnotify.Rename) {
 				continue
 			}
@@ -599,6 +580,20 @@ func (b *Browser) watchLoop() {
 	}
 }
 
+func (b *Browser) saveRootFor(path string) (string, bool) {
+	b.mu.RLock()
+	roots := slices.Clone(b.roots)
+	b.mu.RUnlock()
+	for _, root := range roots {
+		saveDir := filepath.Join(filepath.Dir(filepath.Clean(root)), "saves")
+		rel, err := filepath.Rel(saveDir, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.Dir(filepath.Clean(root)), true
+		}
+	}
+	return "", false
+}
+
 func (b *Browser) rescan() {
 	b.mu.RLock()
 	roots := slices.Clone(b.roots)
@@ -610,12 +605,17 @@ func (b *Browser) rescan() {
 		b.mu.Unlock()
 		return
 	}
+	libraryErr := b.library.Reconcile(roots, games)
 	b.games = games
 	b.cursor = min(b.cursor, max(0, len(b.games)-1))
 	scraper := b.scraper
+	b.libraryErr = libraryErr
+	if libraryErr != nil {
+		b.status = libraryErr.Error()
+	}
 	b.mu.Unlock()
 
-	if scraper != nil {
+	if scraper != nil && libraryErr == nil {
 		scraper.Enqueue(games)
 	}
 }
@@ -661,7 +661,10 @@ func (b *Browser) Update() *LaunchRequest {
 			title := b.picking.Title
 			root := b.picking.Root
 			b.picking = nil
-			_ = SaveVersion(filepath.Join(root, "roms"), sys, title, v.RelPath)
+			if err := b.library.SetVersion(filepath.Join(root, "roms"), sys, title, v.RelPath); err != nil {
+				b.status = err.Error()
+				return nil
+			}
 			return b.withPrompt(b.buildLaunch(sys, v.Path, root, title))
 		}
 		return nil
@@ -672,7 +675,7 @@ func (b *Browser) Update() *LaunchRequest {
 	}
 	if b.hdmi {
 		// TV grid: left/right walk one card with rollover, up/down jump a
-		// row (four columns) and wrap around the library.
+		// row (three columns) and wrap around the library.
 		if n := len(b.games); n > 0 {
 			if pressed&(1<<DeviceIDJoypadLeft) != 0 {
 				b.cursor = (b.cursor - 1 + n) % n
@@ -826,7 +829,7 @@ func (b *Browser) launchOrPick(g GameEntry) *LaunchRequest {
 	if len(g.Versions) == 1 {
 		return b.buildLaunch(g.System, g.Versions[0].Path, g.Root, g.Title)
 	}
-	saved := LoadVersions(g.RomsDir(), g.System)[g.Title]
+	saved := b.library.Record(g.RomsDir(), g.System, g.Title).Version
 	if saved != "" {
 		for _, v := range g.Versions {
 			if v.RelPath == saved {
@@ -847,7 +850,7 @@ func (b *Browser) pollButtons(mask uint32) (pressed uint32) {
 func (b *Browser) openPicker(g GameEntry) {
 	b.picking = &g // g is a value parameter, safe to retain
 	b.verCur = 0
-	saved := LoadVersions(g.RomsDir(), g.System)[g.Title]
+	saved := b.library.Record(g.RomsDir(), g.System, g.Title).Version
 	for i, v := range g.Versions {
 		if v.RelPath == saved {
 			b.verCur = i
@@ -905,7 +908,16 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	}
 
 	if len(b.games) == 0 {
-		drawText(screen, "No ROMs found in roms/<system>/", 16, 40, TextOptions{Size: textBody, Color: theme.textMuted})
+		titleSize := textTitle + 6
+		subtitleSize := textBody
+		messageHeight := textHeight("No games found", titleSize, weightSemiBold) +
+			8 + textHeight("Add games to roms/<system> to get started", subtitleSize, weightRegular)
+		y := float64((h - int(messageHeight)) / 2)
+		drawText(screen, "No games found", float64(w/2), y,
+			TextOptions{Size: titleSize, Weight: weightSemiBold, Color: theme.text, Align: alignCenter})
+		drawText(screen, "Add games to roms/<system> to get started", float64(w/2),
+			y+textHeight("No games found", titleSize, weightSemiBold)+8,
+			TextOptions{Size: subtitleSize, Color: theme.textMuted, Align: alignCenter})
 		return
 	}
 
@@ -919,14 +931,14 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	}
 }
 
-// TV grid geometry: at least four columns and four rows, so a 65" screen
-// shows a full page of games at once.
+// TV grid geometry: larger cards make better use of the screen than the
+// previous four-by-four layout.
 const (
-	gridColumns = 4
-	gridRows    = 4
+	gridColumns = 3
+	gridRows    = 3
 )
 
-// drawGrid renders the HDMI launcher page: a 4×4 card grid with the focused
+// drawGrid renders the HDMI launcher page: a 3×3 card grid with the focused
 // card ringed in the accent color. The cursor selects the page implicitly.
 func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 	const (
@@ -958,19 +970,23 @@ func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 		y := margin + row*(cardH+gap)
 		g := b.games[i]
 		slot := b.ensureArt(g, near)
+		record := b.library.Record(g.RomsDir(), g.System, g.Title)
 		opts := ThumbnailOptions{
-			Scrim:   true,
-			Title:   g.Title,
-			Focused: i == b.cursor,
-			Fit:     fitCover,
+			Scrim:      true,
+			Title:      g.Title,
+			Focused:    i == b.cursor,
+			Fit:        fitCover,
+			WheelTitle: record.ScrapeStatus != ScrapeStatusScraped,
+			StyleSeed:  g.System + "\x00" + g.Title,
 		}
 		if slot.state == artReady {
 			if slot.img != nil {
 				opts.Image = slot.img
 			}
 			opts.Logo = slot.logo
+			opts.WheelTitle = opts.WheelTitle || slot.img == nil || slot.logo == nil
 		} else {
-			opts.Emblem = true
+			opts.WheelTitle = true
 		}
 		drawThumbnail(screen, image.Rect(x, y, x+cardW, y+cardH), opts)
 	}
@@ -984,9 +1000,9 @@ const slideDuration = 150 * time.Millisecond
 // card showing its scraped art under a scrim and title.
 func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 	const gap = 48
-	cardW := w * 62 / 100
-	cardH := h * 62 / 100
-	cardY := h * 17 / 100
+	cardW := w * 68 / 100
+	cardH := h * 70 / 100
+	cardY := h * 15 / 100
 	unit := cardW + gap
 	cx := (w - cardW) / 2
 
@@ -1013,25 +1029,25 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 		}
 		g := b.games[i]
 		slot := b.ensureArt(g, near)
+		record := b.library.Record(g.RomsDir(), g.System, g.Title)
 		x := cx + off*unit - int(slideUnits*float64(unit))
 		r := image.Rect(x, cardY, x+cardW, cardY+cardH)
 		opts := ThumbnailOptions{
-			Scrim:   true,
-			Title:   g.Title,
-			Focused: off == 0,
+			Scrim:      true,
+			Title:      g.Title,
+			Focused:    off == 0,
+			WheelTitle: record.ScrapeStatus != ScrapeStatusScraped,
+			StyleSeed:  g.System + "\x00" + g.Title,
 		}
 		if slot.state == artReady {
 			if slot.img != nil {
 				opts.Image = slot.img
 				opts.Fit = fitCover
-			} else {
-				opts.Emblem = true
 			}
-			// The wheel replaces the text title: a fully scraped game shows
-			// its logo, while a screenshot-only game keeps the label.
 			opts.Logo = slot.logo
+			opts.WheelTitle = opts.WheelTitle || slot.img == nil || slot.logo == nil
 		} else {
-			opts.Emblem = true
+			opts.WheelTitle = true
 		}
 		drawThumbnail(screen, r, opts)
 	}
@@ -1107,12 +1123,16 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
 		b.evictArtLocked(near)
 		b.artMu.Unlock()
 
-		select {
-		case b.artJobs <- artJob{
+		job := artJob{
 			key:       key,
 			bgPaths:   artBgPaths(g.RomsDir(), g.System, g.Title),
 			logoPaths: artLogoPaths(g.RomsDir(), g.System, g.Title),
-		}:
+		}
+		if b.library.Record(g.RomsDir(), g.System, g.Title).ScrapeStatus == ScrapeStatusUnmatched {
+			job.fallbackPaths = savestateThumbnailCandidates(g)
+		}
+		select {
+		case b.artJobs <- job:
 			slot.state = artLoading
 		default:
 		}
@@ -1127,7 +1147,7 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
 func (b *Browser) evictArtLocked(near map[string]bool) {
 	limit := 8
 	if b.hdmi {
-		// A grid page shows sixteen cards at once.
+		// A grid page shows nine cards at once.
 		limit = 24
 	}
 	if len(b.art) <= limit {
@@ -1172,6 +1192,9 @@ func (b *Browser) artLoop() {
 			return
 		case job := <-b.artJobs:
 			bg := decodeFirstImage(job.bgPaths)
+			if bg == nil {
+				bg = decodeFirstNonBlackImage(job.fallbackPaths)
+			}
 			logo := decodeFirstImage(job.logoPaths)
 			select {
 			case b.artReady <- artResult{key: job.key, bg: bg, logo: logo}:
@@ -1180,6 +1203,17 @@ func (b *Browser) artLoop() {
 			}
 		}
 	}
+}
+
+func (b *Browser) invalidateRootArt(root string) {
+	prefix := filepath.Clean(root) + "\x00"
+	b.artMu.Lock()
+	for key := range b.art {
+		if strings.HasPrefix(key, prefix) {
+			delete(b.art, key)
+		}
+	}
+	b.artMu.Unlock()
 }
 
 // InvalidateArt drops the cached artwork for a game so the next Draw reloads

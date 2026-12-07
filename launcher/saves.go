@@ -20,6 +20,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -745,6 +746,45 @@ func newestSavestate(slots []SavestateSlot) *SavestateSlot {
 		}
 	}
 	return newest
+}
+
+// savestateThumbnailCandidates lists available game-version thumbnails,
+// newest first, so cards can fall back past black or unreadable captures.
+func savestateThumbnailCandidates(g GameEntry) []string {
+	type candidate struct {
+		path    string
+		modTime time.Time
+	}
+	var candidates []candidate
+	seen := make(map[string]bool)
+	for _, version := range g.Versions {
+		if version.Path == "" {
+			continue
+		}
+		title := gameTitle(version.Path)
+		for _, slot := range FindSavestates(g.SaveDir(), title) {
+			if !slot.Exists || !slot.HasThumbnail {
+				continue
+			}
+			path := thumbnailPath(g.SaveDir(), title, slot.Slot)
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			candidates = append(candidates, candidate{path: path, modTime: slot.ModTime})
+		}
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		if c := b.modTime.Compare(a.modTime); c != 0 {
+			return c
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	paths := make([]string, len(candidates))
+	for i, candidate := range candidates {
+		paths[i] = candidate.path
+	}
+	return paths
 }
 
 // writeStateFile stores a serialized core state compressed behind the header,

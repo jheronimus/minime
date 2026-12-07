@@ -313,7 +313,7 @@ func scraperHarness(t *testing.T, romsDir string) (*Scraper, *atomic.Int32, *ato
 
 	var mu sync.Mutex
 	var artEvents, statusEvents []string
-	s := NewScraper(settings, newStubWiFi(), romsDir,
+	s := NewScraper(settings, newStubWiFi(), romsDir, NewGameLibrary(),
 		func(system, title string) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -425,7 +425,7 @@ func TestScraperNameFallback(t *testing.T) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
+	s := NewScraper(settings, newStubWiFi(), romsDir, NewGameLibrary(), nil, nil)
 	defer func() { _ = s.Close() }()
 
 	s.Enqueue([]GameEntry{{Title: "Super Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}})
@@ -439,8 +439,8 @@ func TestScraperNameFallback(t *testing.T) {
 	}
 }
 
-// TestScraperBackfillsWheel makes sure a screenshot-only library is upgraded:
-// the old build left no wheel and no marker, so one lookup is still allowed.
+// TestScraperBackfillsWheel makes sure a screenshot-only library gets one
+// lookup for the missing wheel when no final status is recorded.
 func TestScraperBackfillsWheel(t *testing.T) {
 	romsDir := t.TempDir()
 	rom := filepath.Join(romsDir, "sfc", "Super Game (USA).sfc")
@@ -488,7 +488,8 @@ func TestScraperDisabledWithoutCredentials(t *testing.T) {
 
 	// Settings without a ScreenScraper account.
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
+	library := NewGameLibrary()
+	s := NewScraper(settings, newStubWiFi(), romsDir, library, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	s.Enqueue([]GameEntry{{Title: "Game", System: "sfc", Versions: []GameVersion{{Path: "x"}}}})
@@ -498,7 +499,7 @@ func TestScraperDisabledWithoutCredentials(t *testing.T) {
 	}
 }
 
-func TestScraperNegativeCache(t *testing.T) {
+func TestScraperPersistsUnmatchedStatus(t *testing.T) {
 	romsDir := t.TempDir()
 	rom := filepath.Join(romsDir, "sfc", "Obscure (EU).sfc")
 	if err := os.MkdirAll(filepath.Dir(rom), 0755); err != nil {
@@ -521,74 +522,51 @@ func TestScraperNegativeCache(t *testing.T) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
+	library := NewGameLibrary()
+	s := NewScraper(settings, newStubWiFi(), romsDir, library, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := GameEntry{Title: "Obscure", System: "sfc", Versions: []GameVersion{{Path: rom}}}
 	s.Enqueue([]GameEntry{game})
 
-	marker := ssMissingPath(romsDir, "sfc", "Obscure")
 	waitFor(t, 5*time.Second, func() bool {
-		_, err := os.Stat(marker)
-		return err == nil
+		return library.Record(romsDir, "sfc", "Obscure").ScrapeStatus == ScrapeStatusUnmatched
 	})
 
 	// A hash miss retries by filename, so one game costs two lookups before
-	// it is cached as missing.
+	// it is recorded as unmatched.
 	if n := infoHits.Load(); n != 2 {
 		t.Fatalf("info requests = %d, want 2 (hash then name)", n)
 	}
 
-	// The marker suppresses retries.
+	// The library status suppresses retries.
 	s.Enqueue([]GameEntry{game})
 	time.Sleep(300 * time.Millisecond)
 	if n := infoHits.Load(); n != 2 {
 		t.Errorf("info requests = %d, want 2", n)
 	}
 
-	// Stale markers are retried after the negative-cache window.
-	stale := time.Now().Add(-ssMissingRetryAfter - time.Hour)
-	if err := os.Chtimes(marker, stale, stale); err != nil {
-		t.Fatalf("chtimes: %v", err)
-	}
-	s.Enqueue([]GameEntry{game})
-	waitFor(t, 5*time.Second, func() bool {
-		return infoHits.Load() == 4
-	})
 }
 
-func TestNeedsArtMarkerVersions(t *testing.T) {
+func TestNeedsArtUsesLibraryStatus(t *testing.T) {
 	romsDir := t.TempDir()
-	s := &Scraper{romsDir: romsDir}
+	library := NewGameLibrary()
+	s := &Scraper{romsDir: romsDir, library: library}
 	g := GameEntry{Title: "Game", System: "sfc"}
-	dir := ssMediaDir(romsDir, "sfc")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	marker := ssMissingPath(romsDir, "sfc", "Game")
-	// A pre-v2 marker was written by the broken hash logic; it must not
-	// keep the game out of the queue after an upgrade.
-	if err := os.WriteFile(marker, []byte(time.Now().Format(time.RFC3339)+"\n"), 0644); err != nil {
-		t.Fatalf("write legacy marker: %v", err)
-	}
 	if !s.needsArt(g) {
-		t.Fatal("legacy missing marker should be ignored")
+		t.Fatal("pending game should be queued")
 	}
-
-	if err := os.WriteFile(marker, []byte(ssMarkerVersion+"\n"+time.Now().Format(time.RFC3339)+"\n"), 0644); err != nil {
-		t.Fatalf("write marker: %v", err)
+	if err := library.SetScrapeStatus(romsDir, "sfc", "Game", ScrapeStatusScraped); err != nil {
+		t.Fatalf("set scraped status: %v", err)
 	}
 	if s.needsArt(g) {
-		t.Fatal("fresh v2 marker should suppress the lookup")
+		t.Fatal("scraped game should not be queued")
 	}
-
-	stale := time.Now().Add(-ssMissingRetryAfter - time.Hour)
-	if err := os.Chtimes(marker, stale, stale); err != nil {
-		t.Fatalf("chtimes: %v", err)
+	if err := library.SetScrapeStatus(romsDir, "sfc", "Game", ScrapeStatusUnmatched); err != nil {
+		t.Fatalf("set unmatched status: %v", err)
 	}
-	if !s.needsArt(g) {
-		t.Fatal("stale v2 marker should allow a retry")
+	if s.needsArt(g) {
+		t.Fatal("unmatched game should not be queued")
 	}
 }
 
@@ -616,7 +594,7 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 
 	wifi := newStubWiFi()
 	_ = wifi.SetPowered(false) // no ConnectedSSID anymore
-	s := NewScraper(settings, wifi, romsDir, nil, nil)
+	s := NewScraper(settings, wifi, romsDir, NewGameLibrary(), nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := GameEntry{Title: "Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}

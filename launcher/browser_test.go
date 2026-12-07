@@ -51,7 +51,6 @@ func TestScanROMsCollapsingAndSorting(t *testing.T) {
 
 	// Hidden folders and files must be skipped.
 	mustWriteFile(t, filepath.Join(roms, "gb", ".hidden", "Secret.gb"), "")
-	mustWriteFile(t, filepath.Join(roms, "gb", ".info", "versions.json"), "{}")
 	mustWriteFile(t, filepath.Join(roms, "gb", "._AppleDouble.gb"), "")
 
 	// Multi-disc with .cue + .bin tracks: .bin hidden, Disc 1 & Disc 2 collapsed to 1 version.
@@ -93,17 +92,6 @@ func TestScanROMsCollapsingAndSorting(t *testing.T) {
 	}
 	if filepath.Base(games[1].Versions[0].Path) != "Metal Gear (USA).m3u" {
 		t.Errorf("expected .m3u for Metal Gear, got %s", games[1].Versions[0].Path)
-	}
-}
-
-func TestVersionsPersistence(t *testing.T) {
-	roms := filepath.Join(t.TempDir(), "roms")
-	if err := SaveVersion(roms, "gb", "Zelda", filepath.Join("hacks", "Zelda (DX Hack).gb")); err != nil {
-		t.Fatalf("SaveVersion: %v", err)
-	}
-	loaded := LoadVersions(roms, "gb")
-	if got := loaded["Zelda"]; got != filepath.Join("hacks", "Zelda (DX Hack).gb") {
-		t.Fatalf("got %q, want hacks/Zelda (DX Hack).gb", got)
 	}
 }
 
