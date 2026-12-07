@@ -87,7 +87,6 @@ func relativeTime(t time.Time) string {
 
 // DetectBoard identifies the handheld SoC board (h700, rk3326, rk3566).
 func DetectBoard(rootDir string) (string, error) {
-
 	matchBoard := func(s string) string {
 		switch {
 		case strings.Contains(s, "sun50i-h700"):

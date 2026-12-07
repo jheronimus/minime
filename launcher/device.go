@@ -510,7 +510,6 @@ func (ps *PlatformService) pollSysfsLoop() {
 			return
 		case <-ticker.C:
 			ps.probeBattery()
-
 		}
 	}
 }

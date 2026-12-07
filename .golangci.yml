@@ -6,5 +6,8 @@ linters:
     - bodyclose
     - errorlint
     - gocritic
+    - govet
     - misspell
     - modernize
+    - tagalign
+    - whitespace
