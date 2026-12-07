@@ -603,6 +603,11 @@ func (s *Scraper) next() (ssJob, bool) {
 // needsArt reports whether the library still considers a game pending. A
 // screenshot alone is not complete: it gets one lookup for the wheel.
 func (s *Scraper) needsArt(g GameEntry) bool {
+	// fileExists reports whether path is a regular file or directory.
+	fileExists := func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}
 	romsDir := s.romsDirFor(g)
 	status := s.library.Record(romsDir, g.System, g.Title).ScrapeStatus
 	if status == ScrapeStatusPending &&

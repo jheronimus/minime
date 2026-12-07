@@ -93,7 +93,7 @@ func initRuntime() {
 	}
 	bootProfile("runtime.ready")
 
-	if err := EnsureDirs("."); err != nil {
+	if err := CheckDirs("."); err != nil {
 		fatal(fmt.Errorf("create directories: %w", err))
 	}
 	// Reclaim ROM extractions from a run that was killed before it could clean

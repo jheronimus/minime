@@ -145,7 +145,7 @@ func (m *CardManager) Probe() bool {
 	if data == nil && isMountpoint(m.root) {
 		if dev := mountSource(m.root); dev != "" && devicePresent(dev) {
 			card := Card{Root: m.root, Device: dev, Data: true}
-			_ = EnsureDirs(card.Root)
+			_ = CheckDirs(card.Root)
 			m.mu.Lock()
 			m.data, m.state, m.device = &card, dataCardMounted, dev
 			m.mergeBIOSLocked()
@@ -315,7 +315,7 @@ func mountDataCard(dev, root string) (Card, error) {
 		}
 	}
 	card := Card{Root: root, Device: dev, Data: true}
-	if err := EnsureDirs(card.Root); err != nil {
+	if err := CheckDirs(card.Root); err != nil {
 		unmountDir(root)
 		return Card{}, err
 	}

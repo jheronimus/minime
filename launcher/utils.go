@@ -48,8 +48,8 @@ func appRoot() string {
 	return "."
 }
 
-// EnsureDirs creates roms/<system>, bios, and saves directories if missing.
-func EnsureDirs(root string) error {
+// CheckDirs creates roms/<system>, bios, and saves directories if missing.
+func CheckDirs(root string) error {
 	for _, sys := range Systems {
 		if err := os.MkdirAll(filepath.Join(root, "roms", sys), 0755); err != nil {
 			return fmt.Errorf("create roms/%s: %w", sys, err)
@@ -87,6 +87,20 @@ func relativeTime(t time.Time) string {
 
 // DetectBoard identifies the handheld SoC board (h700, rk3326, rk3566).
 func DetectBoard(rootDir string) (string, error) {
+
+	matchBoard := func(s string) string {
+		switch {
+		case strings.Contains(s, "sun50i-h700"):
+			return "h700"
+		case strings.Contains(s, "rk3326"):
+			return "rk3326"
+		case strings.Contains(s, "rk3566"), strings.Contains(s, "rk3568"):
+			return "rk3566"
+		default:
+			return ""
+		}
+	}
+
 	if data, err := os.ReadFile("/proc/device-tree/compatible"); err == nil {
 		compat := strings.ReplaceAll(string(data), "\x00", "\n")
 		if b := matchBoard(compat); b != "" {
@@ -107,19 +121,6 @@ func DetectBoard(rootDir string) (string, error) {
 	}
 
 	return "", fmt.Errorf("cannot detect board (os=%s)", runtime.GOOS)
-}
-
-func matchBoard(s string) string {
-	switch {
-	case strings.Contains(s, "sun50i-h700"):
-		return "h700"
-	case strings.Contains(s, "rk3326"):
-		return "rk3326"
-	case strings.Contains(s, "rk3566"), strings.Contains(s, "rk3568"):
-		return "rk3566"
-	default:
-		return ""
-	}
 }
 
 // CheckUpdates queries the GitHub testing release to see if a newer build exists.
