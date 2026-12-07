@@ -1,9 +1,5 @@
 version: "2"
 
-# CI runs `task validate`, so this file is the gate every build job goes
-# through. Keep it green on code that follows AGENTS.md: enable linters that
-# catch real defects, and leave out the ones that conflict with the project's
-# deliberate style.
 linters:
   default: standard
   enable:
@@ -12,24 +8,3 @@ linters:
     - gocritic
     - misspell
     - modernize
-
-  # Left off on purpose:
-  #
-  # gocognit  - AGENTS.md asks for deep functions that run end-to-end. Every
-  #             primitive merged into ui.go scores 1-5, while the threshold of
-  #             15 flags 45 existing functions (including main at 18). Acting
-  #             on it would mean re-splitting exactly what we consolidated.
-  # goconst   - the reported literals are UI labels ("Cancel", "Back") and
-  #             format ids from ROM metadata; constants would not help.
-  # gosec     - 191 findings from the libretro cgo bindings (unsafe, integer
-  #             conversions), device file handling and amixer/mount subprocesses.
-  #             That is the launcher's job, not a defect. Re-enable selectively
-  #             with `settings.gosec.includes` if a rule becomes relevant.
-  # dupl      - the two matches are the light/dark Theme tables, which read
-  #             better side by side than factored through a palette struct.
-  # nilerr    - the matches are best-effort filesystem walks and probes that
-  #             intentionally keep going when one path cannot be read.
-  # noctx     - would require threading a context through the device probes
-  #             that shell out to short-lived amixer/mount commands.
-  # unparam   - mostly the `Close() error` shape used by the service interfaces,
-  #             which must stay uniform even while it always returns nil.
