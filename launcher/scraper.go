@@ -42,16 +42,6 @@ var (
 	ssOfflineWait = 30 * time.Second
 )
 
-// ssMissingRetryAfter is how long a "game not found" answer is cached on disk
-// before the entry is retried.
-const ssMissingRetryAfter = 7 * 24 * time.Hour
-
-// ssMarkerVersion stamps negative-cache entries written by the current
-// matching logic. Markers from older builds (which marked repacked zips
-// missing because their hash tuple was inconsistent) are ignored so the
-// library is retried immediately after an upgrade.
-const ssMarkerVersion = "v2"
-
 // ssRegions is the artwork region priority order.
 var ssRegions = []string{"wor", "us", "eu", "jp"}
 
@@ -390,22 +380,6 @@ func artLogoPaths(romsDir, system, title string) []string {
 	}
 }
 
-// ssMissingPath is the negative-cache marker for a game without API data.
-func ssMissingPath(romsDir, system, title string) string {
-	return filepath.Join(ssMediaDir(romsDir, system), title+".missing")
-}
-
-// ssScrapedPath marks a game the API answered for, even when it had no media
-// for one of the layers. Without it a game that genuinely has no wheel would
-// be looked up again on every rescan and burn quota.
-func ssScrapedPath(romsDir, system, title string) string {
-	return filepath.Join(ssMediaDir(romsDir, system), title+".scraped")
-}
-
-func anyPathExists(paths []string) bool {
-	return slices.ContainsFunc(paths, fileExists)
-}
-
 // ssArtName builds an art filename with an extension matching the source
 // media format (defaulting to png).
 func ssArtName(base, format string) string {
@@ -426,6 +400,7 @@ type Scraper struct {
 	settings *SettingsStore
 	wifi     WiFiBackend
 	romsDir  string
+	library  *GameLibrary
 	onArt    func(system, title string)
 	onStatus func(msg string)
 
@@ -447,11 +422,12 @@ type ssJob struct {
 }
 
 // NewScraper constructs the scraper and starts its worker goroutine.
-func NewScraper(settings *SettingsStore, wifi WiFiBackend, romsDir string, onArt func(system, title string), onStatus func(msg string)) *Scraper {
+func NewScraper(settings *SettingsStore, wifi WiFiBackend, romsDir string, library *GameLibrary, onArt func(system, title string), onStatus func(msg string)) *Scraper {
 	s := &Scraper{
 		settings: settings,
 		wifi:     wifi,
 		romsDir:  romsDir,
+		library:  library,
 		onArt:    onArt,
 		onStatus: onStatus,
 		queued:   make(chan struct{}, 1),
@@ -469,8 +445,7 @@ func (s *Scraper) Close() error {
 }
 
 // Enqueue adds games to the scrape queue. Safe to call on every rescan;
-// entries that already have art (or a fresh negative-cache marker) are
-// skipped when processed.
+// entries whose library status is already final are skipped when processed.
 func (s *Scraper) Enqueue(games []GameEntry) {
 	s.mu.Lock()
 	inQueue := make(map[string]bool, len(s.pending))
@@ -558,7 +533,9 @@ func (s *Scraper) drain() {
 		if err := s.scrapeOne(job.entry); err != nil {
 			switch {
 			case errors.Is(err, ErrNotFound):
-				s.markMissing(job.entry)
+				if err := s.markMissing(job.entry); err != nil {
+					s.report(fmt.Sprintf("Saving scraper status for %s failed: %v", job.entry.Title, err))
+				}
 			case errors.Is(err, ErrRateLimited):
 				s.requeue(job)
 				s.sleep(10 * time.Second)
@@ -623,29 +600,20 @@ func (s *Scraper) next() (ssJob, bool) {
 	return ssJob{}, false
 }
 
-// needsArt reports whether a game still lacks one of the two card layers and
-// isn't inside a negative-cache window. A screenshot alone is not complete:
-// libraries scraped by older builds get one backfill lookup for the wheel.
+// needsArt reports whether the library still considers a game pending. A
+// screenshot alone is not complete: it gets one lookup for the wheel.
 func (s *Scraper) needsArt(g GameEntry) bool {
 	romsDir := s.romsDirFor(g)
-	bg := anyPathExists(artBgPaths(romsDir, g.System, g.Title))
-	logo := anyPathExists(artLogoPaths(romsDir, g.System, g.Title))
-	if bg && logo {
-		return false
-	}
-	if (bg || logo) && fileExists(ssScrapedPath(romsDir, g.System, g.Title)) {
-		return false
-	}
-	marker := ssMissingPath(romsDir, g.System, g.Title)
-	if fi, err := os.Stat(marker); err == nil {
-		data, _ := os.ReadFile(marker)
-		if strings.HasPrefix(string(data), ssMarkerVersion+"\n") {
-			return time.Since(fi.ModTime()) >= ssMissingRetryAfter
+	status := s.library.Record(romsDir, g.System, g.Title).ScrapeStatus
+	if status == ScrapeStatusPending &&
+		slices.ContainsFunc(artBgPaths(romsDir, g.System, g.Title), fileExists) &&
+		slices.ContainsFunc(artLogoPaths(romsDir, g.System, g.Title), fileExists) {
+		if err := s.library.SetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped); err != nil {
+			s.report(fmt.Sprintf("Saving scraper status for %s failed: %v", g.Title, err))
 		}
-		// Pre-v2 marker: the old lookup could not match zipped ROMs, so
-		// leave it for dead and retry now.
+		return false
 	}
-	return true
+	return status != ScrapeStatusScraped && status != ScrapeStatusUnmatched
 }
 
 // requeue puts a job back at the front of the pending queue.
@@ -657,7 +625,7 @@ func (s *Scraper) requeue(job ssJob) {
 
 // scrapeOne fetches and saves the artwork of a single game: the screenshot
 // background and the wheel logo. A hash miss is retried by filename before it
-// becomes a negative-cache entry.
+// is persisted as unmatched.
 func (s *Scraper) scrapeOne(g GameEntry) error {
 	if len(g.Versions) == 0 {
 		return nil
@@ -681,8 +649,8 @@ func (s *Scraper) scrapeOne(g GameEntry) error {
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrBadRequest) || (err == nil && len(medias) == 0) {
 		s.pace()
 		medias, err = ssLookup(ctx, user, pass, g.System, rom, false)
-		// If the API rejects a name-only query too, cache the game as
-		// missing instead of retrying a request it will never accept.
+		// If the API rejects a name-only query too, persist it as unmatched
+		// instead of retrying a request it will never accept.
 		if errors.Is(err, ErrBadRequest) {
 			return ErrNotFound
 		}
@@ -729,7 +697,9 @@ func (s *Scraper) scrapeOne(g GameEntry) error {
 
 	// The API answered. Remember it even when it had no wheel, so a game
 	// without one is not looked up again on every rescan.
-	s.markScraped(g)
+	if err := s.markScraped(g); err != nil {
+		return fmt.Errorf("screenscraper: saving library status: %w", err)
+	}
 	return nil
 }
 
@@ -763,26 +733,25 @@ func (s *Scraper) sleep(d time.Duration) {
 	}
 }
 
-// markMissing records the negative-cache marker for a game the API has no
-// data for, so it isn't retried on every rescan.
-func (s *Scraper) markMissing(g GameEntry) {
+// markMissing persists that the API could not match this game.
+func (s *Scraper) markMissing(g GameEntry) error {
 	romsDir := s.romsDirFor(g)
-	if err := os.MkdirAll(ssMediaDir(romsDir, g.System), 0755); err != nil {
-		return
+	if err := s.library.SetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusUnmatched); err != nil {
+		return err
 	}
-	stamp := time.Now().Format(time.RFC3339)
-	_ = os.WriteFile(ssMissingPath(romsDir, g.System, g.Title), []byte(ssMarkerVersion+"\n"+stamp+"\n"), 0644)
+	if s.onArt != nil {
+		s.onArt(g.System, g.Title)
+	}
+	return nil
 }
 
-// markScraped records that the API answered for a game, independent of
-// whether it carried both artwork layers.
-func (s *Scraper) markScraped(g GameEntry) {
+// markScraped persists that the API provided artwork for this game.
+func (s *Scraper) markScraped(g GameEntry) error {
 	romsDir := s.romsDirFor(g)
-	if err := os.MkdirAll(ssMediaDir(romsDir, g.System), 0755); err != nil {
-		return
+	if err := s.library.SetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped); err != nil {
+		return err
 	}
-	stamp := time.Now().Format(time.RFC3339)
-	_ = os.WriteFile(ssScrapedPath(romsDir, g.System, g.Title), []byte(stamp+"\n"), 0644)
+	return nil
 }
 
 // report surfaces a rare scraping event in the browser status bar.

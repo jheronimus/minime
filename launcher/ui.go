@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"embed"
 	"fmt"
+	"hash/fnv"
 	"image"
 	"image/color"
 	"math"
@@ -135,6 +136,15 @@ func themeIndexByName(name string) int {
 //go:embed fonts/Nunito.ttf
 var fontTTF []byte
 
+//go:embed fonts/Oswald.ttf
+var oswaldTTF []byte
+
+//go:embed fonts/CormorantGaramond.ttf
+var cormorantGaramondTTF []byte
+
+//go:embed fonts/RussoOne.ttf
+var russoOneTTF []byte
+
 // fontSource lazily parses the embedded Nunito variable font.
 var fontSource = sync.OnceValue(func() *textv2.GoTextFaceSource {
 	src, err := textv2.NewGoTextFaceSource(bytes.NewReader(fontTTF))
@@ -143,6 +153,64 @@ var fontSource = sync.OnceValue(func() *textv2.GoTextFaceSource {
 	}
 	return src
 })
+
+var wheelFontSources = [...]func() *textv2.GoTextFaceSource{
+	sync.OnceValue(func() *textv2.GoTextFaceSource {
+		src, err := textv2.NewGoTextFaceSource(bytes.NewReader(oswaldTTF))
+		if err != nil {
+			panic("ui: parsing embedded Oswald font: " + err.Error())
+		}
+		return src
+	}),
+	sync.OnceValue(func() *textv2.GoTextFaceSource {
+		src, err := textv2.NewGoTextFaceSource(bytes.NewReader(cormorantGaramondTTF))
+		if err != nil {
+			panic("ui: parsing embedded Cormorant Garamond font: " + err.Error())
+		}
+		return src
+	}),
+	sync.OnceValue(func() *textv2.GoTextFaceSource {
+		src, err := textv2.NewGoTextFaceSource(bytes.NewReader(russoOneTTF))
+		if err != nil {
+			panic("ui: parsing embedded Russo One font: " + err.Error())
+		}
+		return src
+	}),
+}
+
+var wheelTitleColors = [...]color.RGBA{
+	{0x26, 0x3B, 0x59, 0xFF},
+	{0x49, 0x36, 0x5F, 0xFF},
+	{0x71, 0x3D, 0x45, 0xFF},
+	{0xA0, 0x52, 0x3D, 0xFF},
+	{0x80, 0x60, 0x2F, 0xFF},
+	{0x52, 0x63, 0x47, 0xFF},
+	{0x35, 0x63, 0x5F, 0xFF},
+	{0x53, 0x68, 0x79, 0xFF},
+	{0x68, 0x5D, 0x52, 0xFF},
+	{0x76, 0x5A, 0x68, 0xFF},
+	{0x45, 0x53, 0x4F, 0xFF},
+	{0x55, 0x51, 0x6E, 0xFF},
+}
+
+type wheelTitleStyle struct {
+	font  int
+	color color.RGBA
+}
+
+func wheelStyle(seed string) wheelTitleStyle {
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte(seed))
+	n := hash.Sum64()
+	return wheelTitleStyle{
+		font:  int(n % uint64(len(wheelFontSources))),
+		color: wheelTitleColors[(n>>17)%uint64(len(wheelTitleColors))],
+	}
+}
+
+func wheelTextFace(font int, size float64) *textv2.GoTextFace {
+	return &textv2.GoTextFace{Source: wheelFontSources[font](), Size: size}
+}
 
 // tagWght selects the weight axis of the variable font.
 const tagWght = textv2.Tag(0x77676874) // 'wght'
@@ -582,7 +650,7 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 // scrimSprite is the light full-card dim used over card artwork. It keeps the
 // image recognizable while giving white wheel logos and badges contrast.
 func scrimSprite() *ebiten.Image {
-	return gradientSprite(color.RGBA{0, 0, 0, 24}, color.RGBA{0, 0, 0, 120})
+	return gradientSprite(color.RGBA{0, 0, 0, 40}, color.RGBA{0, 0, 0, 176})
 }
 
 // pearlSprite is the placeholder-card gradient.
@@ -713,16 +781,18 @@ const (
 // carousel, savestate previews, the resume prompt and the version picker
 // header: scraped art with scrim/logo/badge, or the pearl placeholder.
 type ThumbnailOptions struct {
-	Image   *ebiten.Image // nil renders the placeholder
-	Emblem  bool          // placeholder shows cartridge emblem + pearl gradient
-	Logo    *ebiten.Image // scraped title logo; nil falls back to Title text
-	Title   string        // placeholder text / logo-less card title
-	Badge   string        // bottom-left scrim pill ("Saved 2h ago · Slot 1")
-	Scrim   bool          // bottom gradient fade; gates Logo/Title/Badge overlays
-	Focused bool          // accent focus ring
-	Fit     imageFit      // default fitContain
-	Filter  ebiten.Filter // default FilterLinear
-	Radius  float32       // 0: radiusCard for tall boxes, else radiusThumb
+	Image      *ebiten.Image // nil renders the placeholder
+	Emblem     bool          // placeholder shows cartridge emblem + pearl gradient
+	Logo       *ebiten.Image // scraped title logo; nil falls back to Title text
+	Title      string        // placeholder text / logo-less card title
+	WheelTitle bool          // render the title in the randomized wheel style
+	StyleSeed  string        // stable per-game seed for the font and color
+	Badge      string        // bottom-left scrim pill ("Saved 2h ago · Slot 1")
+	Scrim      bool          // bottom gradient fade; gates Logo/Title/Badge overlays
+	Focused    bool          // accent focus ring
+	Fit        imageFit      // default fitContain
+	Filter     ebiten.Filter // default FilterLinear
+	Radius     float32       // 0: radiusCard for tall boxes, else radiusThumb
 }
 
 // drawThumbnail renders one media card into r.
@@ -743,7 +813,15 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 	}
 
 	if o.Image == nil {
-		if o.Emblem {
+		switch {
+		case o.WheelTitle:
+			style := wheelStyle(o.StyleSeed)
+			drawSurface(dst, r, SurfaceOptions{Radius: radius, Fill: style.color})
+			drawImageRounded(dst,
+				gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 72}),
+				r, fitCover, ebiten.FilterLinear, radius, false)
+			drawWheelTitle(dst, o.Title, r.Inset(20), style)
+		case o.Emblem:
 			drawImageRounded(dst, pearlSprite(), r, fitCover, ebiten.FilterLinear, radius, false)
 			center := image.Point{r.Min.X + r.Dx()/2, r.Min.Y + r.Dy()/2}
 			emblem := r.Dy() / 5
@@ -759,7 +837,7 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 				drawText(dst, strings.Join(lines, "\n"), float64(center.X), float64(center.Y+emblem/3),
 					TextOptions{Size: titleSize, Color: theme.text, Align: alignCenter})
 			}
-		} else {
+		default:
 			drawSurface(dst, r, SurfaceOptions{Radius: radius, Fill: theme.surface, Border: theme.border, BorderW: 1})
 			if o.Title != "" {
 				maxW := float64(r.Dx() - 16)
@@ -778,7 +856,11 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 
 	// Overlaid logo / title / badge sit on the scrim for contrast.
 	if o.Image != nil && o.Scrim {
-		if o.Logo != nil {
+		switch {
+		case o.WheelTitle:
+			box := image.Rect(r.Min.X+20, r.Min.Y+r.Dy()*42/100, r.Max.X-20, r.Max.Y-18)
+			drawWheelTitle(dst, o.Title, box, wheelStyle(o.StyleSeed))
+		case o.Logo != nil:
 			box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*55/100, r.Max.X-16, r.Max.Y-16)
 			b := o.Logo.Bounds()
 			scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), fitContain)
@@ -794,7 +876,7 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 			opts.GeoM.Scale(scale, scale)
 			opts.GeoM.Translate(float64(box.Min.X+ox), float64(box.Min.Y+oy))
 			dst.DrawImage(o.Logo, opts)
-		} else if o.Title != "" {
+		case o.Title != "":
 			drawText(dst, o.Title, float64(r.Min.X+r.Dx()/2), float64(r.Max.Y-textTitle-22),
 				TextOptions{Size: textTitle, Weight: weightBold, Color: theme.onAccent, Align: alignCenter})
 		}
@@ -810,6 +892,45 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 		vector.StrokePath(dst, path, &vector.StrokeOptions{Width: 3, LineJoin: vector.LineJoinRound},
 			&vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
 	}
+}
+
+func drawWheelTitle(dst *ebiten.Image, title string, box image.Rectangle, style wheelTitleStyle) {
+	if title == "" || box.Dx() <= 0 || box.Dy() <= 0 {
+		return
+	}
+	lines, size, face := fitWheelTitle(title, box, style)
+	if len(lines) == 0 {
+		return
+	}
+	_, lineHeight := textv2.Measure("Ay", face, 0)
+	totalHeight := float64(len(lines)-1)*size*1.18 + lineHeight
+	opts := &textv2.DrawOptions{}
+	opts.GeoM.Translate(float64(box.Min.X+box.Dx()/2), float64(box.Min.Y)+(float64(box.Dy())-totalHeight)/2)
+	opts.PrimaryAlign = textv2.AlignCenter
+	opts.LineSpacing = size * 1.18
+	opts.ColorScale.ScaleWithColor(color.RGBA{0xF8, 0xF6, 0xEF, 0xFF})
+	textv2.Draw(dst, strings.Join(lines, "\n"), face, opts)
+}
+
+func fitWheelTitle(title string, box image.Rectangle, style wheelTitleStyle) ([]string, float64, *textv2.GoTextFace) {
+	if title == "" || box.Dx() <= 0 || box.Dy() <= 0 {
+		return nil, 0, nil
+	}
+	maxWidth := float64(box.Dx())
+	maxSize := min(56.0, float64(box.Dy())*0.48)
+	for size := maxSize; size >= 10; size-- {
+		face := wheelTextFace(style.font, size)
+		lines := wrapText(title, maxWidth, func(s string) float64 {
+			width, _ := textv2.Measure(s, face, 0)
+			return width
+		})
+		_, lineHeight := textv2.Measure("Ay", face, 0)
+		totalHeight := float64(len(lines)-1)*size*1.18 + lineHeight
+		if totalHeight <= float64(box.Dy()) {
+			return lines, size, face
+		}
+	}
+	return nil, 0, nil
 }
 
 // drawScrimBadge paints the bottom-left pill used on savestate previews
@@ -1429,6 +1550,28 @@ func decodeFirstImage(paths []string) image.Image {
 		}
 	}
 	return nil
+}
+
+func decodeFirstNonBlackImage(paths []string) image.Image {
+	for _, path := range paths {
+		img, err := decodeImageFile(path)
+		if err == nil && !isBlackImage(img) {
+			return img
+		}
+	}
+	return nil
+}
+
+func isBlackImage(img image.Image) bool {
+	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
+		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
+			r, g, b, _ := img.At(x, y).RGBA()
+			if r != 0 || g != 0 || b != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // --- Input helpers ---

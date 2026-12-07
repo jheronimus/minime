@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	textv2 "github.com/hajimehoshi/ebiten/v2/text/v2"
 )
 
 func TestButtonRepeater(t *testing.T) {
@@ -406,5 +408,38 @@ func TestEllipsizeText(t *testing.T) {
 	}
 	if w := textWidth(got, size, weight); w > 120 {
 		t.Fatalf("shortened title is %.1f wide, want <= 120", w)
+	}
+}
+
+func TestWheelTitleStyleAndSizing(t *testing.T) {
+	for i, source := range wheelFontSources {
+		if source() == nil {
+			t.Fatalf("wheel font %d did not load", i)
+		}
+	}
+
+	seed := "gb\x00The Legend of Zelda"
+	style := wheelStyle(seed)
+	if style != wheelStyle(seed) {
+		t.Fatal("wheel style changed for the same game")
+	}
+	if style.font < 0 || style.font >= len(wheelFontSources) {
+		t.Fatalf("wheel font index out of range: %d", style.font)
+	}
+
+	box := image.Rect(0, 0, 180, 90)
+	_, shortSize, _ := fitWheelTitle("Zelda", box, style)
+	lines, longSize, face := fitWheelTitle("The Legend of Zelda: A Link to the Past", box, style)
+	if shortSize <= longSize || longSize == 0 {
+		t.Fatalf("title sizes short=%.1f, long=%.1f; expected the long title to shrink", shortSize, longSize)
+	}
+	if len(lines) < 2 {
+		t.Fatalf("long title did not wrap: %q", lines)
+	}
+	for _, line := range lines {
+		width, _ := textv2.Measure(line, face, 0)
+		if width > float64(box.Dx()) {
+			t.Errorf("wrapped line %q is %.1f wide, exceeds card width %d", line, width, box.Dx())
+		}
 	}
 }

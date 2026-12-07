@@ -288,7 +288,7 @@ func newApp(platform *PlatformService, cards *CardManager, settings *SettingsSto
 	browser := NewBrowser(cards.RomDirs()[0], input)
 	browser.SetRoots(cards.RomDirs())
 	browser.SetSounds(sfx)
-	scraper := NewScraper(settings, wifi, cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
+	scraper := NewScraper(settings, wifi, cards.RomDirs()[0], browser.library, browser.InvalidateArt, browser.SetStatus)
 	browser.SetScraper(scraper)
 
 	menu := NewMenu(platform, input, wifi, bt)
