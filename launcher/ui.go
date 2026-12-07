@@ -301,6 +301,74 @@ func wrapText(s string, maxW float64, measure func(string) float64) []string {
 	return lines
 }
 
+// Auto-scroll pacing for help text: hold the opening lines long enough to
+// start reading, then advance one line per step. A step of 2.5s is a
+// comfortable pace for the ~50-character lines core help strings produce.
+const (
+	autoScrollHold = 2 * time.Second
+	autoScrollStep = 2500 * time.Millisecond
+)
+
+// AutoScrollOptions styles one auto-scrolling text block. Zero fields fall
+// back to small muted text and the default pacing.
+type AutoScrollOptions struct {
+	Size   float64
+	Weight float64
+	Color  color.RGBA
+	Hold   time.Duration // initial pause on the opening lines
+	Step   time.Duration // how long each further line stays before scrolling on
+}
+
+// autoScrollLine returns the first line shown at elapsed for a wrapped block
+// of lineCount lines with visible lines on screen. It holds at the start, then
+// steps one line per step, rolling over to the beginning after the last line
+// so the whole text can be read in a loop.
+func autoScrollLine(lineCount, visible int, elapsed, hold, step time.Duration) int {
+	if visible < 1 || lineCount <= visible {
+		return 0
+	}
+	pages := lineCount - visible + 1
+	if elapsed < hold || step <= 0 {
+		return 0
+	}
+	return (int((elapsed-hold)/step) + 1) % pages
+}
+
+// drawAutoScrollText wraps text to r and draws the visible lines, starting at
+// the top and scrolling up one line at a time so long help strings can be read
+// without a separate screen. elapsed is measured from when the text appeared.
+func drawAutoScrollText(dst *ebiten.Image, r image.Rectangle, text string, elapsed time.Duration, o AutoScrollOptions) {
+	if r.Dx() <= 0 || r.Dy() <= 0 || text == "" {
+		return
+	}
+	if o.Size == 0 {
+		o.Size = textSmall
+	}
+	if o.Weight == 0 {
+		o.Weight = weightRegular
+	}
+	if o.Color == (color.RGBA{}) {
+		o.Color = theme.textMuted
+	}
+	if o.Hold == 0 {
+		o.Hold = autoScrollHold
+	}
+	if o.Step == 0 {
+		o.Step = autoScrollStep
+	}
+	lines := wrapText(text, float64(r.Dx()), func(s string) float64 {
+		return textWidth(s, o.Size, o.Weight)
+	})
+	lineH := int(math.Round(o.Size * 1.25)) // matches drawText's LineSpacing
+	visible := max(1, r.Dy()/lineH)
+	start := autoScrollLine(len(lines), visible, elapsed, o.Hold, o.Step)
+	y := r.Min.Y + max(0, (r.Dy()-visible*lineH)/2)
+	for i := 0; i < visible && start+i < len(lines); i++ {
+		drawText(dst, lines[start+i], float64(r.Min.X), float64(y+i*lineH),
+			TextOptions{Size: o.Size, Weight: o.Weight, Color: o.Color})
+	}
+}
+
 // --- Surfaces ---
 
 // Corner radii shared across the design. radiusPill selects the stadium

@@ -216,6 +216,91 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	}
 }
 
+// stubDiscs records tray changes for the multi-disc menu tests.
+type stubDiscs struct {
+	count   int
+	current int
+	swapped []int
+}
+
+func (s *stubDiscs) DiskCount() int   { return s.count }
+func (s *stubDiscs) CurrentDisk() int { return s.current }
+
+func (s *stubDiscs) SwapDisk(index int) error {
+	s.current = index
+	s.swapped = append(s.swapped, index)
+	return nil
+}
+
+func TestMenuDiskPage(t *testing.T) {
+	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+
+	// Single-disc games never get a tray entry.
+	m.SetDiscs(&stubDiscs{count: 1})
+	m.Open(true, "Test")
+	for _, it := range m.mainItems() {
+		if it.id == mainItemDisks {
+			t.Fatal("single-disc game must not offer a swap entry")
+		}
+	}
+
+	discs := &stubDiscs{count: 3}
+	m.SetDiscs(discs)
+	m.Open(true, "Test")
+	items := m.mainItems()
+	diskRow := -1
+	for i, it := range items {
+		if it.id == mainItemDisks {
+			diskRow = i
+			if it.value != "1/3" {
+				t.Fatalf("expected tray value 1/3, got %q", it.value)
+			}
+		}
+	}
+	if diskRow < 0 {
+		t.Fatal("expected a swap entry for a multi-disc game")
+	}
+
+	m.cursor = diskRow
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageDisks {
+		t.Fatalf("expected disc page, page=%v act=%v", m.page, act)
+	}
+	if m.cursor != 0 {
+		t.Fatalf("expected cursor on the inserted disc, got %d", m.cursor)
+	}
+
+	// A inserts the focused disc and resumes the game.
+	m.updateDisks(1 << DeviceIDJoypadDown)
+	if act := m.updateDisks(1 << DeviceIDJoypadA); act != MenuActionClose {
+		t.Fatalf("expected MenuActionClose after inserting a disc, got %v", act)
+	}
+	if len(discs.swapped) != 1 || discs.swapped[0] != 1 {
+		t.Fatalf("expected disc 1 swapped, got %v", discs.swapped)
+	}
+	if m.IsOpen() {
+		t.Fatal("expected the menu to close so the game resumes")
+	}
+
+	// B backs out of the tray without changing discs.
+	m.Open(true, "Test")
+	items = m.mainItems()
+	for i, it := range items {
+		if it.id == mainItemDisks {
+			if it.value != "2/3" {
+				t.Fatalf("expected tray value 2/3 after the swap, got %q", it.value)
+			}
+			m.cursor = i
+		}
+	}
+	m.updateMain(1 << DeviceIDJoypadA)
+	if act := m.updateDisks(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
+		t.Fatalf("expected back on main page, page=%v act=%v", m.page, act)
+	}
+	if len(discs.swapped) != 1 {
+		t.Fatalf("expected no further swaps, got %v", discs.swapped)
+	}
+}
+
 func TestMenuKeyTesterLauncherOnly(t *testing.T) {
 	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.Open(false, "")

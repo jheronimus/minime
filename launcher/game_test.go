@@ -75,6 +75,30 @@ func TestOptionValueUsesPersistedOverride(t *testing.T) {
 	}
 }
 
+// TestCoreOptionDefinitionCarriesHelpText pins that the v1 option help text
+// (Info) survives conversion into the Go-owned snapshot the menu reads.
+func TestCoreOptionDefinitionCarriesHelpText(t *testing.T) {
+	d := CoreOptionDefinition{
+		key:          cString("gambatte_gbc_color_correction"),
+		desc:         cString("Color Correction Mode"),
+		info:         cString("Set the mode used for color correction."),
+		defaultValue: cString("GBC only"),
+	}
+	d.values[0] = CoreOptionValue{value: cString("GBC only"), label: cString("GBC Only")}
+	d.values[1] = CoreOptionValue{value: cString("Always"), label: cString("Always")}
+
+	opt := coreOptionFromDefinition(&d)
+	if opt.Description != "Set the mode used for color correction." {
+		t.Fatalf("Description = %q, want the core's Info text", opt.Description)
+	}
+	if opt.Key != "gambatte_gbc_color_correction" || opt.Default != "GBC only" {
+		t.Fatalf("unexpected option snapshot: %+v", opt)
+	}
+	if len(opt.Choices) != 2 || opt.Choices[1].Label != "Always" {
+		t.Fatalf("unexpected choices: %+v", opt.Choices)
+	}
+}
+
 func TestCoreName(t *testing.T) {
 	tests := []struct{ path, want string }{
 		{"/usr/lib/libretro/genesis_plus_gx_libretro.so", "genesis_plus_gx"},

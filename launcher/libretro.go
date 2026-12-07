@@ -284,19 +284,6 @@ func (cod *CoreOptionDefinition) Values() []CoreOptionValue {
 	return values
 }
 
-// Choices returns the CoreOptionDefinition values as a string slice for compatibility with options v0.
-func (cod *CoreOptionDefinition) Choices() []string {
-	var choices []string
-	for i := range numCoreOptionValuesMax {
-		v := cod.values[i]
-		if v.value == nil {
-			break
-		}
-		choices = append(choices, goString(v.value))
-	}
-	return choices
-}
-
 // DefaultValue returns the default value of a CoreOptionDefinition as a string.
 func (cod *CoreOptionDefinition) DefaultValue() string {
 	return goString(cod.defaultValue)
@@ -316,6 +303,10 @@ type CoreOption struct {
 	Label   string
 	Default string
 	Choices []CoreOptionChoice
+
+	// Description is the core's help text for the option. It is empty for
+	// options v0 cores and for cores that do not provide one.
+	Description string
 
 	// Value is the current effective value. It is only populated in snapshots;
 	// the session's coreOptions map is the authoritative store.
@@ -340,9 +331,10 @@ func coreOptionFromVariable(v *Variable) CoreOption {
 // memory, preferring human-readable labels over raw values.
 func coreOptionFromDefinition(d *CoreOptionDefinition) CoreOption {
 	opt := CoreOption{
-		Key:     d.Key(),
-		Label:   d.Desc(),
-		Default: d.DefaultValue(),
+		Key:         d.Key(),
+		Label:       d.Desc(),
+		Default:     d.DefaultValue(),
+		Description: d.Info(),
 	}
 	for _, v := range d.Values() {
 		label := v.Label()
@@ -670,6 +662,7 @@ func (core *Core) UnloadHandle() {
 		core.handle = 0
 	}
 	core.MemoryMap = nil
+	core.DiskControlCallback = nil
 	environment = nil
 	videoRefresh = nil
 	audioSample = nil
@@ -949,25 +942,29 @@ func GetCoreOptionDisplay(data unsafe.Pointer) (string, bool) {
 }
 
 // GetMemoryMap returns the list of memory regions in EnvironmentSetMemoryMaps.
-func GetMemoryMap(data unsafe.Pointer) []MemoryDescriptor {
-	cMemmap := (*cMemoryMap)(data)
-	descriptors := make([]MemoryDescriptor, int(cMemmap.numDescriptors))
-	for i := range descriptors {
-		cDescriptor := unsafe.Add(unsafe.Pointer(cMemmap.descriptors), uintptr(i)*unsafe.Sizeof(cMemoryDescriptor{}))
-		d := *(*cMemoryDescriptor)(cDescriptor)
-		descriptors[i] = MemoryDescriptor{
-			Flags:      d.flags,
-			Ptr:        d.ptr,
-			Offset:     d.offset,
-			Start:      d.start,
-			Select:     d._select,
-			Disconnect: d.disconnect,
-			Len:        d.len,
-			Addrspace:  goString(d.addrspace),
-		}
-	}
-	return descriptors
-}
+// Deferred: nothing consumes memory maps yet, and the launcher can save games
+// through retro_serialize. Kept commented out so dead-code checks stay quiet
+// without deleting the option of memory inspection later.
+//
+// func GetMemoryMap(data unsafe.Pointer) []MemoryDescriptor {
+// 	cMemmap := (*cMemoryMap)(data)
+// 	descriptors := make([]MemoryDescriptor, int(cMemmap.numDescriptors))
+// 	for i := range descriptors {
+// 		cDescriptor := unsafe.Add(unsafe.Pointer(cMemmap.descriptors), uintptr(i)*unsafe.Sizeof(cMemoryDescriptor{}))
+// 		d := *(*cMemoryDescriptor)(cDescriptor)
+// 		descriptors[i] = MemoryDescriptor{
+// 			Flags:      d.flags,
+// 			Ptr:        d.ptr,
+// 			Offset:     d.offset,
+// 			Start:      d.start,
+// 			Select:     d._select,
+// 			Disconnect: d.disconnect,
+// 			Len:        d.len,
+// 			Addrspace:  goString(d.addrspace),
+// 		}
+// 	}
+// 	return descriptors
+// }
 
 // GetGeometry returns the game geometry in EnvironmentSetGeometry.
 func GetGeometry(data unsafe.Pointer) GameGeometry {
@@ -1062,7 +1059,7 @@ type DiskControlCallback struct {
 	SetEjectState func(bool)
 	GetEjectState func() bool
 	GetImageIndex func() uint
-	SetImageIndex func(uint)
+	SetImageIndex func(uint) bool
 	GetNumImages  func() uint
 }
 
@@ -1113,10 +1110,11 @@ func (core *Core) SetDiskControlCallback(data unsafe.Pointer) {
 			}
 			return 0
 		},
-		SetImageIndex: func(index uint) {
+		SetImageIndex: func(index uint) bool {
 			if setIdx != nil {
-				setIdx(uint32(index))
+				return setIdx(uint32(index))
 			}
+			return false
 		},
 		GetNumImages: func() uint {
 			if getNum != nil {
