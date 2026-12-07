@@ -1,5 +1,6 @@
 [tools]
 task = "latest"
 shellcheck = "latest"
+shfmt = "latest"
 golangci-lint = "latest"
 go = "1.27.4"

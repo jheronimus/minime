@@ -8,11 +8,11 @@
 description="SSH server (dropbear)"
 
 start() {
-	minime_start_impl
+    minime_start_impl
 }
 
 stop() {
-	minime_stop_impl
+    minime_stop_impl
 }
 
 DB_PIDFILE="/run/dropbear.pid"
@@ -23,50 +23,50 @@ DB_CONFIG="${DB_HOSTKEY_DIR}/config"
 DB_PORT="22"
 
 depend() {
-	need localmount
+    need localmount
 }
 
 keygen() {
-	if [ ! -f "${DB_HOSTKEY}" ]; then
-		mkdir -p "${DB_HOSTKEY_DIR}"
-		dropbearkey -t ed25519 -f "${DB_HOSTKEY}" >/dev/null 2>&1 || \
-			dropbearkey -t rsa -s 2048 -f "${DB_HOSTKEY}" >/dev/null 2>&1 || true
-	fi
-	[ -f "${DB_HOSTKEY}" ] || return 1
-	# Only readable by root.
-	chmod 600 "${DB_HOSTKEY}" 2>/dev/null || true
+    if [ ! -f "${DB_HOSTKEY}" ]; then
+        mkdir -p "${DB_HOSTKEY_DIR}"
+        dropbearkey -t ed25519 -f "${DB_HOSTKEY}" >/dev/null 2>&1 ||
+            dropbearkey -t rsa -s 2048 -f "${DB_HOSTKEY}" >/dev/null 2>&1 || true
+    fi
+    [ -f "${DB_HOSTKEY}" ] || return 1
+    # Only readable by root.
+    chmod 600 "${DB_HOSTKEY}" 2>/dev/null || true
 }
 
 minime_start_impl() {
-	if [ -f "${DB_DISABLED}" ]; then
-		einfo "dropbear disabled by user"
-		return 0
-	fi
-	ebegin "Starting dropbear"
-	keygen || {
-		eend 1 "failed to generate host key"
-		return 1
-	}
+    if [ -f "${DB_DISABLED}" ]; then
+        einfo "dropbear disabled by user"
+        return 0
+    fi
+    ebegin "Starting dropbear"
+    keygen || {
+        eend 1 "failed to generate host key"
+        return 1
+    }
 
-	port="${DB_PORT}"
-	if [ -f "${DB_CONFIG}" ]; then
-		cfg_port="$(grep -E '^port=' "${DB_CONFIG}" 2>/dev/null | cut -d= -f2 | tr -d ' \r')"
-		[ -n "${cfg_port}" ] && port="${cfg_port}"
-	fi
+    port="${DB_PORT}"
+    if [ -f "${DB_CONFIG}" ]; then
+        cfg_port="$(grep -E '^port=' "${DB_CONFIG}" 2>/dev/null | cut -d= -f2 | tr -d ' \r')"
+        [ -n "${cfg_port}" ] && port="${cfg_port}"
+    fi
 
-	# -B allows blank-password logins (root has an empty password, so
-	# `ssh <host>` connects without a prompt, matching telnet's autologin).
-	start-stop-daemon -S -q -b -m \
-		-p "${DB_PIDFILE}" \
-		-x /usr/sbin/dropbear -- -r "${DB_HOSTKEY}" -B -p "${port}"
-	eend $?
+    # -B allows blank-password logins (root has an empty password, so
+    # `ssh <host>` connects without a prompt, matching telnet's autologin).
+    start-stop-daemon -S -q -b -m \
+        -p "${DB_PIDFILE}" \
+        -x /usr/sbin/dropbear -- -r "${DB_HOSTKEY}" -B -p "${port}"
+    eend $?
 }
 
 minime_stop_impl() {
-	ebegin "Stopping dropbear"
-	if [ -f "${DB_PIDFILE}" ]; then
-		start-stop-daemon -K -q -p "${DB_PIDFILE}" 2>/dev/null || true
-		rm -f "${DB_PIDFILE}"
-	fi
-	eend 0
+    ebegin "Stopping dropbear"
+    if [ -f "${DB_PIDFILE}" ]; then
+        start-stop-daemon -K -q -p "${DB_PIDFILE}" 2>/dev/null || true
+        rm -f "${DB_PIDFILE}"
+    fi
+    eend 0
 }

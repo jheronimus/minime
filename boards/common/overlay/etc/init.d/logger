@@ -17,11 +17,11 @@
 description="Persistent per-boot logger + thermal monitor"
 
 start() {
-	minime_start_impl
+    minime_start_impl
 }
 
 stop() {
-	minime_stop_impl
+    minime_stop_impl
 }
 
 LOGS_DIR="/mnt/sdcard/.minime/logs"
@@ -36,102 +36,102 @@ SYSLOG_KEEP="1"
 THERMAL_POLL="5"
 
 depend() {
-	need localmount
+    need localmount
 }
 
 get_boot_id() {
-	[ -f "${LOGS_DIR}/current" ] && cat "${LOGS_DIR}/current" 2>/dev/null || true
+    [ -f "${LOGS_DIR}/current" ] && cat "${LOGS_DIR}/current" 2>/dev/null || true
 }
 
 prune_old_logs() {
-	# Prune per-boot dirs older than PRUNE_DAYS (by FAT mtime).
-	[ -d "${LOGS_DIR}" ] || return 0
-	for d in "${LOGS_DIR}"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*; do
-		[ -d "${d}" ] || continue
-		[ "${d}" = "${LOGS_DIR}/current" ] && continue
-		if [ "$(find "${d}" -maxdepth 0 -mtime +"${PRUNE_DAYS}" 2>/dev/null)" = "${d}" ]; then
-			rm -rf "${d}" 2>/dev/null || true
-		fi
-	done
-	sync
+    # Prune per-boot dirs older than PRUNE_DAYS (by FAT mtime).
+    [ -d "${LOGS_DIR}" ] || return 0
+    for d in "${LOGS_DIR}"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*; do
+        [ -d "${d}" ] || continue
+        [ "${d}" = "${LOGS_DIR}/current" ] && continue
+        if [ "$(find "${d}" -maxdepth 0 -mtime +"${PRUNE_DAYS}" 2>/dev/null)" = "${d}" ]; then
+            rm -rf "${d}" 2>/dev/null || true
+        fi
+    done
+    sync
 }
 
 minime_start_impl() {
-	ebegin "Starting persistent logger"
+    ebegin "Starting persistent logger"
 
-	[ -d /mnt/sdcard ] || {
-		eend 1 "no /mnt/sdcard"
-		return 1
-	}
+    [ -d /mnt/sdcard ] || {
+        eend 1 "no /mnt/sdcard"
+        return 1
+    }
 
-	# Idempotency guard: OpenRC may re-run start() if it deems the service
-	# crashed.  If our worker is already running, don't spawn a second one
-	# (and a second syslogd).
-	if [ -f "${WORKER_PIDFILE}" ] && kill -0 "$(cat "${WORKER_PIDFILE}" 2>/dev/null)" 2>/dev/null; then
-		einfo "logger already running"
-		eend 0
-		return 0
-	fi
+    # Idempotency guard: OpenRC may re-run start() if it deems the service
+    # crashed.  If our worker is already running, don't spawn a second one
+    # (and a second syslogd).
+    if [ -f "${WORKER_PIDFILE}" ] && kill -0 "$(cat "${WORKER_PIDFILE}" 2>/dev/null)" 2>/dev/null; then
+        einfo "logger already running"
+        eend 0
+        return 0
+    fi
 
-	BOOT_ID="$(get_boot_id)"
-	if [ -z "${BOOT_ID}" ]; then
-		# Fallback if the initramfs did not establish a boot-id.
-		BOOT_ID="$(date +%Y%m%d-%H%M%S 2>/dev/null || echo unknown)"
-	fi
-	LOG_DIR="${LOGS_DIR}/${BOOT_ID}"
-	mkdir -p "${LOG_DIR}"
+    BOOT_ID="$(get_boot_id)"
+    if [ -z "${BOOT_ID}" ]; then
+        # Fallback if the initramfs did not establish a boot-id.
+        BOOT_ID="$(date +%Y%m%d-%H%M%S 2>/dev/null || echo unknown)"
+    fi
+    LOG_DIR="${LOGS_DIR}/${BOOT_ID}"
+    mkdir -p "${LOG_DIR}"
 
-	prune_old_logs
+    prune_old_logs
 
-	# One worker owns the kmsg drain.  start-stop-daemon rejects a duplicate
-	# start via the pidfile, preventing double-drain on service re-start.
-	# The worker is a self-contained shell snippet (function not visible to
-	# the spawned sh).
-	worker_cmd="log_dir='${LOG_DIR}'; cat /dev/kmsg >>\"\${log_dir}/kernel.log\" 2>/dev/null & kmsg_pid=\$!; while kill -0 \"\${kmsg_pid}\" 2>/dev/null; do sleep ${SYNC_INTERVAL}; sync; done"
-	start-stop-daemon -S -q -b -m \
-		-p "${WORKER_PIDFILE}" \
-		-x /bin/sh -- -c "${worker_cmd}" 2>/dev/null || true
+    # One worker owns the kmsg drain.  start-stop-daemon rejects a duplicate
+    # start via the pidfile, preventing double-drain on service re-start.
+    # The worker is a self-contained shell snippet (function not visible to
+    # the spawned sh).
+    worker_cmd="log_dir='${LOG_DIR}'; cat /dev/kmsg >>\"\${log_dir}/kernel.log\" 2>/dev/null & kmsg_pid=\$!; while kill -0 \"\${kmsg_pid}\" 2>/dev/null; do sleep ${SYNC_INTERVAL}; sync; done"
+    start-stop-daemon -S -q -b -m \
+        -p "${WORKER_PIDFILE}" \
+        -x /bin/sh -- -c "${worker_cmd}" 2>/dev/null || true
 
-	# Userspace daemon catch-all.  Direct file output with size rotation.
-	# Only start if not already running (guards the double-start case).
-	# No severity filter: busybox `-l N` drops messages globally (below-N
-	# priorities never even reach the file), so passing it would silence the
-	# thermal monitor's WARNING/info lines entirely (verified on-device).
-	if ! [ -f "${SYSLOG_PIDFILE}" ] || ! kill -0 "$(cat "${SYSLOG_PIDFILE}" 2>/dev/null)" 2>/dev/null; then
-		start-stop-daemon -S -q -b -m \
-			-p "${SYSLOG_PIDFILE}" \
-			-x /sbin/syslogd -- \
-			-n \
-			-O "${LOG_DIR}/syslog.log" \
-			-s "${SYSLOG_MAX_KB}" \
-			-b "${SYSLOG_KEEP}" 2>/dev/null || true
-	fi
+    # Userspace daemon catch-all.  Direct file output with size rotation.
+    # Only start if not already running (guards the double-start case).
+    # No severity filter: busybox `-l N` drops messages globally (below-N
+    # priorities never even reach the file), so passing it would silence the
+    # thermal monitor's WARNING/info lines entirely (verified on-device).
+    if ! [ -f "${SYSLOG_PIDFILE}" ] || ! kill -0 "$(cat "${SYSLOG_PIDFILE}" 2>/dev/null)" 2>/dev/null; then
+        start-stop-daemon -S -q -b -m \
+            -p "${SYSLOG_PIDFILE}" \
+            -x /sbin/syslogd -- \
+            -n \
+            -O "${LOG_DIR}/syslog.log" \
+            -s "${SYSLOG_MAX_KB}" \
+            -b "${SYSLOG_KEEP}" 2>/dev/null || true
+    fi
 
-	# Second worker: thermal monitor (ADR 0018).  The CPU zone is found by
-	# its sysfs type ("cpu-thermal" on sun50i, "soc-thermal" on rk3566),
-	# since the zone index differs per SoC; thresholds are derived from the
-	# zone's trip_point_* files at worker start.  If no passive trip exists
-	# the worker falls back to critical-only ("throttle-detection only").
-	THERMAL_ZONE_DIR=""
-	for zone in /sys/class/thermal/thermal_zone*; do
-		[ -r "${zone}/temp" ] || continue
-		case "$(cat "${zone}/type" 2>/dev/null || true)" in
-		*cpu* | *soc*) THERMAL_ZONE_DIR="${zone}" ;;
-		esac
-	done
-	if [ -z "${THERMAL_ZONE_DIR}" ]; then
-		# Some SoCs name the CPU zone differently; accept it only when it
-		# is unambiguous (a single readable zone).
-		zone_count=0
-		for zone in /sys/class/thermal/thermal_zone*; do
-			[ -r "${zone}/temp" ] || continue
-			zone_count=$((zone_count + 1))
-			THERMAL_ZONE_DIR="${zone}"
-		done
-		[ "${zone_count}" -eq 1 ] || THERMAL_ZONE_DIR=""
-	fi
-	if [ -n "${THERMAL_ZONE_DIR}" ] && [ -r "${THERMAL_ZONE_DIR}/temp" ]; then
-		cat > "${THERMAL_WORKER}" <<'THERMAL_EOF'
+    # Second worker: thermal monitor (ADR 0018).  The CPU zone is found by
+    # its sysfs type ("cpu-thermal" on sun50i, "soc-thermal" on rk3566),
+    # since the zone index differs per SoC; thresholds are derived from the
+    # zone's trip_point_* files at worker start.  If no passive trip exists
+    # the worker falls back to critical-only ("throttle-detection only").
+    THERMAL_ZONE_DIR=""
+    for zone in /sys/class/thermal/thermal_zone*; do
+        [ -r "${zone}/temp" ] || continue
+        case "$(cat "${zone}/type" 2>/dev/null || true)" in
+            *cpu* | *soc*) THERMAL_ZONE_DIR="${zone}" ;;
+        esac
+    done
+    if [ -z "${THERMAL_ZONE_DIR}" ]; then
+        # Some SoCs name the CPU zone differently; accept it only when it
+        # is unambiguous (a single readable zone).
+        zone_count=0
+        for zone in /sys/class/thermal/thermal_zone*; do
+            [ -r "${zone}/temp" ] || continue
+            zone_count=$((zone_count + 1))
+            THERMAL_ZONE_DIR="${zone}"
+        done
+        [ "${zone_count}" -eq 1 ] || THERMAL_ZONE_DIR=""
+    fi
+    if [ -n "${THERMAL_ZONE_DIR}" ] && [ -r "${THERMAL_ZONE_DIR}/temp" ]; then
+        cat >"${THERMAL_WORKER}" <<'THERMAL_EOF'
 #!/bin/sh
 # Thermal monitor worker spawned by the logger service (ADR 0018).
 # $1 = thermal zone dir, $2 = poll interval (s).
@@ -202,40 +202,40 @@ while true; do
 	sleep "${POLL}"
 done
 THERMAL_EOF
-		chmod +x "${THERMAL_WORKER}"
-		start-stop-daemon -S -q -b -m \
-			-p "${THERMAL_PIDFILE}" \
-			-x /bin/sh -- "${THERMAL_WORKER}" "${THERMAL_ZONE_DIR}" "${THERMAL_POLL}" 2>/dev/null || true
-	fi
+        chmod +x "${THERMAL_WORKER}"
+        start-stop-daemon -S -q -b -m \
+            -p "${THERMAL_PIDFILE}" \
+            -x /bin/sh -- "${THERMAL_WORKER}" "${THERMAL_ZONE_DIR}" "${THERMAL_POLL}" 2>/dev/null || true
+    fi
 
-	sync
-	eend 0
+    sync
+    eend 0
 }
 
 minime_stop_impl() {
-	ebegin "Stopping persistent logger"
+    ebegin "Stopping persistent logger"
 
-	if [ -f "${WORKER_PIDFILE}" ]; then
-		start-stop-daemon -K -q -p "${WORKER_PIDFILE}" 2>/dev/null || true
-		rm -f "${WORKER_PIDFILE}"
-	fi
-	pkill -f 'cat /dev/kmsg' 2>/dev/null || true
-	if [ -f "${SYSLOG_PIDFILE}" ]; then
-		start-stop-daemon -K -q -p "${SYSLOG_PIDFILE}" 2>/dev/null || true
-		rm -f "${SYSLOG_PIDFILE}"
-	fi
-	if [ -f "${THERMAL_PIDFILE}" ]; then
-		start-stop-daemon -K -q -p "${THERMAL_PIDFILE}" 2>/dev/null || true
-		rm -f "${THERMAL_PIDFILE}"
-	fi
-	rm -f "${THERMAL_WORKER}" 2>/dev/null || true
+    if [ -f "${WORKER_PIDFILE}" ]; then
+        start-stop-daemon -K -q -p "${WORKER_PIDFILE}" 2>/dev/null || true
+        rm -f "${WORKER_PIDFILE}"
+    fi
+    pkill -f 'cat /dev/kmsg' 2>/dev/null || true
+    if [ -f "${SYSLOG_PIDFILE}" ]; then
+        start-stop-daemon -K -q -p "${SYSLOG_PIDFILE}" 2>/dev/null || true
+        rm -f "${SYSLOG_PIDFILE}"
+    fi
+    if [ -f "${THERMAL_PIDFILE}" ]; then
+        start-stop-daemon -K -q -p "${THERMAL_PIDFILE}" 2>/dev/null || true
+        rm -f "${THERMAL_PIDFILE}"
+    fi
+    rm -f "${THERMAL_WORKER}" 2>/dev/null || true
 
-	# Flush whatever is in the ring buffer at stop time.
-	BOOT_ID="$(get_boot_id)"
-	if [ -n "${BOOT_ID}" ] && [ -d "${LOGS_DIR}/${BOOT_ID}" ]; then
-		dmesg >>"${LOGS_DIR}/${BOOT_ID}/kernel.log" 2>/dev/null || true
-	fi
-	sync
+    # Flush whatever is in the ring buffer at stop time.
+    BOOT_ID="$(get_boot_id)"
+    if [ -n "${BOOT_ID}" ] && [ -d "${LOGS_DIR}/${BOOT_ID}" ]; then
+        dmesg >>"${LOGS_DIR}/${BOOT_ID}/kernel.log" 2>/dev/null || true
+    fi
+    sync
 
-	eend 0
+    eend 0
 }

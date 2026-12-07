@@ -5,18 +5,18 @@
 description="Mark the system card clean before shutdown"
 
 start() {
-	minime_start_impl
+    minime_start_impl
 }
 
 minime_start_impl() {
-	if [ ! -d /mnt/sdcard/.minime ]; then
-		eerror "system card is not mounted"
-		return 1
-	fi
+    if [ ! -d /mnt/sdcard/.minime ]; then
+        eerror "system card is not mounted"
+        return 1
+    fi
 
-	if ! touch /mnt/sdcard/.minime/.clean-shutdown; then
-		eerror "failed to write clean-shutdown marker"
-		return 1
-	fi
-	sync
+    if ! touch /mnt/sdcard/.minime/.clean-shutdown; then
+        eerror "failed to write clean-shutdown marker"
+        return 1
+    fi
+    sync
 }

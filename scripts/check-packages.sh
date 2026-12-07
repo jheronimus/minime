@@ -22,35 +22,35 @@ index_files=""
 n_index=0
 
 fetch_index() {
-	repo="$1"
-	tgz="${ALPINE_PKG_CACHE}/APKINDEX-${BRANCH}-${repo}-${ARCH}.tar.gz"
+    repo="$1"
+    tgz="${ALPINE_PKG_CACHE}/APKINDEX-${BRANCH}-${repo}-${ARCH}.tar.gz"
 
-	if [ "${use_cache}" -eq 1 ] && [ -f "${tgz}" ]; then
-		:
-	else
-		mkdir -p "${ALPINE_PKG_CACHE}"
-		url="${MIRROR}/${BRANCH}/${repo}/${ARCH}/APKINDEX.tar.gz"
-		if ! curl -fsSL --connect-timeout 10 --max-time 30 --retry 3 -o "${tgz}" "${url}"; then
-			echo "check-packages: WARNING: cannot fetch ${url}, skipping ${repo}" >&2
-			return 0
-		fi
-	fi
+    if [ "${use_cache}" -eq 1 ] && [ -f "${tgz}" ]; then
+        :
+    else
+        mkdir -p "${ALPINE_PKG_CACHE}"
+        url="${MIRROR}/${BRANCH}/${repo}/${ARCH}/APKINDEX.tar.gz"
+        if ! curl -fsSL --connect-timeout 10 --max-time 30 --retry 3 -o "${tgz}" "${url}"; then
+            echo "check-packages: WARNING: cannot fetch ${url}, skipping ${repo}" >&2
+            return 0
+        fi
+    fi
 
-	out="${ALPINE_PKG_CACHE}/IDX-${BRANCH}-${repo}-${ARCH}"
-	# Only APKINDEX is needed; Alpine verifies the signature.
-	tar xzf "${tgz}" -C "${ALPINE_PKG_CACHE}" APKINDEX 2>/dev/null || return 0
-	mv "${ALPINE_PKG_CACHE}/APKINDEX" "${out}"
-	index_files="${index_files} ${out}"
-	n_index=$((n_index + 1))
+    out="${ALPINE_PKG_CACHE}/IDX-${BRANCH}-${repo}-${ARCH}"
+    # Only APKINDEX is needed; Alpine verifies the signature.
+    tar xzf "${tgz}" -C "${ALPINE_PKG_CACHE}" APKINDEX 2>/dev/null || return 0
+    mv "${ALPINE_PKG_CACHE}/APKINDEX" "${out}"
+    index_files="${index_files} ${out}"
+    n_index=$((n_index + 1))
 }
 
 for repo in ${REPOS}; do
-	fetch_index "${repo}"
+    fetch_index "${repo}"
 done
 
 if [ "${n_index}" -eq 0 ]; then
-	echo "check-packages: no APKINDEX available, cannot verify packages" >&2
-	exit 1
+    echo "check-packages: no APKINDEX available, cannot verify packages" >&2
+    exit 1
 fi
 
 # One "P:<name>" record per package.
@@ -61,10 +61,10 @@ echo "check-packages: ${BRANCH}/${ARCH} repos [${REPOS}]"
 
 # Local aports packages are not in Alpine's index by design.
 local_pkgs="$(grep -h '^pkgname=' "${MINIME_ROOT}"/aports/*/APKBUILD 2>/dev/null |
-	sed 's/^pkgname=//' | grep -v '^$' | sort -u || true)"
+    sed 's/^pkgname=//' | grep -v '^$' | sort -u || true)"
 if [ -n "${local_pkgs}" ]; then
-	n_local="$(printf '%s\n' "${local_pkgs}" | grep -c . || true)"
-	echo "check-packages: ${n_local} package(s) built from our aports: $(printf '%s\n' "${local_pkgs}" | tr '\n' ' ')"
+    n_local="$(printf '%s\n' "${local_pkgs}" | grep -c . || true)"
+    echo "check-packages: ${n_local} package(s) built from our aports: $(printf '%s\n' "${local_pkgs}" | tr '\n' ' ')"
 fi
 
 # Collect the package names this project asks apk to install.
@@ -72,8 +72,8 @@ wanted=""
 
 # apk add/del lists in Dockerfiles, continuation lines and flags stripped.
 for df in "${MINIME_ROOT}"/container/Dockerfile "${MINIME_ROOT}"/aports/*/Dockerfile; do
-	[ -f "${df}" ] || continue
-	list="$(awk '
+    [ -f "${df}" ] || continue
+    list="$(awk '
 		/apk[ \t]+(add|del)/ {
 			inlist = 1
 			line = $0
@@ -89,76 +89,76 @@ for df in "${MINIME_ROOT}"/container/Dockerfile "${MINIME_ROOT}"/aports/*/Docker
 		}
 		inlist { inlist = 0 }
 	' "${df}" | tr '\n\t ' '\n' |
-		grep -v '^$' |
-		grep -v '^-' |
-		grep -v '^--' |
-		grep -v '^#' |
-		grep -v '^\\$' || true)"
-	if [ -n "${list}" ]; then
-		wanted="${wanted}
+        grep -v '^$' |
+        grep -v '^-' |
+        grep -v '^--' |
+        grep -v '^#' |
+        grep -v '^\\$' || true)"
+    if [ -n "${list}" ]; then
+        wanted="${wanted}
 ${list}"
-	fi
+    fi
 done
 
 # Rootfs package selection.
 if [ -f "${MINIME_ROOT}/packages.txt" ]; then
-	list="$(sed 's/#.*//' "${MINIME_ROOT}/packages.txt" | tr '\n\t ' '\n' | grep -v '^$' || true)"
-	if [ -n "${list}" ]; then
-		wanted="${wanted}
+    list="$(sed 's/#.*//' "${MINIME_ROOT}/packages.txt" | tr '\n\t ' '\n' | grep -v '^$' || true)"
+    if [ -n "${list}" ]; then
+        wanted="${wanted}
 ${list}"
-	fi
+    fi
 fi
 
 # makedepends/builddeps in vendored APKBUILDs.
 for apkbuild in "${MINIME_ROOT}"/aports/*/APKBUILD; do
-	[ -f "${apkbuild}" ] || continue
-	list="$(sed -n 's/^\(makedepends\|builddeps\|depends\)="\(.*\)"$/\2/p' "${apkbuild}" |
-		tr '\n\t ' '\n' | grep -v '^$' | grep -v '^!' || true)"
-	if [ -n "${list}" ]; then
-		wanted="${wanted}
+    [ -f "${apkbuild}" ] || continue
+    list="$(sed -n 's/^\(makedepends\|builddeps\|depends\)="\(.*\)"$/\2/p' "${apkbuild}" |
+        tr '\n\t ' '\n' | grep -v '^$' | grep -v '^!' || true)"
+    if [ -n "${list}" ]; then
+        wanted="${wanted}
 ${list}"
-	fi
+    fi
 done
 
 wanted="$(printf '%s\n' "${wanted}" | sed 's/[<>=~][0-9][^ ]*$//' | grep -v '^$' | sort -u || true)"
 
-	# Split Alpine-provided from locally built packages.
+# Split Alpine-provided from locally built packages.
 alpine_wanted=""
 local_wanted=""
 for pkg in ${wanted}; do
-	if printf '%s\n' "${local_pkgs}" | grep -qxF "${pkg}"; then
-		local_wanted="${local_wanted} ${pkg}"
-	else
-		alpine_wanted="${alpine_wanted} ${pkg}"
-	fi
+    if printf '%s\n' "${local_pkgs}" | grep -qxF "${pkg}"; then
+        local_wanted="${local_wanted} ${pkg}"
+    else
+        alpine_wanted="${alpine_wanted} ${pkg}"
+    fi
 done
 wanted="${alpine_wanted# }"
 
 if [ -z "${wanted}" ]; then
-	echo "check-packages: no packages found to check -- is the layout intact?" >&2
-	exit 1
+    echo "check-packages: no packages found to check -- is the layout intact?" >&2
+    exit 1
 fi
 
 echo "check-packages: checking $(printf '%s' "${alpine_wanted}" | wc -w | tr -d ' ') Alpine package names" \
-	"(+$(printf '%s' "${local_wanted}" | wc -w | tr -d ' ') from our aports)"
+    "(+$(printf '%s' "${local_wanted}" | wc -w | tr -d ' ') from our aports)"
 
 missing=""
 for pkg in ${alpine_wanted}; do
-	if ! printf '%s\n' "${available}" | grep -qxF "${pkg}"; then
-		missing="${missing}
+    if ! printf '%s\n' "${available}" | grep -qxF "${pkg}"; then
+        missing="${missing}
   ${pkg}"
-	fi
+    fi
 done
 
 n_wanted="$(printf '%s' "${alpine_wanted}" | wc -w | tr -d ' ')"
 
 if [ -n "${missing}" ]; then
-	echo "check-packages: these package names do not exist in ${BRANCH}/${ARCH}:" >&2
-	printf '%s\n' "${missing}" >&2
-	echo "" >&2
-	echo "check-packages: ${n_wanted} checked, $(printf '%s\n' "${missing}" | grep -c . || true) missing" >&2
-	echo "Check the real package name before editing the Dockerfile." >&2
-	exit 1
+    echo "check-packages: these package names do not exist in ${BRANCH}/${ARCH}:" >&2
+    printf '%s\n' "${missing}" >&2
+    echo "" >&2
+    echo "check-packages: ${n_wanted} checked, $(printf '%s\n' "${missing}" | grep -c . || true) missing" >&2
+    echo "Check the real package name before editing the Dockerfile." >&2
+    exit 1
 fi
 
 echo "check-packages: all ${n_wanted} Alpine package names exist"
