@@ -545,7 +545,6 @@ func TestScraperPersistsUnmatchedStatus(t *testing.T) {
 	if n := infoHits.Load(); n != 2 {
 		t.Errorf("info requests = %d, want 2", n)
 	}
-
 }
 
 func TestNeedsArtUsesLibraryStatus(t *testing.T) {
