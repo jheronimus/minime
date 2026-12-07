@@ -62,8 +62,6 @@ reload() {
     eend 0
 }
 
-
-
 # --- Helper functions ---
 
 log_boot() {

@@ -4,7 +4,6 @@
 
 description="D-Bus system message bus"
 
-
 pidfile="/run/dbus/dbus.pid"
 
 depend() {
