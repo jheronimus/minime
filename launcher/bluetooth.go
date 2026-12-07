@@ -3,6 +3,9 @@ package main
 import (
 	"cmp"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -64,6 +67,19 @@ type BluetoothBackend interface {
 	Disconnect(path dbus.ObjectPath) error
 	DropDevice(path dbus.ObjectPath)
 	Close() error
+}
+
+const bluetoothMount = "/var/lib/bluetooth"
+
+// mountBluetoothState mounts the boot card's BlueZ state image at its live
+// system path. BlueZ address-named paths cannot be represented in FAT32.
+func mountBluetoothState(configDir string) error {
+	img := filepath.Join(configDir, "bluetooth", "state.fs")
+	if _, err := os.Stat(img); err != nil {
+		return nil
+	}
+	_ = os.MkdirAll(bluetoothMount, 0755)
+	return exec.Command("mount", "-o", "loop,noatime", img, bluetoothMount).Run()
 }
 
 // NewBluetoothService creates a D-Bus BlueZ client on Linux or a simulator stub elsewhere.

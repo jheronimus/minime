@@ -204,8 +204,13 @@ func (m *CardManager) FormatPending() error {
 		return fmt.Errorf("no card in the second slot")
 	}
 	unmountDir(m.root)
-	if err := formatFAT32(dev); err != nil {
-		return err
+	bin, err := exec.LookPath("mkfs.vfat")
+	if err != nil {
+		bin = "/sbin/mkfs.vfat"
+	}
+	out, err := exec.Command(bin, "-F", "32", "-n", dataCardLabel, dev).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mkfs.vfat %s: %w: %s", dev, err, strings.TrimSpace(string(out)))
 	}
 	card, err := mountDataCard(dev, m.root)
 	if err != nil {

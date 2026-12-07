@@ -23,36 +23,20 @@ import (
 const (
 	updateRepo       = "jheronimus/minime"
 	updateReleaseTag = "testing"
-	updateAPIBase    = "https://api.github.com"
 )
 
-// Manifest describes the installed OS build in .minime/manifest.json.
-type Manifest struct {
-	Board        string `json:"board"`
-	Release      string `json:"release"`
-	MinimeCommit string `json:"minime_commit"`
-	Timestamp    string `json:"timestamp"`
-}
+var updateAPIBase = "https://api.github.com"
 
-// UpdateInfo describes an available testing release check result.
-type UpdateInfo struct {
-	Available   bool
-	Board       string
-	LocalCommit string
-	DownloadURL string
-	AssetSize   int64
-	UpdatedAt   time.Time
-}
-
-type githubRelease struct {
-	Assets []githubAsset `json:"assets"`
-}
-
-type githubAsset struct {
-	Name               string `json:"name"`
-	Size               int64  `json:"size"`
-	UpdatedAt          string `json:"updated_at"`
-	BrowserDownloadURL string `json:"browser_download_url"`
+// Update represents both the installed build and an available release.
+type Update struct {
+	Board        string    `json:"board"`
+	Release      string    `json:"release"`
+	MinimeCommit string    `json:"minime_commit"`
+	Timestamp    string    `json:"timestamp"`
+	Available    bool      `json:"-"`
+	DownloadURL  string    `json:"-"`
+	AssetSize    int64     `json:"-"`
+	UpdatedAt    time.Time `json:"-"`
 }
 
 // DetectBoard identifies the handheld SoC board (h700, rk3326, rk3566).
@@ -69,8 +53,11 @@ func DetectBoard(rootDir string) (string, error) {
 		return b, nil
 	}
 
-	if m, err := ReadManifest(rootDir); err == nil && m.Board != "" {
-		return m.Board, nil
+	if data, err := os.ReadFile(filepath.Join(rootDir, ".minime", "manifest.json")); err == nil {
+		var update Update
+		if json.Unmarshal(data, &update) == nil && update.Board != "" {
+			return update.Board, nil
+		}
 	}
 
 	return "", fmt.Errorf("cannot detect board (os=%s)", runtime.GOOS)
@@ -89,40 +76,23 @@ func matchBoard(s string) string {
 	}
 }
 
-// ReadManifest reads .minime/manifest.json under rootDir.
-func ReadManifest(rootDir string) (Manifest, error) {
-	var m Manifest
-	data, err := os.ReadFile(filepath.Join(rootDir, ".minime", "manifest.json"))
-	if err != nil {
-		return m, err
-	}
-	if err := json.Unmarshal(data, &m); err != nil {
-		return m, err
-	}
-	return m, nil
-}
-
-// CheckUpdate queries the GitHub testing release to see if a newer build exists.
-func CheckUpdate(ctx context.Context, rootDir string) (UpdateInfo, error) {
-	return checkUpdateWithBase(ctx, rootDir, updateAPIBase)
-}
-
-func checkUpdateWithBase(ctx context.Context, rootDir, apiBase string) (UpdateInfo, error) {
+// CheckUpdates queries the GitHub testing release to see if a newer build exists.
+func CheckUpdates(ctx context.Context, rootDir string) (Update, error) {
 	board, err := DetectBoard(rootDir)
 	if err != nil {
-		return UpdateInfo{}, err
+		return Update{}, err
 	}
 
-	local, _ := ReadManifest(rootDir)
-	info := UpdateInfo{
-		Board:       board,
-		LocalCommit: local.MinimeCommit,
+	update := Update{Board: board}
+	if data, err := os.ReadFile(filepath.Join(rootDir, ".minime", "manifest.json")); err == nil {
+		_ = json.Unmarshal(data, &update)
 	}
+	update.Board = board
 
-	url := fmt.Sprintf("%s/repos/%s/releases/tags/%s", strings.TrimRight(apiBase, "/"), updateRepo, updateReleaseTag)
+	url := fmt.Sprintf("%s/repos/%s/releases/tags/%s", strings.TrimRight(updateAPIBase, "/"), updateRepo, updateReleaseTag)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return info, err
+		return update, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "minime-updater")
@@ -132,17 +102,24 @@ func checkUpdateWithBase(ctx context.Context, rootDir, apiBase string) (UpdateIn
 	req = req.WithContext(ctx)
 	resp, err := updateHTTP.Do(req)
 	if err != nil {
-		return info, fmt.Errorf("check release: %w", err)
+		return update, fmt.Errorf("check release: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return info, fmt.Errorf("github api returned %s", resp.Status)
+		return update, fmt.Errorf("github api returned %s", resp.Status)
 	}
 
-	var rel githubRelease
+	var rel struct {
+		Assets []struct {
+			Name               string `json:"name"`
+			Size               int64  `json:"size"`
+			UpdatedAt          string `json:"updated_at"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return info, fmt.Errorf("decode release: %w", err)
+		return update, fmt.Errorf("decode release: %w", err)
 	}
 
 	wantAsset := fmt.Sprintf("minime-alpine-%s.tar.zst", board)
@@ -150,25 +127,25 @@ func checkUpdateWithBase(ctx context.Context, rootDir, apiBase string) (UpdateIn
 		if a.Name != wantAsset {
 			continue
 		}
-		info.DownloadURL = a.BrowserDownloadURL
-		info.AssetSize = a.Size
+		update.DownloadURL = a.BrowserDownloadURL
+		update.AssetSize = a.Size
 		if ts, err := time.Parse(time.RFC3339, a.UpdatedAt); err == nil {
-			info.UpdatedAt = ts
+			update.UpdatedAt = ts
 		}
 		break
 	}
-	if info.DownloadURL == "" {
-		return info, fmt.Errorf("asset %s not found in %s release", wantAsset, updateReleaseTag)
+	if update.DownloadURL == "" {
+		return update, fmt.Errorf("asset %s not found in %s release", wantAsset, updateReleaseTag)
 	}
 
-	localTime, err := time.Parse(time.RFC3339, local.Timestamp)
-	if err != nil || info.UpdatedAt.IsZero() {
-		info.Available = true
-		return info, nil
+	localTime, err := time.Parse(time.RFC3339, update.Timestamp)
+	if err != nil || update.UpdatedAt.IsZero() {
+		update.Available = true
+		return update, nil
 	}
 	// Allow 60s clock/build-upload skew after local manifest timestamp.
-	info.Available = info.UpdatedAt.After(localTime.Add(60 * time.Second))
-	return info, nil
+	update.Available = update.UpdatedAt.After(localTime.Add(60 * time.Second))
+	return update, nil
 }
 
 // updateHTTP is the shared client for GitHub release traffic; deadlines come
@@ -208,53 +185,16 @@ func updatePercent(phase string, frac float64) int {
 	}
 }
 
-// UpdateSession drives a testing-release update. The menu checks, asks for
-// confirmation and then applies; -update does both in one pass. Neither owns
-// the flow, so both report through the same progress bar.
-type UpdateSession struct {
-	rootDir string
-	info    UpdateInfo
-}
-
-// NewUpdateSession returns a session for the given app root.
-func NewUpdateSession(rootDir string) *UpdateSession {
-	return &UpdateSession{rootDir: rootDir}
-}
-
-// Check looks for a newer testing release and remembers it for Apply.
-func (s *UpdateSession) Check(ctx context.Context) (UpdateInfo, error) {
-	info, err := CheckUpdate(ctx, s.rootDir)
-	if err != nil {
-		return UpdateInfo{}, err
-	}
-	s.info = info
-	return info, nil
-}
-
-// Pending reports the release Check found, if any.
-func (s *UpdateSession) Pending() (UpdateInfo, bool) {
-	return s.info, s.info.Available
-}
-
-// Apply installs the release Check found. Rebooting belongs to the caller:
-// the menu reboots through the platform layer, the CLI after it exits the GUI.
-func (s *UpdateSession) Apply(ctx context.Context, progress func(UpdateProgress)) error {
-	if s.info.DownloadURL == "" {
-		return errors.New("no update to apply")
-	}
-	return ApplyUpdate(ctx, s.rootDir, s.info, progress)
-}
-
 // ApplyUpdate downloads the testing archive and extracts it onto rootDir.
 // Rebooting afterwards belongs to the caller (platform layer, cli).
-func ApplyUpdate(ctx context.Context, rootDir string, info UpdateInfo, progress func(UpdateProgress)) error {
+func ApplyUpdate(ctx context.Context, rootDir string, update Update, progress func(UpdateProgress)) error {
 	report := func(p UpdateProgress) {
 		if progress != nil {
 			progress(p)
 		}
 	}
 
-	if info.DownloadURL == "" {
+	if update.DownloadURL == "" {
 		return errors.New("missing update download URL")
 	}
 
@@ -262,10 +202,10 @@ func ApplyUpdate(ctx context.Context, rootDir string, info UpdateInfo, progress 
 	if err := os.MkdirAll(updateDir, 0755); err != nil {
 		return fmt.Errorf("create update dir: %w", err)
 	}
-	archivePath := filepath.Join(updateDir, fmt.Sprintf("minime-alpine-%s.tar.zst", info.Board))
+	archivePath := filepath.Join(updateDir, fmt.Sprintf("minime-alpine-%s.tar.zst", update.Board))
 
 	report(UpdateProgress{Phase: "download", Message: "Downloading update...", Percent: 0})
-	if err := downloadFile(ctx, info.DownloadURL, archivePath, info.AssetSize, report); err != nil {
+	if err := downloadFile(ctx, update.DownloadURL, archivePath, update.AssetSize, report); err != nil {
 		_ = os.Remove(archivePath)
 		return err
 	}
@@ -446,19 +386,6 @@ func (e *extractReader) Read(buf []byte) (int, error) {
 	return n, err
 }
 
-// formatFAT32 writes a fresh FAT32 filesystem labelled "roms".
-func formatFAT32(dev string) error {
-	bin, err := exec.LookPath("mkfs.vfat")
-	if err != nil {
-		bin = "/sbin/mkfs.vfat"
-	}
-	out, err := exec.Command(bin, "-F", "32", "-n", dataCardLabel, dev).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("mkfs.vfat %s: %w: %s", dev, err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
 // The settings replica: the boot card's .minime/config is the live copy, and
 // the data card keeps a mirror of it, so reflashing the boot card can restore
 // Wi-Fi, Bluetooth, the ScreenScraper account and interface preferences from
@@ -469,7 +396,6 @@ const (
 	// from another system can also carry a .minime/config, and its settings must
 	// never be applied here.
 	replicaMarker     = ".minime-data"
-	bluetoothMount    = "/var/lib/bluetooth"
 	bluetoothStateRel = "bluetooth/state.fs"
 )
 
@@ -548,49 +474,6 @@ func newestFileTime(root string) (time.Time, int, bool) {
 	return newest, count, true
 }
 
-// syncConfigTree mirrors src into dst, replacing files. BlueZ's address-named
-// state paths contain colons, so its database stays in an ext2 image on FAT32.
-// The live image is copied only when it can be unmounted, to avoid a torn copy.
-// btConfigDir is the boot card's config dir, whose state image is remounted
-// afterwards.
-func syncConfigTree(src, dst, btConfigDir string) (skipped []string, err error) {
-	btUnmounted := false
-	if isMountpoint(bluetoothMount) {
-		_ = exec.Command("umount", bluetoothMount).Run()
-		btUnmounted = !isMountpoint(bluetoothMount)
-		defer func() {
-			if btUnmounted {
-				_ = mountBluetoothState(btConfigDir)
-			}
-		}()
-	}
-	if !btUnmounted && isMountpoint(bluetoothMount) {
-		skipped = append(skipped, bluetoothStateRel)
-	}
-
-	err = filepath.WalkDir(src, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		rel, relErr := filepath.Rel(src, path)
-		if relErr != nil || rel == "." {
-			return nil
-		}
-		if !btUnmounted && rel == filepath.FromSlash(bluetoothStateRel) {
-			return nil
-		}
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0755)
-		}
-		if copyErr := copyFile(path, target); copyErr != nil {
-			return copyErr
-		}
-		return nil
-	})
-	return skipped, err
-}
-
 // copyFile replaces dst with the contents of src, restoring the source mode.
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
@@ -632,15 +515,84 @@ func copyFile(src, dst string) error {
 	return nil
 }
 
-// mountBluetoothState loop-mounts the boot card's pairing database, the same
-// way the bluetooth init script does.
-func mountBluetoothState(configDir string) error {
-	img := filepath.Join(configDir, "bluetooth", "state.fs")
-	if !fileExists(img) {
-		return nil
+// syncSettings copies the live boot-card settings onto the data card.
+func syncSettings(sys, data Card) error {
+	btUnmounted := false
+	if isMountpoint(bluetoothMount) {
+		_ = exec.Command("umount", bluetoothMount).Run()
+		btUnmounted = !isMountpoint(bluetoothMount)
 	}
-	_ = os.MkdirAll(bluetoothMount, 0755)
-	return exec.Command("mount", "-o", "loop,noatime", img, bluetoothMount).Run()
+	if btUnmounted {
+		defer func() { _ = mountBluetoothState(sys.ConfigDir()) }()
+	}
+
+	err := filepath.WalkDir(sys.ConfigDir(), func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		rel, relErr := filepath.Rel(sys.ConfigDir(), path)
+		if relErr != nil || rel == "." {
+			return nil
+		}
+		if !btUnmounted && rel == filepath.FromSlash(bluetoothStateRel) {
+			return nil
+		}
+		target := filepath.Join(data.ConfigDir(), rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		return copyFile(path, target)
+	})
+	if err != nil {
+		return err
+	}
+	if err := markReplica(data); err != nil {
+		return err
+	}
+	return markSynced(sys)
+}
+
+// restoreSettings replaces the live boot-card settings with the data-card copy.
+func restoreSettings(sys, data Card) error {
+	btUnmounted := false
+	if isMountpoint(bluetoothMount) {
+		_ = exec.Command("umount", bluetoothMount).Run()
+		btUnmounted = !isMountpoint(bluetoothMount)
+	}
+
+	err := filepath.WalkDir(data.ConfigDir(), func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		rel, relErr := filepath.Rel(data.ConfigDir(), path)
+		if relErr != nil || rel == "." {
+			return nil
+		}
+		if !btUnmounted && rel == filepath.FromSlash(bluetoothStateRel) {
+			return nil
+		}
+		target := filepath.Join(sys.ConfigDir(), rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		return copyFile(path, target)
+	})
+	if err != nil {
+		if btUnmounted {
+			_ = mountBluetoothState(sys.ConfigDir())
+		}
+		return err
+	}
+	if err := markSynced(sys); err != nil {
+		if btUnmounted {
+			_ = mountBluetoothState(sys.ConfigDir())
+		}
+		return err
+	}
+	if btUnmounted {
+		return mountBluetoothState(sys.ConfigDir())
+	}
+	return nil
 }
 
 // isReplica reports whether the data card's config is this device's mirror.
