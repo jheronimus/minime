@@ -58,7 +58,10 @@ const (
 // owns the merged BIOS view handed to the cores. Cards are inserted and
 // removed while the launcher runs, so the slot is polled rather than assumed.
 type CardManager struct {
-	mu     sync.RWMutex
+	mu sync.RWMutex
+	// op serializes slot operations: the monitor probes on its own goroutine
+	// while the UI may be formatting or mounting from a dialog.
+	op     sync.Mutex
 	system Card
 	root   string // mount point of the secondary card
 	data   *Card
@@ -125,6 +128,8 @@ func (m *CardManager) Probe() bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
+	m.op.Lock()
+	defer m.op.Unlock()
 	if time.Since(m.lastProbe) < 2*time.Second {
 		return false
 	}
@@ -197,6 +202,8 @@ func (m *CardManager) Probe() bool {
 // labelled "roms" with the standard directory layout, and mounts it. Every
 // byte on the card is lost.
 func (m *CardManager) FormatPending() error {
+	m.op.Lock()
+	defer m.op.Unlock()
 	m.mu.RLock()
 	dev := m.device
 	m.mu.RUnlock()

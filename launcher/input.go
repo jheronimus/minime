@@ -8,11 +8,33 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
+
+// InputScheme selects the button layout and menu modifier of a controller.
+// The handheld's own controls are Anbernic-style (SNES/PSX labels with a
+// dedicated Menu button). External Bluetooth pads are treated as Xbox-style,
+// but with SNES ABXY labels and no usable Menu button, so Select is the menu
+// modifier and Select+X opens the menu.
+type InputScheme int
+
+const (
+	SchemeAnbernic InputScheme = iota
+	SchemeXbox
+)
+
+// String returns a short label for logs and the menu.
+func (s InputScheme) String() string {
+	if s == SchemeXbox {
+		return "Xbox"
+	}
+	return "Anbernic"
+}
 
 // Virtual action bits above RetroPad (DeviceIDJoypadR3 = 15). ActionMenu is
 // the Menu button; volume keys are not RetroPad buttons (the Linux listener
@@ -44,7 +66,8 @@ const (
 	ShortcutBrightnessDown
 
 	// ShortcutSuspend is not a user chord: the power key and the lid switch
-	// raise it directly.
+	// raise it directly. The lid switch is handled by monitor.go, which
+	// suppresses it while HDMI is active.
 	ShortcutSuspend
 )
 
@@ -132,14 +155,15 @@ func shortcutForPress(prev, btn uint32) (Shortcut, bool) {
 
 // Linux evdev constants.
 const (
-	evKey         = 0x01
-	evSw          = 0x05
-	keyPower      = 116
-	keyVolumeUp   = 115
-	keyVolumeDown = 114
-	keyMenu       = 316
-	keyMenuAlt    = 139
-	swLid         = 0x00
+	evKey             = 0x01
+	evSw              = 0x05
+	keyPower          = 116
+	keyVolumeUp       = 115
+	keyVolumeDown     = 114
+	keyMenu           = 316
+	keyMenuAlt        = 139
+	swLid             = 0x00
+	swHeadphoneInsert = 0x02
 )
 
 type inputEvent struct {
@@ -150,36 +174,76 @@ type inputEvent struct {
 	Value int32
 }
 
-// InputService manages input from both Linux evdev devices and desktop keyboard/gamepad.
+// inputNode is one open evdev node. Nodes belonging to the same external
+// controller share a port, so its buttons, sticks and menu combine into one
+// player.
+type inputNode struct {
+	path     string
+	name     string
+	uniq     string
+	external bool
+	scheme   InputScheme
+	port     int
+
+	mask        atomic.Uint32
+	menuChorded atomic.Bool
+	// xboxModifier is set while Select is held on an Xbox-style pad.
+	xboxModifier atomic.Bool
+
+	stop      chan struct{}
+	closeOnce sync.Once
+}
+
+// InputService manages input from Linux evdev devices and the desktop
+// keyboard/gamepad. The handheld's own nodes feed player port 0; each external
+// Bluetooth gamepad is assigned its own port (1-3).
 type InputService struct {
-	buttonMask  atomic.Uint32
-	published   atomic.Uint32 // mask the app loop blessed for the emulation goroutine
-	menuChorded atomic.Bool   // the current Menu press belongs to a chord
-	prevMask    uint32        // desktop poll state, app-goroutine confined
-	events      chan ShortcutAction
-	stopCh      chan struct{}
-	closeOnce   sync.Once
-	wg          sync.WaitGroup
+	mu       sync.Mutex
+	nodes    map[string]*inputNode
+	fallback *inputNode
+	// uniqlock maps a controller's unique id to its sticky player port while
+	// it stays connected.
+	ports map[string]int
+
+	// published holds the per-port RetroPad mask for the emulation goroutine.
+	published [4]atomic.Uint32
+	prevMask  uint32 // desktop poll state, app-goroutine confined
+
+	onSwitch func(code uint16, value int32)
+
+	events    chan ShortcutAction
+	stopCh    chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
 }
 
 // NewInputService initializes device input listeners.
 func NewInputService() *InputService {
 	svc := &InputService{
-		events: make(chan ShortcutAction, 16),
-		stopCh: make(chan struct{}),
+		nodes:    make(map[string]*inputNode),
+		ports:    make(map[string]int),
+		events:   make(chan ShortcutAction, 16),
+		stopCh:   make(chan struct{}),
+		fallback: &inputNode{scheme: SchemeAnbernic},
 	}
-
 	if runtime.GOOS == "linux" {
-		if paths, err := filepath.Glob("/dev/input/event*"); err == nil {
-			for _, path := range paths {
-				svc.wg.Go(func() {
-					svc.listenDevice(path)
-				})
-			}
-		}
+		svc.Rescan()
 	}
-
 	return svc
+}
+
+// SetSwitchHandler installs the lid/headphone switch consumer. monitor.go owns
+// the policy; the input layer only reports the raw switch.
+func (is *InputService) SetSwitchHandler(fn func(code uint16, value int32)) {
+	is.mu.Lock()
+	is.onSwitch = fn
+	is.mu.Unlock()
+}
+
+func (is *InputService) switchHandler() func(uint16, int32) {
+	is.mu.Lock()
+	defer is.mu.Unlock()
+	return is.onSwitch
 }
 
 // Events returns the receive-only channel for shortcut notifications.
@@ -191,21 +255,208 @@ func (is *InputService) Events() <-chan ShortcutAction {
 func (is *InputService) Close() error {
 	is.closeOnce.Do(func() {
 		close(is.stopCh)
+		is.mu.Lock()
+		for _, n := range is.nodes {
+			n.closeOnce.Do(func() { close(n.stop) })
+		}
+		is.mu.Unlock()
 	})
 	is.wg.Wait()
 	return nil
 }
 
-// RawState returns the full button + virtual action bitmask (including ActionMenu).
-func (is *InputService) RawState() uint32 {
-	mask := is.buttonMask.Load()
+// Rescan opens input nodes that appeared since the last call. Populated by
+// monitor.go's poll so a controller paired after boot becomes usable without a
+// restart. Nodes that disappear are removed by their reader when it exits.
+func (is *InputService) Rescan() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	paths, err := filepath.Glob("/dev/input/event*")
+	if err != nil {
+		return
+	}
+	for _, path := range paths {
+		is.mu.Lock()
+		_, known := is.nodes[path]
+		is.mu.Unlock()
+		if known {
+			continue
+		}
+		is.addNode(path)
+	}
+}
 
+// addNode inspects a device node, assigns its player port and starts its
+// listener.
+func (is *InputService) addNode(path string) {
+	name := readSysInput(path, "name")
+	uniq := readSysInput(path, "uniq")
+
+	is.mu.Lock()
+	if _, known := is.nodes[path]; known {
+		is.mu.Unlock()
+		return
+	}
+	n := &inputNode{
+		path: path,
+		name: name,
+		uniq: strings.ToLower(strings.TrimSpace(uniq)),
+		stop: make(chan struct{}),
+	}
+	// External pads are Bluetooth HID devices with a unique MAC and gamepad
+	// capabilities. Everything else (the internal gpio-keys nodes, power and
+	// volume rockers, the lid switch) belongs to the handheld, port 0.
+	if n.uniq != "" && hasGamepadCapability(path) {
+		n.external = true
+		n.scheme = SchemeXbox
+		n.port = is.claimPortLocked(n.uniq)
+	}
+	is.nodes[path] = n
+	is.mu.Unlock()
+
+	is.wg.Go(func() {
+		is.listenNode(n)
+	})
+}
+
+// claimPortLocked returns the controller's existing port or the lowest free
+// external port, and records it. Must hold is.mu.
+func (is *InputService) claimPortLocked(uniq string) int {
+	if p, ok := is.ports[uniq]; ok {
+		return p
+	}
+	used := make(map[int]bool)
+	for _, other := range is.nodes {
+		if other.external {
+			used[other.port] = true
+		}
+	}
+	for p := 1; p < len(is.published); p++ {
+		if !used[p] {
+			is.ports[uniq] = p
+			return p
+		}
+	}
+	// Fifth pad: fold it into the last port rather than dropping it.
+	return len(is.published) - 1
+}
+
+// dropNode forgets a node whose device disappeared and clears its port when it
+// was that controller's last node.
+func (is *InputService) dropNode(n *inputNode) {
+	n.mask.Store(0)
+	is.mu.Lock()
+	if is.nodes[n.path] == n {
+		delete(is.nodes, n.path)
+	}
+	if n.external {
+		alive := false
+		for _, other := range is.nodes {
+			if other.external && other.uniq == n.uniq {
+				alive = true
+				break
+			}
+		}
+		if !alive {
+			delete(is.ports, n.uniq)
+		}
+	}
+	is.mu.Unlock()
+}
+
+// ExternalControllers returns the connected external gamepads grouped by port,
+// ordered by port.
+func (is *InputService) ExternalControllers() []Controller {
+	is.mu.Lock()
+	defer is.mu.Unlock()
+	byPort := make(map[int]Controller)
+	for _, n := range is.nodes {
+		if !n.external {
+			continue
+		}
+		c, ok := byPort[n.port]
+		if !ok {
+			c = Controller{Name: n.name, Port: n.port, Scheme: n.scheme, Wireless: n.uniq != ""}
+		}
+		if c.Name == "" {
+			c.Name = n.name
+		}
+		byPort[n.port] = c
+	}
+	out := make([]Controller, 0, len(byPort))
+	for _, c := range byPort {
+		out = append(out, c)
+	}
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j-1].Port > out[j].Port; j-- {
+			out[j-1], out[j] = out[j], out[j-1]
+		}
+	}
+	return out
+}
+
+// readSysInput returns one sysfs attribute of an evdev node.
+func readSysInput(path, attr string) string {
+	data, err := os.ReadFile(filepath.Join("/sys/class/input", filepath.Base(path), "device", attr))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// hasGamepadCapability reports whether the node exposes BTN_GAMEPAD (0x130) or
+// BTN_JOYSTICK (0x120). The key capability bitset is a list of 64-bit words;
+// the gamepad range lives in word 4 (bits 256-319).
+func hasGamepadCapability(path string) bool {
+	raw := readSysInput(path, filepath.Join("capabilities", "key"))
+	fields := strings.Fields(raw)
+	// sysfs prints high words first; find the word covering bits 288-319.
+	for i, f := range fields {
+		v, err := strconv.ParseUint(strings.TrimPrefix(f, "0x"), 16, 64)
+		if err != nil {
+			continue
+		}
+		// words printed high-to-low; the number of words tells the base.
+		base := (len(fields) - 1 - i) * 64
+		if base > 319 {
+			continue
+		}
+		if base <= 0x120 && 0x120 < base+64 && v&(1<<(0x120-base)) != 0 {
+			return true
+		}
+		if base <= 0x130 && 0x130 < base+64 {
+			// Any BTN_GAMEPAD bit marks the node as a pad.
+			gamepadMask := uint64(0xFFFF) << (0x130 - base)
+			if v&gamepadMask != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// RawState returns the full button + virtual action bitmask (including
+// ActionMenu) across every controller. UI navigation uses the union so any
+// connected pad can drive the launcher.
+func (is *InputService) RawState() uint32 {
+	mask := is.desktopMask() | is.fallback.mask.Load()
+	is.mu.Lock()
+	for _, n := range is.nodes {
+		mask |= n.mask.Load()
+	}
+	is.mu.Unlock()
+	return mask
+}
+
+// desktopMask reads the simulator keyboard and Ebiten gamepads.
+func (is *InputService) desktopMask() uint32 {
+	var mask uint32
 	for key, btn := range keyBinds {
 		if ebiten.IsKeyPressed(key) {
 			mask |= 1 << btn
 		}
 	}
-
 	for _, id := range ebiten.AppendGamepadIDs(nil) {
 		for padBtn, btn := range padBinds {
 			if ebiten.IsStandardGamepadButtonPressed(id, padBtn) {
@@ -213,32 +464,49 @@ func (is *InputService) RawState() uint32 {
 			}
 		}
 	}
-
 	return mask
 }
 
-// Publish snapshots the effective input mask for the emulation goroutine.
+// Publish snapshots the effective input masks for the emulation goroutine.
 // RawState reaches into Ebiten's input API, which belongs to the game thread,
 // so the app loop publishes once per frame and off-thread readers use the
 // published value.
-func (is *InputService) Publish() { is.published.Store(is.RawState()) }
+func (is *InputService) Publish() {
+	var ports [4]uint32
+	ports[0] = is.desktopMask() | is.fallback.mask.Load()
+	is.mu.Lock()
+	for _, n := range is.nodes {
+		ports[n.port] |= n.mask.Load()
+	}
+	is.mu.Unlock()
+	for i := range ports {
+		is.published[i].Store(ports[i])
+	}
+}
 
-// Snapshot returns the mask last published by the app loop.
-func (is *InputService) Snapshot() uint32 { return is.published.Load() }
+// Snapshot returns the port-0 mask last published by the app loop.
+func (is *InputService) Snapshot() uint32 { return is.published[0].Load() }
 
-// State returns the published 16-bit RetroPad button bitmask.
-// Game inputs are suppressed while ActionMenu is held so hotkey combos don't leak to the core.
-func (is *InputService) State() uint16 {
-	mask := is.Snapshot()
-	if (mask & (1 << ActionMenu)) != 0 {
+// StateForPort returns the published 16-bit RetroPad bitmask for a player
+// port. The handheld's own port suppresses game input while its Menu button is
+// held so hotkey combos don't leak to the core.
+func (is *InputService) StateForPort(port int) uint16 {
+	if port < 0 || port >= len(is.published) {
+		return 0
+	}
+	mask := is.published[port].Load()
+	if port == 0 && (mask&(1<<ActionMenu)) != 0 {
 		return 0
 	}
 	return uint16(mask)
 }
 
+// State returns the published 16-bit RetroPad button bitmask of player 1.
+func (is *InputService) State() uint16 { return is.StateForPort(0) }
+
 // Poll maintains the shortcut chord state on desktop, where Ebiten owns the
 // keyboard and gamepad input. On Linux the evdev listeners run the same table
-// through processEvent, so Poll is a no-op there.
+// through processNodeEvent, so Poll is a no-op there.
 func (is *InputService) Poll() {
 	if runtime.GOOS == "linux" {
 		return
@@ -255,7 +523,7 @@ func (is *InputService) pollMask(prev, raw uint32) uint32 {
 	if menuNow && !menuBefore {
 		// Menu pressed while another shortcut key is held is a chord
 		// modifier press, never "open the menu".
-		is.menuChorded.Store(raw&shortcutKeys != 0)
+		is.fallback.menuChorded.Store(raw&shortcutKeys != 0)
 	}
 
 	newly := raw &^ prev
@@ -266,7 +534,7 @@ func (is *InputService) pollMask(prev, raw uint32) uint32 {
 		if menuBefore {
 			// Using any button while Menu is held is a chord, so the menu
 			// must not open on release.
-			is.menuChorded.Store(true)
+			is.fallback.menuChorded.Store(true)
 		}
 		// A chord needs Menu to be held from a previous poll; keys pressed
 		// in the same poll as Menu never fire it.
@@ -275,7 +543,7 @@ func (is *InputService) pollMask(prev, raw uint32) uint32 {
 		}
 	}
 
-	if menuBefore && !menuNow && !is.menuChorded.Swap(false) {
+	if menuBefore && !menuNow && !is.fallback.menuChorded.Swap(false) {
 		is.emit(ShortcutMenu)
 	}
 	return raw
@@ -288,27 +556,30 @@ func (is *InputService) emit(ev ShortcutAction) {
 	}
 }
 
-func (is *InputService) listenDevice(path string) {
-	file, err := os.Open(path)
+func (is *InputService) listenNode(n *inputNode) {
+	file, err := os.Open(n.path)
 	if err != nil {
 		// A silent failure here quietly kills every key the device carries —
 		// e.g. a udev permission change hiding the volume rocker.
-		fmt.Fprintf(os.Stderr, "input: cannot open %s: %v\n", path, err)
+		fmt.Fprintf(os.Stderr, "input: cannot open %s: %v\n", n.path, err)
 		return
 	}
 	defer func() {
 		_ = file.Close()
+		is.dropNode(n)
 	}()
 
 	done := make(chan struct{})
 	var closeWatcher sync.WaitGroup
-	// Wait for the closer goroutine to exit before returning from listenDevice.
+	// Wait for the closer goroutine to exit before returning from listenNode.
 	defer closeWatcher.Wait()
 	defer close(done)
 
 	closeWatcher.Go(func() {
 		select {
 		case <-is.stopCh:
+			_ = file.Close()
+		case <-n.stop:
 			_ = file.Close()
 		case <-done:
 		}
@@ -318,11 +589,11 @@ func (is *InputService) listenDevice(path string) {
 	for {
 		if err := binary.Read(file, binary.LittleEndian, &ev); err != nil {
 			if hotkeyLog() && !errors.Is(err, io.EOF) {
-				fmt.Fprintf(os.Stderr, "input: %s stopped: %v\n", path, err)
+				fmt.Fprintf(os.Stderr, "input: %s stopped: %v\n", n.path, err)
 			}
 			return
 		}
-		is.processEvent(ev)
+		is.processNodeEvent(n, ev)
 	}
 }
 
@@ -333,44 +604,81 @@ var hotkeyLog = sync.OnceValue(func() bool {
 	return os.Getenv("MINIME_HOTKEY_LOG") != ""
 })
 
+// processEvent feeds the local port-0 state machine. Kept for the tests and
+// for the simulator, which has no evdev nodes.
 func (is *InputService) processEvent(ev inputEvent) {
-	if ev.Type == evSw && ev.Code == swLid && ev.Value == 1 {
-		is.emit(ShortcutSuspend)
+	is.processNodeEvent(is.fallback, ev)
+}
+
+func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
+	if ev.Type == evSw {
+		if ev.Code == swLid || ev.Code == swHeadphoneInsert {
+			if fn := is.switchHandler(); fn != nil {
+				fn(ev.Code, ev.Value)
+			} else if ev.Code == swLid && ev.Value == 1 {
+				is.emit(ShortcutSuspend)
+			}
+		}
 		return
 	}
 	if ev.Type != evKey {
 		return
 	}
 
-	if ev.Code == keyPower && ev.Value == 1 {
-		is.emit(ShortcutSuspend)
-		return
-	}
-
-	if ev.Code == keyVolumeUp || ev.Code == keyVolumeDown {
-		is.processVolumeKey(ev)
-		return
+	// Player-0-only system keys.
+	if !n.external {
+		if ev.Code == keyPower && ev.Value == 1 {
+			is.emit(ShortcutSuspend)
+			return
+		}
+		if ev.Code == keyVolumeUp || ev.Code == keyVolumeDown {
+			is.processVolumeKey(n, ev)
+			return
+		}
 	}
 
 	// Joypad buttons and virtual Menu key (ignore repeat events ev.Value == 2).
 	if ev.Value > 1 {
 		return
 	}
-	btn, ok := evdevBinds[ev.Code]
+	btn, ok := evdevBind(n.scheme, ev.Code)
 	if !ok {
 		return
 	}
 
-	prev := is.buttonMask.Load()
+	if n.external && n.scheme == SchemeXbox {
+		if btn == DeviceIDJoypadSelect {
+			// Select never opens the menu by itself: it is the modifier that
+			// replaces the missing Menu button.
+			if ev.Value == 1 {
+				n.xboxModifier.Store(true)
+				n.mask.Or(1 << btn)
+			} else {
+				n.xboxModifier.Store(false)
+				n.mask.And(^(1 << btn))
+			}
+			return
+		}
+		if n.xboxModifier.Load() && ev.Value == 1 {
+			if btn == DeviceIDJoypadX {
+				// Select+X is this scheme's "open menu".
+				is.emit(ShortcutMenu)
+			} else if s, ok := shortcutForPress(1<<ActionMenu, 1<<btn); ok {
+				is.emit(s.Action)
+			}
+		}
+	}
+
+	prev := n.mask.Load()
 	if ev.Value == 1 {
 		if btn == ActionMenu {
 			// A Menu press starts a fresh chord unless another shortcut key
 			// is already held: then it is a chord modifier press.
-			is.menuChorded.Store(prev&shortcutKeys != 0)
+			n.menuChorded.Store(prev&shortcutKeys != 0)
 		} else if prev&(1<<ActionMenu) != 0 {
 			// Any button used while Menu is held is a chord, so the menu
 			// must not open on release. Matching chords fire their action.
-			is.menuChorded.Store(true)
+			n.menuChorded.Store(true)
 			if s, ok := shortcutForPress(prev, 1<<btn); ok {
 				if hotkeyLog() {
 					fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d -> %s\n", ev.Code, ev.Value, s.Label)
@@ -378,12 +686,12 @@ func (is *InputService) processEvent(ev inputEvent) {
 				is.emit(s.Action)
 			}
 		}
-		is.buttonMask.Or(1 << btn)
+		n.mask.Or(1 << btn)
 		return
 	}
 
-	is.buttonMask.And(^(1 << btn))
-	if btn == ActionMenu && !is.menuChorded.Swap(false) {
+	n.mask.And(^(1 << btn))
+	if btn == ActionMenu && !n.menuChorded.Swap(false) {
 		if hotkeyLog() {
 			fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d -> Menu\n", ev.Code, ev.Value)
 		}
@@ -394,7 +702,7 @@ func (is *InputService) processEvent(ev inputEvent) {
 // processVolumeKey maps the volume rocker to its standalone volume action and
 // to its Menu+Volume brightness chord, tracking the virtual volume bit so the
 // chord matcher sees the key as held.
-func (is *InputService) processVolumeKey(ev inputEvent) {
+func (is *InputService) processVolumeKey(n *inputNode, ev inputEvent) {
 	bit := uint32(1) << ActionVolumeUp
 	action, chord := ShortcutVolumeUp, ShortcutBrightnessUp
 	if ev.Code == keyVolumeDown {
@@ -404,13 +712,13 @@ func (is *InputService) processVolumeKey(ev inputEvent) {
 
 	switch ev.Value {
 	case 0:
-		is.buttonMask.And(^bit)
+		n.mask.And(^bit)
 	case 1:
-		menu := is.buttonMask.Load()&(1<<ActionMenu) != 0
-		is.buttonMask.Or(bit)
+		menu := n.mask.Load()&(1<<ActionMenu) != 0
+		n.mask.Or(bit)
 		fired := action
 		if menu {
-			is.menuChorded.Store(true)
+			n.menuChorded.Store(true)
 			fired = chord
 		}
 		if hotkeyLog() {
@@ -421,10 +729,25 @@ func (is *InputService) processVolumeKey(ev inputEvent) {
 	default:
 		// Key repeat keeps a standalone volume hold moving, but never repeats
 		// the brightness chord.
-		if is.buttonMask.Load()&(1<<ActionMenu) == 0 {
+		if n.mask.Load()&(1<<ActionMenu) == 0 {
 			is.emit(action)
 		}
 	}
+}
+
+// evdevBind maps an evdev key code to a RetroPad bit for the controller's
+// scheme. The built-in Anbernic controls, like the original handhelds, label
+// face buttons by letter; external pads are treated as Xbox-style with SNES
+// labels, where the left face button is Y and the top one is X.
+func evdevBind(scheme InputScheme, code uint16) (uint32, bool) {
+	if scheme == SchemeXbox {
+		if btn, ok := evdevBindsXbox[code]; ok {
+			return btn, true
+		}
+		return 0, false
+	}
+	btn, ok := evdevBinds[code]
+	return btn, ok
 }
 
 var evdevBinds = map[uint16]uint32{
@@ -443,6 +766,27 @@ var evdevBinds = map[uint16]uint32{
 	312:     DeviceIDJoypadL2,                   // BTN_TL2
 	313:     DeviceIDJoypadR2,                   // BTN_TR2
 	keyMenu: ActionMenu, keyMenuAlt: ActionMenu, // BTN_MODE, KEY_MENU
+}
+
+// evdevBindsXbox is the external-pad table: positional RetroPad mapping for a
+// pad with SNES ABXY labels. BTN_MODE (the guide button) still opens the menu
+// when the pad has one, but Select+X is the guaranteed path.
+var evdevBindsXbox = map[uint16]uint32{
+	544:     DeviceIDJoypadUp,
+	545:     DeviceIDJoypadDown,
+	546:     DeviceIDJoypadLeft,
+	547:     DeviceIDJoypadRight,
+	305:     DeviceIDJoypadA, // right face, label A
+	304:     DeviceIDJoypadB, // bottom face, label B
+	307:     DeviceIDJoypadX, // top face, label X
+	308:     DeviceIDJoypadY, // left face, label Y
+	315:     DeviceIDJoypadStart,
+	314:     DeviceIDJoypadSelect,
+	310:     DeviceIDJoypadL,
+	311:     DeviceIDJoypadR,
+	312:     DeviceIDJoypadL2,
+	313:     DeviceIDJoypadR2,
+	keyMenu: ActionMenu,
 }
 
 var keyBinds = map[ebiten.Key]uint32{

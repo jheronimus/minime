@@ -48,6 +48,7 @@ type GameSession struct {
 	renderer     FrameRenderer
 	frame        *FrameController
 
+	audio       *AudioService
 	audioBuf    *AudioBuffer
 	audioPlayer *oto.Player
 	videoConv   VideoConverter
@@ -69,9 +70,10 @@ type GameSession struct {
 	coreDone chan struct{}
 	running  bool
 
-	// inputState is latched once per core frame by the core's input poll so
-	// button queries are a shift instead of a device scan.
-	inputState uint16
+	// inputStates are latched once per core frame by the core's input poll so
+	// button queries are a shift instead of a device scan. Index is the
+	// libretro player port (built-in pad 0, external pads 1-3).
+	inputStates [4]uint16
 
 	// Core options. coreOptions holds current values and is the single source
 	// of truth served to the core; optionDefs/optionHidden mirror the
@@ -176,6 +178,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		core:             core,
 		platform:         cfg.Platform,
 		input:            cfg.Input,
+		audio:            cfg.Audio,
 		audioBuf:         NewAudioBuffer(),
 		saveDir:          cfg.SaveDir,
 		tempDir:          tempDir,
@@ -337,22 +340,24 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			return
 		}
 		start := s.prof.now()
-		s.inputState = s.input.State()
+		for port := range s.inputStates {
+			s.inputStates[port] = s.input.StateForPort(port)
+		}
 		s.prof.record(&s.prof.input, start)
 	})
 	core.SetInputState(func(port uint, device uint32, index, id uint) int16 {
-		if s.input == nil || port != 0 || device != DeviceJoypad {
+		if s.input == nil || port >= uint(len(s.inputStates)) || device != DeviceJoypad {
 			return 0
 		}
 		// Cores that know the frontend supports bitmasks ask for all 16 buttons
 		// in one query instead of one callback per button.
 		if id == uint(DeviceIDJoypadMask) {
-			return int16(s.inputState)
+			return int16(s.inputStates[port])
 		}
 		if id > 15 {
 			return 0
 		}
-		if (s.inputState & (1 << id)) != 0 {
+		if (s.inputStates[port] & (1 << id)) != 0 {
 			return 1
 		}
 		return 0
@@ -360,7 +365,10 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 
 	core.Init()
 	initCalled = true
-	core.SetControllerPortDevice(0, DeviceJoypad)
+	// Every port is a joypad; disconnected pads simply report no buttons.
+	for port := range s.inputStates {
+		core.SetControllerPortDevice(uint(port), DeviceJoypad)
+	}
 
 	gi := GameInfo{
 		Path: entryPath,
@@ -544,6 +552,22 @@ func (s *GameSession) PauseAudio() {
 // ResumeAudio resumes playback; the counterpart of PauseAudio.
 func (s *GameSession) ResumeAudio() {
 	if s.audioPlayer != nil {
+		s.audioPlayer.Play()
+	}
+}
+
+// RebindAudio recreates the player after the ALSA default PCM changed (the
+// devices service re-opens the shared context on a Bluetooth or HDMI route).
+// The ring buffer survives, so the new player resumes the same stream.
+func (s *GameSession) RebindAudio() {
+	if s.audio == nil {
+		return
+	}
+	if s.audioPlayer != nil {
+		s.audioPlayer.PauseAndStopReading()
+	}
+	s.audioPlayer = s.audio.NewPlayer(s.audioBuf)
+	if s.audioPlayer != nil && s.running {
 		s.audioPlayer.Play()
 	}
 }
