@@ -89,11 +89,13 @@ func (g GameEntry) RomsDir() string { return filepath.Join(g.Root, "roms") }
 func (g GameEntry) SaveDir() string { return filepath.Join(g.Root, "saves") }
 
 // LaunchRequest is emitted when the user selects a game to run. Root is the
-// card the ROM lives on; its saves and screenshots belong to that card.
+// card the ROM lives on; its saves and screenshots belong to that card. Title
+// is the clean display name from the browser, not the ROM filename.
 type LaunchRequest struct {
 	CorePath string
 	ROMPath  string
 	Root     string
+	Title    string
 }
 
 // EnsureDirs creates roms/<system>, bios, and saves directories if missing.
@@ -604,7 +606,7 @@ func (b *Browser) Update() *LaunchRequest {
 			root := b.picking.Root
 			b.picking = nil
 			_ = SaveVersion(filepath.Join(root, "roms"), sys, title, v.RelPath)
-			return b.buildLaunch(sys, v.Path, root)
+			return b.buildLaunch(sys, v.Path, root, title)
 		}
 		return nil
 	}
@@ -643,13 +645,13 @@ func (b *Browser) Update() *LaunchRequest {
 
 	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
 		if len(g.Versions) == 1 {
-			return b.buildLaunch(g.System, g.Versions[0].Path, g.Root)
+			return b.buildLaunch(g.System, g.Versions[0].Path, g.Root, g.Title)
 		}
 		saved := LoadVersions(g.RomsDir(), g.System)[g.Title]
 		if saved != "" {
 			for _, v := range g.Versions {
 				if v.RelPath == saved {
-					return b.buildLaunch(g.System, v.Path, g.Root)
+					return b.buildLaunch(g.System, v.Path, g.Root, g.Title)
 				}
 			}
 		}
@@ -677,7 +679,7 @@ func (b *Browser) openPicker(g GameEntry) {
 	}
 }
 
-func (b *Browser) buildLaunch(system, romPath, root string) *LaunchRequest {
+func (b *Browser) buildLaunch(system, romPath, root, title string) *LaunchRequest {
 	corePath, err := ResolveCorePath(system)
 	if err != nil {
 		b.status = err.Error()
@@ -688,6 +690,7 @@ func (b *Browser) buildLaunch(system, romPath, root string) *LaunchRequest {
 		CorePath: corePath,
 		ROMPath:  romPath,
 		Root:     root,
+		Title:    title,
 	}
 }
 

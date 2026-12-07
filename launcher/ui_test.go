@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -416,5 +417,25 @@ func TestWrapText(t *testing.T) {
 				t.Fatalf("wrapText(%q, %.0f) = %q, want %q", tc.in, tc.maxW, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEllipsizeText(t *testing.T) {
+	const size, weight = textTitle + 6, weightBold
+	short := "Zelda"
+	if got := ellipsizeText(short, 1000, size, weight); got != short {
+		t.Fatalf("short title changed: %q", got)
+	}
+
+	long := "The Legend of Zelda: Link's Awakening DX"
+	got := ellipsizeText(long, 120, size, weight)
+	if got == long {
+		t.Fatal("long title was not shortened")
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Fatalf("shortened title %q lacks an ellipsis", got)
+	}
+	if w := textWidth(got, size, weight); w > 120 {
+		t.Fatalf("shortened title is %.1f wide, want <= 120", w)
 	}
 }

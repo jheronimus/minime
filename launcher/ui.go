@@ -52,6 +52,8 @@ type Theme struct {
 
 	// The full-screen menu replaces the card with text over a dimmed frame,
 	// like MinUI and Allium; these are its backdrop and foreground colors.
+	// They follow the palette: off-white with dark text in Light, near-black
+	// with light text in Dark.
 	menuScrim     color.RGBA
 	menuText      color.RGBA
 	menuTextMuted color.RGBA
@@ -73,9 +75,9 @@ var (
 		scrim:        color.RGBA{0x18, 0x16, 0x14, 0x7E},
 		shadow:       color.RGBA{0x17, 0x18, 0x1C, 0x30},
 
-		menuScrim:     color.RGBA{0x12, 0x10, 0x0D, 0xC4},
-		menuText:      color.RGBA{0xF7, 0xF4, 0xEC, 0xFF},
-		menuTextMuted: color.RGBA{0xC2, 0xBC, 0xAE, 0xFF},
+		menuScrim:     color.RGBA{0xED, 0xEB, 0xE4, 0xEE},
+		menuText:      color.RGBA{0x17, 0x18, 0x1C, 0xFF},
+		menuTextMuted: color.RGBA{0x87, 0x8E, 0x98, 0xFF},
 	}
 	darkTheme = Theme{
 		bg:           color.RGBA{0x14, 0x14, 0x12, 0xFF},
@@ -89,7 +91,7 @@ var (
 		scrim:        color.RGBA{0x00, 0x00, 0x00, 0x8C},
 		shadow:       color.RGBA{0x00, 0x00, 0x00, 0x3C},
 
-		menuScrim:     color.RGBA{0x00, 0x00, 0x00, 0xD2},
+		menuScrim:     color.RGBA{0x14, 0x14, 0x12, 0xEE},
 		menuText:      color.RGBA{0xF0, 0xEE, 0xE4, 0xFF},
 		menuTextMuted: color.RGBA{0x9B, 0x98, 0x8C, 0xFF},
 	}
@@ -221,6 +223,25 @@ func drawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
 // text in a boxH tall band starting at y.
 func vcenterY(y, boxH int, size, weight float64) int {
 	return y + (boxH-int(textHeight("Ay", size, weight)))/2
+}
+
+// ellipsizeText shortens s to fit maxW on one line, ending with an ellipsis
+// when text had to be dropped.
+func ellipsizeText(s string, maxW, size, weight float64) string {
+	if maxW <= 0 || textWidth(s, size, weight) <= maxW {
+		return s
+	}
+	const ell = "…"
+	ellW := textWidth(ell, size, weight)
+	runes := []rune(s)
+	for len(runes) > 0 {
+		runes = runes[:len(runes)-1]
+		cand := strings.TrimRight(string(runes), " ")
+		if textWidth(cand, size, weight)+ellW <= maxW {
+			return cand + ell
+		}
+	}
+	return ell
 }
 
 // wrapText splits s into lines that each fit within maxW according to measure.
@@ -1166,7 +1187,7 @@ type StatusBar struct {
 	Battery   int // percent; negative hides
 	Charging  bool
 	Time      string
-	OnScrim   bool // drawn over the dark menu scrim: use light indicators
+	OnScrim   bool // drawn over the menu backdrop: use its foreground colors
 }
 
 // drawStatusBar draws the indicators right-aligned along the top edge,
@@ -1180,12 +1201,12 @@ func drawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
 	right := w - margin
 	band := iconSize + 8
 
-	// The menu dims the launcher under a dark scrim; the light theme's
-	// charcoal indicators would vanish there, so flip them to the on-accent
-	// (white) foreground while the menu is open.
+	// The menu backdrop follows the palette, so the tray uses the menu's
+	// foreground colors: dark indicators on the off-white Light backdrop and
+	// light ones on the near-black Dark backdrop.
 	fg, pctColor := theme.text, theme.textMuted
 	if s.OnScrim {
-		fg, pctColor = theme.onAccent, theme.onAccent
+		fg, pctColor = theme.menuText, theme.menuTextMuted
 	}
 
 	if s.Time != "" {
@@ -1224,8 +1245,8 @@ func drawKeyHints(dst *ebiten.Image, x, y int, hints []KeyHint) {
 	drawKeyHintsStyle(dst, x, y, hints, false)
 }
 
-// drawKeyHintsOnScrim draws the hint row for the full-screen menu: light
-// labels and light button badges over the dimmed frame.
+// drawKeyHintsOnScrim draws the hint row for the full-screen menu: labels in
+// the palette's muted foreground and badges in its text color.
 func drawKeyHintsOnScrim(dst *ebiten.Image, x, y int, hints []KeyHint) {
 	drawKeyHintsStyle(dst, x, y, hints, true)
 }
@@ -1260,7 +1281,8 @@ func drawKeyBadgeStyle(dst *ebiten.Image, x, y int, badge string, onScrim bool) 
 	}
 	fill, glyph := theme.text, theme.onAccent
 	if onScrim {
-		// Light badge, dark glyph: the reference menus' button chips.
+		// Badge in the menu foreground, glyph in the backdrop: the reference
+		// menus' button chips, inverted automatically by the palette.
 		fill, glyph = theme.menuText, theme.bg
 	}
 	drawSurface(dst, image.Rect(x, y, x+w, y+badgeH), SurfaceOptions{Radius: radiusPill, Fill: fill})
