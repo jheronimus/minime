@@ -40,8 +40,14 @@ type app struct {
 	dialog           *cardDialog
 	cardPrompted     bool
 	settingsChecked  bool
-	lastCardCheck    time.Time
 	firstFrameLogged bool
+
+	// monitor is the single hardware event listener (cards, audio, controllers,
+	// Wi-Fi, Bluetooth, HDMI, lid).
+	monitor *MonitorService
+	// uiCanvas is the 640x480 logical launcher/menu surface blitted over the
+	// HDMI frame so the whole UI scales with the TV output.
+	uiCanvas *ebiten.Image
 
 	// paused reports whether the pause shortcut froze the session (the menu's
 	// pause is separate).
@@ -49,9 +55,6 @@ type app struct {
 
 	// stop is cancelled when the service asks the process to shut down.
 	stop context.Context
-
-	// Bluetooth toast: last observed count of connected devices.
-	btConnected int
 }
 
 var bootProfileStart = time.Now()
@@ -255,20 +258,185 @@ func (a *app) pollGlobalHotkeys() {
 					a.takeScreenshot()
 				}
 			case ShortcutSuspend:
-				if a.platform != nil {
-					if a.session != nil {
-						a.session.PauseAudio()
-					}
-					_ = a.platform.Suspend()
-					if a.session != nil {
-						a.session.ResumeAudio()
-					}
-				}
+				a.suspend()
 			}
 		default:
 			return
 		}
 	}
+}
+
+// suspend freezes playback around the hardware suspend call.
+func (a *app) suspend() {
+	if a.platform == nil {
+		return
+	}
+	if a.session != nil {
+		a.session.PauseAudio()
+	}
+	_ = a.platform.Suspend()
+	if a.session != nil {
+		a.session.ResumeAudio()
+	}
+}
+
+// pollMonitor drains the hotplug channel and applies each transition.
+func (a *app) pollMonitor() {
+	if a.monitor == nil {
+		return
+	}
+	for {
+		select {
+		case ev := <-a.monitor.Events():
+			a.handleMonitorEvent(ev)
+		default:
+			return
+		}
+	}
+}
+
+func (a *app) handleMonitorEvent(ev MonitorEvent) {
+	switch ev.Kind {
+	case EventHDMIConnected:
+		a.setHDMIMode(true)
+		a.osd.show(NoticeOptions{
+			Icon:      IconCheck,
+			Title:     "HDMI Connected",
+			Subtitle:  "720p · Internal screen off",
+			Placement: noticeTopLeft,
+		})
+	case EventHDMIDisconnected:
+		a.setHDMIMode(false)
+		a.osd.show(NoticeOptions{
+			Title:     "HDMI Disconnected",
+			Placement: noticeTopLeft,
+		})
+	case EventAudioRouteChanged:
+		if ev.AudioReopened && a.session != nil {
+			a.session.RebindAudio()
+		}
+		a.osd.show(NoticeOptions{
+			Icon:      IconVolume,
+			Title:     "Audio Output",
+			Subtitle:  ev.Route.String(),
+			Placement: noticeTopLeft,
+		})
+	case EventControllerConnected:
+		a.osd.show(NoticeOptions{
+			Icon:      IconBluetoothConnected,
+			Tint:      noticeNeutral,
+			Title:     "Controller Connected",
+			Subtitle:  fmt.Sprintf("%s · Player %d", ev.Controller.Name, ev.Controller.Port+1),
+			Placement: noticeTopLeft,
+		})
+	case EventControllerDisconnected:
+		a.osd.show(NoticeOptions{
+			Icon:      IconBluetoothOff,
+			Tint:      noticeNeutral,
+			Title:     "Controller Disconnected",
+			Subtitle:  ev.Controller.Name,
+			Placement: noticeTopLeft,
+		})
+	case EventLidClosed:
+		// A closed lid means sleep only when the handheld screen is still the
+		// display; on HDMI the device keeps running on the TV.
+		if a.monitor != nil && !a.monitor.State().HDMI {
+			a.suspend()
+		}
+	case EventSDCardMounted:
+		a.applyCardChange()
+		a.osd.show(NoticeOptions{
+			Icon:      IconCheck,
+			Title:     "SD Card Mounted",
+			Subtitle:  ev.Device,
+			Placement: noticeTopLeft,
+		})
+		// A card can carry newer settings; reconcile once per insertion.
+		a.checkSettingsReplica()
+	case EventSDCardRemoved:
+		a.applyCardChange()
+		a.osd.show(NoticeOptions{
+			Title:     "SD Card Removed",
+			Placement: noticeTopLeft,
+		})
+	case EventSDCardNeedsFormat:
+		if !a.cardPrompted {
+			a.raiseFormatPrompt(ev.Device)
+		}
+	case EventWiFiConnected:
+		a.osd.show(NoticeOptions{
+			Icon:      IconWifi,
+			Title:     "Wi-Fi Connected",
+			Subtitle:  ev.SSID,
+			Placement: noticeTopLeft,
+		})
+	case EventWiFiDisconnected:
+		a.osd.show(NoticeOptions{
+			Icon:      IconWifiOff,
+			Title:     "Wi-Fi Disconnected",
+			Subtitle:  ev.SSID,
+			Placement: noticeTopLeft,
+		})
+	case EventBTDeviceConnected:
+		// Gamepads already get a controller toast with their player port.
+		if ev.BTKind == BTKindGamepad {
+			return
+		}
+		a.osd.show(NoticeOptions{
+			Icon:      IconBluetoothConnected,
+			Tint:      noticeNeutral,
+			Title:     "Bluetooth Connected",
+			Subtitle:  fmt.Sprintf("%s · %s", ev.Name, ev.BTKind.String()),
+			Placement: noticeTopLeft,
+		})
+	case EventBTDeviceDisconnected:
+		if ev.BTKind == BTKindGamepad {
+			return
+		}
+		a.osd.show(NoticeOptions{
+			Icon:      IconBluetoothOff,
+			Tint:      noticeNeutral,
+			Title:     "Bluetooth Disconnected",
+			Subtitle:  ev.Name,
+			Placement: noticeTopLeft,
+		})
+	}
+}
+
+// applyCardChange refreshes the browser library and per-card save layout after
+// the second slot changes.
+func (a *app) applyCardChange() {
+	if a.cards == nil {
+		return
+	}
+	if a.browser != nil {
+		a.browser.SetRoots(a.cards.RomDirs())
+	}
+	for _, card := range a.cards.Cards() {
+		migrateSavestateLayout(card.SaveDir())
+	}
+	a.cardPrompted = false
+	a.settingsChecked = false
+}
+
+// setHDMIMode switches the launcher between the handheld layout and the
+// scaled TV layout and asks the window for 720p output.
+func (a *app) setHDMIMode(on bool) {
+	if a.browser != nil {
+		a.browser.SetHDMIMode(on)
+	}
+	if on {
+		ebiten.SetWindowSize(hdmiWidth, hdmiHeight)
+		return
+	}
+	w, h := defaultWidth, defaultHeight
+	if a.platform != nil {
+		st := a.platform.State()
+		if st.DisplayWidth > 0 && st.DisplayHeight > 0 {
+			w, h = st.DisplayWidth, st.DisplayHeight
+		}
+	}
+	ebiten.SetWindowSize(w, h)
 }
 
 // gameplayActive reports whether in-game shortcuts should act: a session is
@@ -387,33 +555,6 @@ func (a *app) takeScreenshot() {
 	})
 }
 
-// pollBluetoothToast raises the "Bluetooth Connected" toast (mockup 04,
-// system) when a device newly connects. bt.State() is a cached snapshot, so
-// the per-tick poll is cheap.
-func (a *app) pollBluetoothToast() {
-	if a.menu == nil || a.menu.bt == nil {
-		return
-	}
-	connected := 0
-	var subtitle string
-	for _, d := range a.menu.bt.State().Devices {
-		if d.Connected {
-			connected++
-			subtitle = fmt.Sprintf("%s · %s", d.Name, d.Kind.String())
-		}
-	}
-	if connected > a.btConnected {
-		a.osd.show(NoticeOptions{
-			Icon:      IconBluetooth,
-			Tint:      noticeNeutral,
-			Title:     "Bluetooth Connected",
-			Subtitle:  subtitle,
-			Placement: noticeTopLeft,
-		})
-	}
-	a.btConnected = connected
-}
-
 func (a *app) Update() error {
 	var prof *frameProfiler
 	if a.session != nil {
@@ -457,8 +598,11 @@ func (a *app) update() error {
 	} else {
 		a.pollGlobalHotkeys()
 	}
-	a.pollBluetoothToast()
-	a.cardTick()
+	if a.monitor != nil {
+		// SD work pauses while a game, splash or card dialog owns the slot.
+		a.monitor.SetCardPolling(a.session == nil && a.splash == nil && a.dialog == nil)
+	}
+	a.pollMonitor()
 	if a.dialog != nil {
 		a.updateCardDialog()
 		return nil
@@ -551,38 +695,71 @@ func (a *app) Draw(screen *ebiten.Image) {
 		return
 	}
 
+	if a.monitor != nil && a.monitor.State().HDMI && a.drawHDMI(screen) {
+		return
+	}
+
 	// Base screen: the paused/running game, else the launcher carousel.
 	if a.session != nil {
 		a.session.Draw(screen)
 	} else {
 		a.browser.Draw(screen)
 	}
+	a.drawOverlays(screen, a.session == nil)
+}
 
+// drawHDMI presents the launcher and menu through a 640x480 logical canvas
+// scaled to the TV output. Gameplay frames go straight to the screen so cores
+// keep their native resolution; the canvas then only carries overlays.
+func (a *app) drawHDMI(screen *ebiten.Image) bool {
+	if a.uiCanvas == nil {
+		a.uiCanvas = ebiten.NewImage(defaultWidth, defaultHeight)
+	}
+	browserBase := a.session == nil
+	if browserBase {
+		a.browser.Draw(a.uiCanvas)
+	} else {
+		a.session.Draw(screen)
+		a.uiCanvas.Clear()
+	}
+	a.drawOverlays(a.uiCanvas, browserBase)
+
+	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
+	scale, ox, oy := fitRect(defaultWidth, defaultHeight, w, h)
+	opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+	opts.GeoM.Scale(scale, scale)
+	opts.GeoM.Translate(float64(ox), float64(oy))
+	screen.DrawImage(a.uiCanvas, opts)
+	return true
+}
+
+// drawOverlays renders everything above the base screen: pause label, resume
+// prompt, menu, launcher chrome, FPS readout, card dialog and OSD.
+func (a *app) drawOverlays(dst *ebiten.Image, browserBase bool) {
 	// The pause shortcut freezes the game under a small label; the menu has
 	// its own paused card, so only draw this while no overlay is open.
 	if a.paused && (a.menu == nil || !a.menu.IsOpen()) {
-		drawText(screen, "Paused", 24, 24, TextOptions{Size: textBody, Weight: weightSemiBold})
+		drawText(dst, "Paused", 24, 24, TextOptions{Size: textBody, Weight: weightSemiBold})
 	}
 
-	// Overlays: resume prompt and menu float over the dimmed base.
 	if a.prompt != nil {
-		a.drawPrompt(screen)
+		a.drawPrompt(dst)
 	}
 	if a.menu != nil && a.menu.IsOpen() {
-		a.menu.Draw(screen)
+		a.menu.Draw(dst)
 	}
 
 	// Launcher chrome: status bar on every launcher-context screen, and over
 	// the full-screen in-game menu so the tray stays put there too.
-	if a.session == nil || (a.menu != nil && a.menu.IsOpen()) {
-		a.drawLauncherChrome(screen)
+	if browserBase || (a.menu != nil && a.menu.IsOpen()) {
+		a.drawLauncherChrome(dst)
 	}
 
 	if a.showFPS {
-		drawFPSOverlay(screen)
+		drawFPSOverlay(dst)
 	}
-	a.drawCardDialog(screen)
-	a.osd.draw(screen)
+	a.drawCardDialog(dst)
+	a.osd.draw(dst)
 }
 
 // drawLauncherChrome renders the launcher status bar (mockup 01): Wi-Fi,
@@ -801,6 +978,7 @@ func main() {
 		browser *Browser
 		scraper *Scraper
 		menu    *Menu
+		monitor *MonitorService
 	)
 
 	initServices := func() {
@@ -821,6 +999,10 @@ func main() {
 
 		input = NewInputService()
 
+		// devices owns everything that happens when a peripheral appears or
+		// disappears: audio route, controller ports, HDMI mode and lid policy.
+		monitor = NewMonitorService(platform, input, wifi, bt, cards, ready.audio)
+
 		browser = NewBrowser(cards.RomDirs()[0], input)
 		browser.SetRoots(cards.RomDirs())
 		scraper = NewScraper(settings, wifi, cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
@@ -828,6 +1010,7 @@ func main() {
 
 		menu = NewMenu(platform, input, wifi, bt)
 		menu.BindAccounts(settings, scraper)
+		menu.SetMonitor(monitor)
 		menu.SetSounds(ready.sfx)
 		bootProfile("background.init.done")
 	}
@@ -857,6 +1040,9 @@ func main() {
 		}
 		if browser != nil {
 			_ = browser.Close()
+		}
+		if monitor != nil {
+			_ = monitor.Close()
 		}
 		if input != nil {
 			_ = input.Close()
@@ -891,6 +1077,7 @@ func main() {
 		splash:   splash,
 		stop:     stop,
 		cards:    cards,
+		monitor:  monitor,
 	}
 	defer func() {
 		if a.splash != nil {
@@ -898,6 +1085,12 @@ func main() {
 		}
 		a.closeSession()
 	}()
+
+	// Booting with HDMI already attached skips the hotplug event, so apply the
+	// TV layout before the first frame.
+	if monitor != nil && monitor.State().HDMI {
+		a.setHDMIMode(true)
+	}
 
 	// MINIME_LAUNCH_SYSTEM/MINIME_LAUNCH_ROM boot straight into a game for
 	// on-device profiling and smoke tests, MINIME_LAUNCH_SLOT resumes a savestate

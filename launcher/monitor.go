@@ -1,0 +1,697 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// monitor.go is the launcher's single hardware event listener. One poll loop
+// watches every hotpluggable surface — SD cards, the 3.5mm jack, Bluetooth
+// devices, Wi-Fi connectivity, HDMI and the lid — and dispatches transitions to
+// main.go. Subsystems only expose state: cardui/bluetooth/wifi do not decide
+// what happens when something connects, and the audio route is owned here.
+
+// AudioRoute is the active audio output. Wired headphones outrank Bluetooth,
+// which outranks HDMI; the onboard speakers are the fallback.
+type AudioRoute int
+
+const (
+	AudioRouteSpeakers AudioRoute = iota
+	AudioRouteHeadphones
+	AudioRouteBluetooth
+	AudioRouteHDMI
+)
+
+// String returns a short label for logs and notices.
+func (r AudioRoute) String() string {
+	switch r {
+	case AudioRouteHeadphones:
+		return "Headphones"
+	case AudioRouteBluetooth:
+		return "Bluetooth"
+	case AudioRouteHDMI:
+		return "HDMI"
+	default:
+		return "Speakers"
+	}
+}
+
+// pcmKind groups routes that share one ALSA default PCM. Moving between the
+// speakers and the wired jack is a mixer switch on the codec, so a running
+// game keeps its PCM; moving to Bluetooth or HDMI opens a different device and
+// needs the audio context re-created.
+type pcmKind int
+
+const (
+	pcmCodec pcmKind = iota
+	pcmBluetooth
+	pcmHDMI
+)
+
+func (r AudioRoute) pcm() pcmKind {
+	switch r {
+	case AudioRouteBluetooth:
+		return pcmBluetooth
+	case AudioRouteHDMI:
+		return pcmHDMI
+	default:
+		return pcmCodec
+	}
+}
+
+// Controller describes one externally connected gamepad. Port is the libretro
+// player port (1-3 for external pads; the built-in handheld controls are port 0
+// and are not listed here).
+type Controller struct {
+	Name     string
+	Port     int
+	Scheme   InputScheme
+	Wireless bool
+}
+
+// MonitorEventKind identifies one hotplug transition.
+type MonitorEventKind int
+
+const (
+	EventHDMIConnected MonitorEventKind = iota
+	EventHDMIDisconnected
+	EventControllerConnected
+	EventControllerDisconnected
+	EventAudioRouteChanged
+	EventLidClosed
+	EventLidOpened
+	EventSDCardMounted
+	EventSDCardRemoved
+	EventSDCardNeedsFormat
+	EventWiFiConnected
+	EventWiFiDisconnected
+	EventBTDeviceConnected
+	EventBTDeviceDisconnected
+)
+
+// MonitorEvent is one notification. Only the fields relevant to Kind are set.
+type MonitorEvent struct {
+	Kind MonitorEventKind
+
+	Route         AudioRoute
+	AudioReopened bool
+	Controller    Controller
+
+	// Name/BTKind describe a Bluetooth device transition.
+	Name   string
+	BTKind BluetoothKind
+	// SSID describes a Wi-Fi transition.
+	SSID string
+	// Device is the block device of an SD card transition.
+	Device string
+}
+
+// MonitorState is a consistent snapshot of every external device decision.
+type MonitorState struct {
+	HDMI           bool
+	Headphones     bool
+	BluetoothAudio bool
+	LidClosed      bool
+	Route          AudioRoute
+	Controllers    []Controller
+
+	WiFiSSID  string
+	SDCard    dataCardState
+	SDDevice  string
+	Bluetooth []BluetoothDevice // currently connected
+}
+
+// MonitorService polls the hotpluggable hardware and applies the resulting
+// policy. Every subsystem that reacts to a device change consumes Events, and
+// UI code reads State.
+type MonitorService struct {
+	platform *PlatformService
+	input    *InputService
+	wifi     WiFiBackend
+	bt       BluetoothBackend
+	cards    *CardManager
+	audio    *AudioService
+
+	mu    sync.RWMutex
+	state MonitorState
+	// audioPCM is the ALSA default PCM the running oto context opened.
+	audioPCM       pcmKind
+	btAudioAddress string
+	// appliedRoute/appliedBT let poll re-run every second without re-issuing
+	// mixer commands for an unchanged route.
+	appliedRoute AudioRoute
+	appliedBT    string
+	hasApplied   bool
+
+	// cardPolling lets main suspend SD work while a game owns the cards.
+	cardPolling atomic.Bool
+
+	// Switch signals from evdev. -1 means "not reported", so the ALSA jack
+	// probe supplies the initial value on boards whose jack is a mixer switch.
+	lidSignal atomic.Int32
+	hpSignal  atomic.Int32
+	// jackUnsupported is set once to stop re-running amixer on boards whose
+	// codec exposes no headphone jack control at all.
+	jackUnsupported atomic.Bool
+
+	events    chan MonitorEvent
+	wake      chan struct{}
+	stopCh    chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+}
+
+// NewMonitorService constructs the service and applies the initial audio
+// route without emitting synthetic audio/HDMI events. The polling loop starts
+// immediately. A card already mounted at boot still produces one SD event so
+// the launcher can offer to restore its settings.
+func NewMonitorService(platform *PlatformService, input *InputService, wifi WiFiBackend, bt BluetoothBackend, cards *CardManager, audio *AudioService) *MonitorService {
+	s := &MonitorService{
+		platform:  platform,
+		input:     input,
+		wifi:      wifi,
+		bt:        bt,
+		cards:     cards,
+		audio:     audio,
+		events:    make(chan MonitorEvent, 32),
+		wake:      make(chan struct{}, 1),
+		stopCh:    make(chan struct{}),
+		lidSignal: atomic.Int32{},
+		hpSignal:  atomic.Int32{},
+	}
+	s.lidSignal.Store(-1)
+	s.hpSignal.Store(-1)
+	s.cardPolling.Store(true)
+
+	if input != nil {
+		input.SetSwitchHandler(s.onSwitch)
+	}
+	s.poll(false)
+	if runtime.GOOS == "linux" {
+		s.setInternalDPMS(!s.HDMI())
+	}
+
+	if runtime.GOOS == "linux" {
+		s.wg.Go(s.loop)
+	}
+	return s
+}
+
+// State returns a snapshot safe to read from the UI goroutine.
+func (s *MonitorService) State() MonitorState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st := s.state
+	st.Controllers = append([]Controller(nil), s.state.Controllers...)
+	st.Bluetooth = append([]BluetoothDevice(nil), s.state.Bluetooth...)
+	return st
+}
+
+// HDMI reports whether a TV/monitor is connected.
+func (s *MonitorService) HDMI() bool { return s.State().HDMI }
+
+// Events returns the receive-only hotplug channel.
+func (s *MonitorService) Events() <-chan MonitorEvent { return s.events }
+
+// SetCardPolling enables or disables SD probing. Main turns it off while a game
+// or splash owns the cards, matching the old launcher policy that cards never
+// mount or unmount under a running game.
+func (s *MonitorService) SetCardPolling(on bool) { s.cardPolling.Store(on) }
+
+// Close stops the polling loop. Safe to call more than once.
+func (s *MonitorService) Close() error {
+	s.closeOnce.Do(func() { close(s.stopCh) })
+	s.wg.Wait()
+	return nil
+}
+
+// onSwitch receives lid and headphone-jack switches from the input listeners.
+func (s *MonitorService) onSwitch(code uint16, value int32) {
+	switch code {
+	case swLid:
+		s.lidSignal.Store(value)
+	case swHeadphoneInsert:
+		s.hpSignal.Store(value)
+	default:
+		return
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// loop re-probes once a second, and immediately on a switch event.
+func (s *MonitorService) loop() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+		case <-s.wake:
+		}
+		s.poll(true)
+	}
+}
+
+// poll takes a fresh snapshot and dispatches the differences. emit is false
+// for the initial application at startup.
+func (s *MonitorService) poll(emit bool) {
+	if s.input != nil && runtime.GOOS == "linux" {
+		s.input.Rescan()
+	}
+	if s.cards != nil && s.cardPolling.Load() {
+		s.cards.Probe()
+	}
+
+	old := s.State()
+	next := MonitorState{
+		HDMI:       detectHDMI(),
+		LidClosed:  s.lidClosed(),
+		Headphones: s.headphones(),
+	}
+	if s.cards != nil {
+		next.SDCard, next.SDDevice = s.cards.State()
+	}
+	if s.wifi != nil {
+		next.WiFiSSID = s.wifi.State().ConnectedSSID
+	}
+
+	if s.bt != nil {
+		for _, d := range s.bt.State().Devices {
+			if !d.Connected {
+				continue
+			}
+			next.Bluetooth = append(next.Bluetooth, d)
+			if d.Kind == BTKindAudio && !next.BluetoothAudio {
+				next.BluetoothAudio = true
+				s.mu.Lock()
+				s.btAudioAddress = d.Address
+				s.mu.Unlock()
+			}
+		}
+	}
+	if s.input != nil {
+		next.Controllers = s.input.ExternalControllers()
+	}
+	next.Route = chooseAudioRoute(next)
+
+	s.mu.Lock()
+	s.state = next
+	addr := s.btAudioAddress
+	s.mu.Unlock()
+
+	reopened := s.applyAudio(next.Route, addr, true)
+	if !emit {
+		// Surface a card present at boot: the launcher should still offer its
+		// settings replica and show the library.
+		switch next.SDCard {
+		case dataCardMounted:
+			s.emit(MonitorEvent{Kind: EventSDCardMounted, Device: next.SDDevice})
+		case dataCardNeedsFormat:
+			s.emit(MonitorEvent{Kind: EventSDCardNeedsFormat, Device: next.SDDevice})
+		}
+		return
+	}
+
+	if next.HDMI != old.HDMI {
+		s.setInternalDPMS(!next.HDMI)
+		if next.HDMI {
+			s.emit(MonitorEvent{Kind: EventHDMIConnected, Route: next.Route})
+		} else {
+			s.emit(MonitorEvent{Kind: EventHDMIDisconnected, Route: next.Route})
+		}
+	}
+	if next.LidClosed != old.LidClosed {
+		if next.LidClosed {
+			s.emit(MonitorEvent{Kind: EventLidClosed})
+		} else {
+			s.emit(MonitorEvent{Kind: EventLidOpened})
+		}
+	}
+	if next.Route != old.Route || reopened {
+		// reopened can be true on a retry after the first PCM open failed;
+		// main still needs the event to rebind the running game's audio.
+		s.emit(MonitorEvent{Kind: EventAudioRouteChanged, Route: next.Route, AudioReopened: reopened})
+	}
+	if next.SDCard != old.SDCard || next.SDDevice != old.SDDevice {
+		switch next.SDCard {
+		case dataCardMounted:
+			s.emit(MonitorEvent{Kind: EventSDCardMounted, Device: next.SDDevice})
+		case dataCardNeedsFormat:
+			s.emit(MonitorEvent{Kind: EventSDCardNeedsFormat, Device: next.SDDevice})
+		default:
+			s.emit(MonitorEvent{Kind: EventSDCardRemoved, Device: old.SDDevice})
+		}
+	}
+	if next.WiFiSSID != old.WiFiSSID {
+		if next.WiFiSSID != "" {
+			s.emit(MonitorEvent{Kind: EventWiFiConnected, SSID: next.WiFiSSID})
+		} else {
+			s.emit(MonitorEvent{Kind: EventWiFiDisconnected, SSID: old.WiFiSSID})
+		}
+	}
+	emitBluetoothDiff(s, old.Bluetooth, next.Bluetooth)
+
+	for _, c := range next.Controllers {
+		if !containsController(old.Controllers, c) {
+			s.emit(MonitorEvent{Kind: EventControllerConnected, Controller: c})
+		}
+	}
+	for _, c := range old.Controllers {
+		if !containsController(next.Controllers, c) {
+			s.emit(MonitorEvent{Kind: EventControllerDisconnected, Controller: c})
+		}
+	}
+}
+
+// emitBluetoothDiff dispatches per-device connect/disconnect transitions.
+func emitBluetoothDiff(s *MonitorService, old, next []BluetoothDevice) {
+	key := func(d BluetoothDevice) string {
+		if d.Address != "" {
+			return d.Address
+		}
+		return d.Name
+	}
+	oldKeys := make(map[string]bool, len(old))
+	for _, d := range old {
+		oldKeys[key(d)] = true
+	}
+	nextKeys := make(map[string]bool, len(next))
+	for _, d := range next {
+		nextKeys[key(d)] = true
+	}
+	for _, d := range next {
+		if oldKeys[key(d)] {
+			continue
+		}
+		s.emit(MonitorEvent{Kind: EventBTDeviceConnected, Name: d.Name, BTKind: d.Kind})
+	}
+	for _, d := range old {
+		if nextKeys[key(d)] {
+			continue
+		}
+		s.emit(MonitorEvent{Kind: EventBTDeviceDisconnected, Name: d.Name, BTKind: d.Kind})
+	}
+}
+
+func (s *MonitorService) emit(ev MonitorEvent) {
+	select {
+	case s.events <- ev:
+	default:
+	}
+}
+
+func containsController(list []Controller, c Controller) bool {
+	for _, other := range list {
+		if other.Port == c.Port && other.Name == c.Name {
+			return true
+		}
+	}
+	return false
+}
+
+// chooseAudioRoute applies the fixed output priority.
+func chooseAudioRoute(st MonitorState) AudioRoute {
+	switch {
+	case st.Headphones:
+		return AudioRouteHeadphones
+	case st.BluetoothAudio:
+		return AudioRouteBluetooth
+	case st.HDMI:
+		return AudioRouteHDMI
+	default:
+		return AudioRouteSpeakers
+	}
+}
+
+// --- Hardware probing ---
+
+// detectHDMI reports whether any DRM connector named HDMI is connected.
+func detectHDMI() bool {
+	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
+	for _, path := range matches {
+		base := filepath.Base(filepath.Dir(path))
+		if !strings.Contains(strings.ToUpper(base), "HDMI") {
+			continue
+		}
+		if status, err := readTrimmed(path); err == nil && status == "connected" {
+			return true
+		}
+	}
+	return false
+}
+
+// setInternalDPMS powers the internal panel off while HDMI is the display and
+// back on afterwards, leaving the HDMI connector alone.
+func (s *MonitorService) setInternalDPMS(on bool) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
+	value := "off\n"
+	if on {
+		value = "on\n"
+	}
+	for _, path := range matches {
+		base := filepath.Base(filepath.Dir(path))
+		if strings.Contains(strings.ToUpper(base), "HDMI") {
+			continue
+		}
+		status, err := readTrimmed(path)
+		if err != nil || status != "connected" {
+			continue
+		}
+		_ = os.WriteFile(filepath.Join(filepath.Dir(path), "dpms"), []byte(value), 0644)
+	}
+}
+
+// lidClosed prefers the evdev switch, falling back to no lid at all.
+func (s *MonitorService) lidClosed() bool {
+	return s.lidSignal.Load() == 1
+}
+
+// headphones prefers the evdev jack switch and otherwise reads the ALSA jack
+// control, which is how these codecs expose the 3.5mm socket.
+func (s *MonitorService) headphones() bool {
+	if v := s.hpSignal.Load(); v >= 0 {
+		return v == 1
+	}
+	if s.jackUnsupported.Load() {
+		return false
+	}
+	card, _ := soundCards()
+	if card < 0 {
+		return false
+	}
+	out, err := exec.Command("amixer", "-c", strconv.Itoa(card), "contents").Output()
+	if err != nil {
+		return false
+	}
+	for _, block := range strings.Split(string(out), "numid=") {
+		low := strings.ToLower(block)
+		isJack := strings.Contains(low, "jack") &&
+			(strings.Contains(low, "headphone") || strings.Contains(low, "hp"))
+		if !isJack {
+			continue
+		}
+		switch {
+		case strings.Contains(low, "values=on"):
+			return true
+		case strings.Contains(low, "values=off"):
+			return false
+		}
+	}
+	// No jack control exists on this codec; stop probing it every second.
+	s.jackUnsupported.Store(true)
+	return false
+}
+
+// soundCards returns the codec card index and the HDMI card index, or -1.
+func soundCards() (codec, hdmi int) {
+	codec, hdmi = -1, -1
+	data, err := os.ReadFile("/proc/asound/cards")
+	if err != nil {
+		return -1, -1
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] < '0' || line[0] > '9' {
+			continue
+		}
+		idx, _, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(idx)
+		if err != nil {
+			continue
+		}
+		name := strings.ToLower(line)
+		if strings.Contains(name, "hdmi") {
+			if hdmi < 0 {
+				hdmi = n
+			}
+			continue
+		}
+		if codec < 0 {
+			codec = n
+		}
+	}
+	return codec, hdmi
+}
+
+// --- Audio routing ---
+
+const runAsoundrc = "/run/asoundrc"
+
+// applyAudio writes the ALSA default device for routes that need a different
+// PCM, switches the codec path for wired output, and reopens the audio
+// context when the PCM changed. reopened reports whether that happened.
+func (s *MonitorService) applyAudio(route AudioRoute, btAddr string, allowReopen bool) (reopened bool) {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if s.hasApplied && route == s.appliedRoute && btAddr == s.appliedBT {
+		return false
+	}
+	s.appliedRoute, s.appliedBT, s.hasApplied = route, btAddr, true
+	codec, hdmiCard := soundCards()
+
+	switch route {
+	case AudioRouteBluetooth:
+		if btAddr != "" {
+			writeBlueALSAConfig(btAddr)
+		}
+	case AudioRouteHDMI:
+		if hdmiCard >= 0 {
+			writeHDMIConfig(hdmiCard)
+		}
+	default:
+		_ = os.Remove(runAsoundrc)
+	}
+
+	switch route {
+	case AudioRouteSpeakers:
+		s.applySpeakerPath(codec)
+	case AudioRouteHeadphones:
+		s.applyHeadphonePath(codec)
+	default:
+		// Bluetooth and HDMI leave the codec silent.
+		s.muteCodec(codec)
+	}
+	if s.platform != nil {
+		s.platform.SetCodecMuted(route == AudioRouteBluetooth || route == AudioRouteHDMI)
+		if route == AudioRouteSpeakers || route == AudioRouteHeadphones {
+			// Re-apply the user's level to the codec path that just resumed.
+			s.platform.ReapplyVolume()
+		}
+	}
+
+	want := route.pcm()
+	s.mu.Lock()
+	previous := s.audioPCM
+	s.audioPCM = want
+	s.mu.Unlock()
+
+	if allowReopen && want != previous && want != pcmCodec && s.audio != nil {
+		if err := s.audio.Reopen(); err != nil {
+			fmt.Fprintf(os.Stderr, "monitor: audio reopen for %s: %v\n", route, err)
+			// The sink may not be ready the instant BlueZ reports connected.
+			// Undo the PCM bookkeeping so the next poll retries instead of
+			// leaving the new route silent until the device is reconnected.
+			s.mu.Lock()
+			s.audioPCM = previous
+			s.mu.Unlock()
+			s.hasApplied = false
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// amixer runs one mixer command against the codec card. A negative card index
+// falls back to ALSA's default control device.
+func (s *MonitorService) amixer(card int, args ...string) {
+	argv := []string{"-q"}
+	if card >= 0 {
+		argv = append(argv, "-c", strconv.Itoa(card))
+	}
+	argv = append(argv, args...)
+	_ = exec.Command("amixer", argv...).Run()
+}
+
+func (s *MonitorService) applySpeakerPath(card int) {
+	s.amixer(card, "sset", "Internal Speakers", "on")
+	s.amixer(card, "sset", "Internal Speakers", "unmute")
+	s.amixer(card, "sset", "Speaker", "unmute")
+	s.amixer(card, "sset", "Speaker Amp", "unmute")
+	s.amixer(card, "sset", "Playback Path", "SPK")
+	s.amixer(card, "sset", "Playback Mux", "HP")
+}
+
+func (s *MonitorService) applyHeadphonePath(card int) {
+	s.amixer(card, "sset", "Internal Speakers", "off")
+	s.amixer(card, "sset", "Internal Speakers", "mute")
+	s.amixer(card, "sset", "Speaker", "mute")
+	s.amixer(card, "sset", "Speaker Amp", "mute")
+	s.amixer(card, "sset", "Headphone", "unmute")
+	s.amixer(card, "sset", "Playback Path", "HP_NO_MIC")
+}
+
+func (s *MonitorService) muteCodec(card int) {
+	s.amixer(card, "sset", "Internal Speakers", "off")
+	s.amixer(card, "sset", "Internal Speakers", "mute")
+	s.amixer(card, "sset", "Speaker", "mute")
+	s.amixer(card, "sset", "Speaker Amp", "mute")
+	s.amixer(card, "sset", "Headphone", "mute")
+}
+
+// writeBlueALSAConfig points ALSA's default PCM at the connected A2DP sink.
+// BlueALSA exposes each connected device as its own PCM, so the default has to
+// be rewritten when the sink changes.
+func writeBlueALSAConfig(addr string) {
+	content := fmt.Sprintf(`defaults.bluealsa.device "%s"
+defaults.bluealsa.profile "a2dp"
+pcm.!default {
+    type plug
+    slave {
+        pcm {
+            type bluealsa
+            device "%s"
+            profile "a2dp"
+        }
+        rate 48000
+    }
+}
+ctl.!default {
+    type bluealsa
+}
+`, addr, addr)
+	_ = os.WriteFile(runAsoundrc, []byte(content), 0644)
+}
+
+// writeHDMIConfig points ALSA's default PCM at the HDMI transmitter.
+func writeHDMIConfig(card int) {
+	content := fmt.Sprintf(`pcm.!default {
+    type plug
+    slave.pcm "hw:%d,0"
+}
+ctl.!default {
+    type hw
+    card "%d"
+}
+`, card, card)
+	_ = os.WriteFile(runAsoundrc, []byte(content), 0644)
+}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -39,6 +40,10 @@ type PlatformService struct {
 	closeOnce     sync.Once
 	volCh         chan int
 	wg            sync.WaitGroup
+
+	// codecMuted is set by the device service while Bluetooth or HDMI owns
+	// the output, so volume changes never unmute the silent codec path.
+	codecMuted atomic.Bool
 
 	// batteryWarned logs the gauge/voltage mismatch once.
 	batteryWarned bool
@@ -127,6 +132,28 @@ func (ps *PlatformService) BindSettings(s *SettingsStore) {
 	ps.mu.Unlock()
 }
 
+// SetCodecMuted keeps the codec path silent while Bluetooth or HDMI is the
+// active output, even if the volume rocker runs while they are connected.
+func (ps *PlatformService) SetCodecMuted(on bool) {
+	ps.codecMuted.Store(on)
+}
+
+// ReapplyVolume pushes the current level back to the mixer, used after the
+// codec path is re-enabled following a Bluetooth/HDMI route.
+func (ps *PlatformService) ReapplyVolume() {
+	ps.mu.Lock()
+	ctrl := ps.mixerControl
+	v := ps.state.Volume
+	if runtime.GOOS == "linux" && ctrl != "" {
+		select {
+		case <-ps.volCh:
+		default:
+		}
+		ps.volCh <- v
+	}
+	ps.mu.Unlock()
+}
+
 // SetVolume updates the audio volume (0-100) and synchronizes with the ALSA mixer.
 func (ps *PlatformService) SetVolume(val int) {
 	val = max(0, min(100, val))
@@ -161,15 +188,37 @@ func (ps *PlatformService) volumeWorker() {
 		case <-ps.stopCh:
 			return
 		case v := <-ps.volCh:
+			if ps.codecMuted.Load() {
+				continue
+			}
 			if v > 0 {
 				_ = exec.Command("amixer", "-q", "sset", ps.mixerControl, strconv.Itoa(v)+"%", "unmute").Run()
 				_ = exec.Command("amixer", "-q", "sset", "DAC", "unmute").Run()
 				_ = exec.Command("amixer", "-q", "sset", "Speaker", "unmute").Run()
-			} else {
-				_ = exec.Command("amixer", "-q", "sset", ps.mixerControl, "mute").Run()
+				continue
 			}
+			// Zero means silence, not merely a muted main control: the codec
+			// path can still pass audio through DAC and Speaker at their last
+			// gain, which is the audible residue at level 0. Drive every stage
+			// down and switch it off.
+			_ = exec.Command("amixer", "-q", "sset", ps.mixerControl, "0%").Run()
+			_ = exec.Command("amixer", "-q", "sset", ps.mixerControl, "mute").Run()
+			_ = exec.Command("amixer", "-q", "sset", "DAC", "0%").Run()
+			_ = exec.Command("amixer", "-q", "sset", "DAC", "mute").Run()
+			_ = exec.Command("amixer", "-q", "sset", "Speaker", "mute").Run()
+			_ = exec.Command("amixer", "-q", "sset", "Speaker Amp", "mute").Run()
 		}
 	}
+}
+
+// VolumeLevel reports the volume on the 0-10 scale the menus use.
+func (ps *PlatformService) VolumeLevel() int {
+	return min(10, (ps.Volume()+5)/10)
+}
+
+// SetVolumeLevel sets the volume from the 0-10 menu scale.
+func (ps *PlatformService) SetVolumeLevel(level int) {
+	ps.SetVolume(max(0, min(10, level)) * 10)
 }
 
 // AdjustVolume steps the audio volume up or down by 5%.

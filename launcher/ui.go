@@ -32,6 +32,11 @@ import (
 const (
 	defaultWidth  = 640
 	defaultHeight = 480
+	// hdmiWidth/hdmiHeight is the TV output mode. The launcher still draws
+	// its logical UI at defaultWidth×defaultHeight and scales it to fill this
+	// frame, while gameplay keeps the core's own resolution.
+	hdmiWidth  = 1280
+	hdmiHeight = 720
 )
 
 // --- Theme ---

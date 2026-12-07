@@ -22,8 +22,8 @@ minime_start_impl() {
 
 	dmesg -n 1 2>/dev/null || true
 
-	/usr/share/minime/scripts/audio.sh start-interface speakers 2>/dev/null || true
-
+	# Audio routing (speakers, wired jack, Bluetooth, HDMI) is owned by the
+	# launcher's device service, which probes the codec and applies the route.
 	# Unmute and max hardware master channels on boot
 	amixer -q sset 'Line Out' 100% unmute >/dev/null 2>&1 || true
 	amixer -q sset 'Master' 100% unmute >/dev/null 2>&1 || true

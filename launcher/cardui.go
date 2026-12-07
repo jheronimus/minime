@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -17,39 +16,9 @@ type cardDialog struct {
 	onAnswer func(choice int)
 }
 
-// cardTick feeds the second SD slot. Card work never happens while a game
-// runs: insertion, removal, mounting, formatting and the settings questions
-// are all handled once the player is back in the launcher.
-func (a *app) cardTick() {
-	if a.cards == nil || a.session != nil || a.splash != nil {
-		return
-	}
-	if a.cards.Probe() {
-		a.browser.SetRoots(a.cards.RomDirs())
-		// A card from an older build still has its states in the flat layout.
-		for _, card := range a.cards.Cards() {
-			migrateSavestateLayout(card.SaveDir())
-		}
-		a.cardPrompted = false
-		a.settingsChecked = false
-	}
-	if a.dialog != nil {
-		return
-	}
-	if time.Since(a.lastCardCheck) < 2*time.Second {
-		return
-	}
-	a.lastCardCheck = time.Now()
-
-	switch state, dev := a.cards.State(); state {
-	case dataCardNeedsFormat:
-		if !a.cardPrompted {
-			a.raiseFormatPrompt(dev)
-		}
-	case dataCardMounted:
-		a.checkSettingsReplica()
-	}
-}
+// SD slot transitions arrive from monitor.go (EventSDCardMounted /
+// EventSDCardRemoved / EventSDCardNeedsFormat); this file only hosts the
+// dialogs and the settings-replica reconciliation they trigger.
 
 // raiseFormatPrompt offers to prepare an unusable card. Formatting erases the
 // card, so it always takes an explicit yes.

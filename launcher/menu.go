@@ -49,6 +49,8 @@ type Menu struct {
 	input    *InputService
 	wifi     WiFiBackend
 	bt       BluetoothBackend
+	// monitor supplies the controller-presence context for the volume entry.
+	monitor *MonitorService
 
 	// coreOpts exposes the running core's options; nil when no game runs.
 	coreOpts CoreOptionsBackend
@@ -167,6 +169,46 @@ func (m *Menu) BindAccounts(settings *SettingsStore, scraper *Scraper) {
 // SetSounds binds optional UI haptic sound effects to menu navigation.
 func (m *Menu) SetSounds(sfx *SoundEffects) {
 	m.sfx = sfx
+}
+
+// SetMonitor binds the hardware monitor so the menu can expose
+// controller-only entries such as the 0-10 Sound Volume row.
+func (m *Menu) SetMonitor(mon *MonitorService) {
+	m.monitor = mon
+}
+
+// controllersConnected reports whether an external controller is attached.
+func (m *Menu) controllersConnected() bool {
+	return m.monitor != nil && len(m.monitor.State().Controllers) > 0
+}
+
+// volumeItem builds the context-aware volume row on the 0-10 scale.
+func (m *Menu) volumeItem() mainItem {
+	level := 0
+	if m.platform != nil {
+		level = m.platform.VolumeLevel()
+	}
+	return mainItem{id: mainItemVolume, label: "Sound Volume", value: fmt.Sprintf("%d", level), stepper: true}
+}
+
+// changeVolume steps the menu volume and shows the usual volume pill.
+func (m *Menu) changeVolume(dir int) {
+	if m.platform == nil {
+		return
+	}
+	level := max(0, min(10, m.platform.VolumeLevel()+dir))
+	if level == m.platform.VolumeLevel() {
+		return
+	}
+	m.platform.SetVolumeLevel(level)
+	m.sfx.PlayNav()
+	m.osd.show(NoticeOptions{
+		Icon:      IconVolume,
+		Title:     "Volume",
+		Value:     level,
+		Max:       10,
+		Placement: noticeTopLeft,
+	})
 }
 
 // oskRequest describes one prompt shown on the on-screen keyboard page.
@@ -399,6 +441,7 @@ const (
 	mainItemUpdate
 	mainItemAccounts
 	mainItemKeyTest
+	mainItemVolume
 	mainItemDisks
 	mainItemQuitGame
 	mainItemPoweroff
@@ -420,8 +463,11 @@ func (m *Menu) mainItems() []mainItem {
 			{id: mainItemContinue, label: "Continue"},
 			{id: mainItemSave, label: "Save"},
 			{id: mainItemLoad, label: "Load"},
-			{id: mainItemOptions, label: "Options"},
 		}
+		if m.controllersConnected() {
+			items = append(items, m.volumeItem())
+		}
+		items = append(items, mainItem{id: mainItemOptions, label: "Options"})
 		// Multi-disc games get a tray entry before Quit; single-disc cores
 		// never show it.
 		if n := m.diskCount(); n > 1 {
@@ -435,7 +481,7 @@ func (m *Menu) mainItems() []mainItem {
 	if m.getPendingUpdate() != nil {
 		updateVal = "Update ready to install"
 	}
-	return []mainItem{
+	items := []mainItem{
 		{id: mainItemWiFi, label: "Wi-Fi", value: m.wifiValue()},
 		{id: mainItemBT, label: "Bluetooth", value: m.bluetoothValue()},
 		{id: mainItemAccounts, label: "Online Accounts", value: m.accountsValue()},
@@ -444,10 +490,17 @@ func (m *Menu) mainItems() []mainItem {
 		{id: mainItemUpdate, label: "System Update", value: updateVal},
 		{id: mainItemPoweroff, label: "Power Off"},
 	}
+	if m.controllersConnected() {
+		// Keep the controller-only entry next to the other system settings,
+		// ahead of the terminal actions.
+		items = append(items[:len(items)-1], append([]mainItem{m.volumeItem()}, items[len(items)-1:]...)...)
+	}
+	return items
 }
 
 // optionsItems is the in-game Options page: the system toggles plus the two
-// settings pages the pause menu offers.
+// settings pages the pause menu offers. A connected controller also gets the
+// volume entry here in the launcher context.
 func (m *Menu) optionsItems() []mainItem {
 	return []mainItem{
 		{id: mainItemWiFi, label: "Wi-Fi", value: m.wifiValue()},
@@ -700,6 +753,12 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		switch it.id {
 		case mainItemSave, mainItemLoad:
 			m.stepSlot(pressed)
+		case mainItemVolume:
+			dir := 1
+			if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+				dir = -1
+			}
+			m.changeVolume(dir)
 		case mainItemInterface:
 			dir := 1
 			if pressed&(1<<DeviceIDJoypadLeft) != 0 {
@@ -749,6 +808,8 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		case mainItemKeyTest:
 			m.sfx.PlayEnter()
 			m.enterKeyTest()
+		case mainItemVolume:
+			m.changeVolume(1)
 		case mainItemQuitGame:
 			m.sfx.PlayBack()
 			m.Close()
@@ -1619,6 +1680,8 @@ func (m *Menu) footerHints() []KeyHint {
 				return []KeyHint{{"A", "Save"}, {"◀▶", "Slot"}, {"X", "Delete"}, {"B", "Resume"}}
 			case mainItemLoad:
 				return []KeyHint{{"A", "Load"}, {"◀▶", "Slot"}, {"X", "Delete"}, {"B", "Resume"}}
+			case mainItemVolume:
+				return []KeyHint{{"◀▶", "Volume"}, {"B", "Resume"}}
 			}
 		}
 		return []KeyHint{{"A", "Select"}, {"B", "Resume"}}

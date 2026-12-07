@@ -418,6 +418,10 @@ type Browser struct {
 	slideFrom  int
 	slideStart time.Time
 
+	// hdmi switches the launcher to the TV grid layout: a 4×4 page of cards
+	// with row/column rollover instead of the horizontal carousel.
+	hdmi bool
+
 	repeater buttonRepeater
 
 	// Grid artwork cache, keyed by artKey(game). Slots are decoded off-thread
@@ -440,8 +444,8 @@ func NewBrowser(romsDir string, input *InputService) *Browser {
 		roots:    []string{romsDir},
 		input:    input,
 		art:      make(map[string]*artSlot),
-		artJobs:  make(chan artJob, 8),
-		artReady: make(chan artResult, 8),
+		artJobs:  make(chan artJob, 32),
+		artReady: make(chan artResult, 32),
 		stopCh:   make(chan struct{}),
 	}
 	b.rescan()
@@ -575,6 +579,13 @@ func (b *Browser) rescan() {
 	}
 }
 
+// SetHDMIMode switches between the handheld carousel and the TV grid.
+func (b *Browser) SetHDMIMode(on bool) {
+	b.mu.Lock()
+	b.hdmi = on
+	b.mu.Unlock()
+}
+
 // SetStatus sets a brief status/error message shown at the bottom of the browser.
 func (b *Browser) SetStatus(msg string) {
 	b.mu.Lock()
@@ -614,6 +625,37 @@ func (b *Browser) Update() *LaunchRequest {
 	if len(b.games) == 0 {
 		return nil
 	}
+	if b.hdmi {
+		// TV grid: left/right walk one card with rollover, up/down jump a
+		// row (four columns) and wrap around the library.
+		if n := len(b.games); n > 0 {
+			if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+				b.cursor = (b.cursor - 1 + n) % n
+				b.status = ""
+			}
+			if pressed&(1<<DeviceIDJoypadRight) != 0 {
+				b.cursor = (b.cursor + 1) % n
+				b.status = ""
+			}
+			if pressed&(1<<DeviceIDJoypadUp) != 0 {
+				b.cursor = (b.cursor - gridColumns + n) % n
+				b.status = ""
+			}
+			if pressed&(1<<DeviceIDJoypadDown) != 0 {
+				b.cursor = (b.cursor + gridColumns) % n
+				b.status = ""
+			}
+		}
+		g := b.games[b.cursor]
+		if pressed&(1<<DeviceIDJoypadSelect) != 0 && len(g.Versions) > 1 {
+			b.openPicker(g)
+			return nil
+		}
+		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
+			return b.launchOrPick(g)
+		}
+		return nil
+	}
 	// Left/right roll over at the library edges. slideFrom is nudged one card
 	// past the opposite end on a wrap so the strip still glides the right way.
 	if n := len(b.games); n > 1 {
@@ -644,20 +686,27 @@ func (b *Browser) Update() *LaunchRequest {
 	}
 
 	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
-		if len(g.Versions) == 1 {
-			return b.buildLaunch(g.System, g.Versions[0].Path, g.Root, g.Title)
-		}
-		saved := LoadVersions(g.RomsDir(), g.System)[g.Title]
-		if saved != "" {
-			for _, v := range g.Versions {
-				if v.RelPath == saved {
-					return b.buildLaunch(g.System, v.Path, g.Root, g.Title)
-				}
-			}
-		}
-		b.openPicker(g)
+		return b.launchOrPick(g)
 	}
 
+	return nil
+}
+
+// launchOrPick launches the remembered version of g, or opens the picker when
+// the game has several versions and none is remembered.
+func (b *Browser) launchOrPick(g GameEntry) *LaunchRequest {
+	if len(g.Versions) == 1 {
+		return b.buildLaunch(g.System, g.Versions[0].Path, g.Root, g.Title)
+	}
+	saved := LoadVersions(g.RomsDir(), g.System)[g.Title]
+	if saved != "" {
+		for _, v := range g.Versions {
+			if v.RelPath == saved {
+				return b.buildLaunch(g.System, v.Path, g.Root, g.Title)
+			}
+		}
+	}
+	b.openPicker(g)
 	return nil
 }
 
@@ -731,7 +780,68 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 		return
 	}
 
+	if b.hdmi {
+		b.drawGrid(screen, w, h)
+		return
+	}
 	b.drawCarousel(screen, w, h)
+}
+
+// TV grid geometry: at least four columns and four rows, so a 65" screen
+// shows a full page of games at once.
+const (
+	gridColumns = 4
+	gridRows    = 4
+)
+
+// drawGrid renders the HDMI launcher page: a 4×4 card grid with the focused
+// card ringed in the accent color. The cursor selects the page implicitly.
+func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
+	const (
+		margin = 22
+		gap    = 14
+		bottom = 54 // key hint band
+	)
+	availW := w - 2*margin - (gridColumns-1)*gap
+	availH := h - margin - bottom - (gridRows-1)*gap
+	cardW := availW / gridColumns
+	cardH := availH / gridRows
+	if cardW <= 0 || cardH <= 0 {
+		return
+	}
+
+	perPage := gridColumns * gridRows
+	start := (b.cursor / perPage) * perPage
+	end := min(len(b.games), start+perPage)
+
+	near := make(map[string]bool, perPage)
+	for i := start; i < end; i++ {
+		near[artKey(b.games[i])] = true
+	}
+
+	for i := start; i < end; i++ {
+		idx := i - start
+		row, col := idx/gridColumns, idx%gridColumns
+		x := margin + col*(cardW+gap)
+		y := margin + row*(cardH+gap)
+		g := b.games[i]
+		slot := b.ensureArt(g, near)
+		opts := ThumbnailOptions{
+			Scrim:   true,
+			Title:   g.Title,
+			Focused: i == b.cursor,
+			Fit:     fitCover,
+		}
+		if slot.state == artReady {
+			if slot.img != nil {
+				opts.Image = slot.img
+			}
+			opts.Logo = slot.logo
+		} else {
+			opts.Emblem = true
+		}
+		drawThumbnail(screen, image.Rect(x, y, x+cardW, y+cardH), opts)
+	}
 }
 
 // slideDuration is the carousel glide time between cursor positions.
@@ -883,7 +993,12 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
 // evictArtLocked trims the art cache down to the games near the cursor. Must
 // be called with artMu held.
 func (b *Browser) evictArtLocked(near map[string]bool) {
-	if len(b.art) <= 8 {
+	limit := 8
+	if b.hdmi {
+		// A grid page shows sixteen cards at once.
+		limit = 24
+	}
+	if len(b.art) <= limit {
 		return
 	}
 	for k := range b.art {
