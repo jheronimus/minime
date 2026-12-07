@@ -6,14 +6,6 @@
 description="Unblank framebuffer console"
 
 start() {
-	minime_start_impl
-}
-
-depend() {
-	before minime
-}
-
-minime_start_impl() {
 	# Switch console to graphics mode to silence OpenRC init text output on the display
 	if command -v setvtrgb >/dev/null 2>&1; then
 		:
@@ -28,4 +20,8 @@ minime_start_impl() {
 		printf '%s\n' 0 > /sys/class/graphics/fb0/blank 2>/dev/null || true
 	fi
 	return 0
+}
+
+depend() {
+	before minime
 }
