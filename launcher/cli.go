@@ -25,19 +25,18 @@ func HandleCLI(args []string) (bool, int) {
 
 	ctx := context.Background()
 	fmt.Println("[update] checking for testing release...")
-	session := NewUpdateSession(rootDir)
-	info, err := session.Check(ctx)
+	update, err := CheckUpdates(ctx, rootDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[update] error: %v\n", err)
 		return true, 1
 	}
-	if !info.Available {
-		fmt.Printf("[update] already up to date (board=%s commit=%s)\n", info.Board, info.LocalCommit)
+	if !update.Available {
+		fmt.Printf("[update] already up to date (board=%s commit=%s)\n", update.Board, update.MinimeCommit)
 		return true, 0
 	}
 
-	fmt.Printf("[update] new testing build available for %s (%d bytes)\n", info.Board, info.AssetSize)
-	err = session.Apply(ctx, func(p UpdateProgress) {
+	fmt.Printf("[update] new testing build available for %s (%d bytes)\n", update.Board, update.AssetSize)
+	err = ApplyUpdate(ctx, rootDir, update, func(p UpdateProgress) {
 		fmt.Printf("[update] %s\n", p.Message)
 	})
 	if err != nil {

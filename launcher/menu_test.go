@@ -396,7 +396,7 @@ func TestCheckUpdateWithMockServer(t *testing.T) {
 	}
 
 	localTime := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	manifest, _ := json.Marshal(Manifest{
+	manifest, _ := json.Marshal(Update{
 		Board:        "h700",
 		Release:      "testing",
 		MinimeCommit: "abc123",
@@ -408,21 +408,24 @@ func TestCheckUpdateWithMockServer(t *testing.T) {
 
 	var assetUpdated time.Time
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(githubRelease{
-			Assets: []githubAsset{
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"assets": []map[string]any{
 				{
-					Name:               "minime-alpine-h700.tar.zst",
-					Size:               1024,
-					UpdatedAt:          assetUpdated.Format(time.RFC3339),
-					BrowserDownloadURL: "http://example.invalid/minime-alpine-h700.tar.zst",
+					"name":                 "minime-alpine-h700.tar.zst",
+					"size":                 1024,
+					"updated_at":           assetUpdated.Format(time.RFC3339),
+					"browser_download_url": "http://example.invalid/minime-alpine-h700.tar.zst",
 				},
 			},
 		})
 	}))
 	defer srv.Close()
+	oldBase := updateAPIBase
+	updateAPIBase = srv.URL
+	defer func() { updateAPIBase = oldBase }()
 
 	assetUpdated = localTime.Add(5 * time.Minute)
-	info, err := checkUpdateWithBase(context.Background(), root, srv.URL)
+	info, err := CheckUpdates(context.Background(), root)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -431,7 +434,7 @@ func TestCheckUpdateWithMockServer(t *testing.T) {
 	}
 
 	assetUpdated = localTime
-	info, err = checkUpdateWithBase(context.Background(), root, srv.URL)
+	info, err = CheckUpdates(context.Background(), root)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -513,10 +516,14 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.Open(false, "")
 
-	// An update with no download URL fails immediately inside ApplyUpdate, so
-	// the flow returns to the dialog without touching the network or disk.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(100 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
 	m.mu.Lock()
-	m.update = &UpdateSession{}
+	m.update = &Update{Available: true, Board: "h700", DownloadURL: srv.URL, AssetSize: 1}
 	m.mu.Unlock()
 	m.page = menuPageUpdateConfirm
 	m.cursor = 0

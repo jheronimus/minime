@@ -93,7 +93,7 @@ type Menu struct {
 	mu         sync.Mutex
 	status     string
 	busy       bool
-	update     *UpdateSession // OTA flow shared with the -update CLI
+	update     *Update        // OTA check result shared with the -update CLI
 	upProgress UpdateProgress // live OTA progress while installing
 
 	// dispatch hands results from background workers to the Update goroutine,
@@ -279,22 +279,14 @@ func (m *Menu) setBusy(b bool) {
 	m.mu.Unlock()
 }
 
-func (m *Menu) getUpdateSession() *UpdateSession {
+func (m *Menu) getPendingUpdate() *Update {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.update
-}
-
-func (m *Menu) getPendingUpdate() *UpdateInfo {
-	sess := m.getUpdateSession()
-	if sess == nil {
+	if m.update == nil || !m.update.Available {
 		return nil
 	}
-	info, ok := sess.Pending()
-	if !ok {
-		return nil
-	}
-	return &info
+	update := *m.update
+	return &update
 }
 
 func (m *Menu) getUpProgress() UpdateProgress {
@@ -1235,19 +1227,18 @@ func (m *Menu) startUpdateCheck() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		sess := NewUpdateSession(appRoot())
-		info, err := sess.Check(ctx)
+		update, err := CheckUpdates(ctx, appRoot())
 		m.setBusy(false)
 		if err != nil {
 			m.setStatus("Update check failed: " + err.Error())
 			return
 		}
-		if !info.Available {
+		if !update.Available {
 			m.setStatus("Already up to date")
 			return
 		}
 		m.mu.Lock()
-		m.update = sess
+		m.update = &update
 		m.mu.Unlock()
 		m.onMain(func() {
 			m.setStatus("")
@@ -1273,8 +1264,8 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 			m.backToParent()
 			return MenuActionNone
 		}
-		sess := m.getUpdateSession()
-		if sess == nil {
+		update := m.getPendingUpdate()
+		if update == nil {
 			m.backToParent()
 			return MenuActionNone
 		}
@@ -1284,7 +1275,7 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 		m.mu.Unlock()
 		m.page = menuPageUpdateProgress
 		go func() {
-			err := sess.Apply(context.Background(), func(p UpdateProgress) {
+			err := ApplyUpdate(context.Background(), appRoot(), *update, func(p UpdateProgress) {
 				m.mu.Lock()
 				m.upProgress = p
 				m.mu.Unlock()

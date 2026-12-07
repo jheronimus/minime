@@ -125,11 +125,10 @@ func (a *app) raiseSettingsPrompt(sys, data Card, d settingsDecision) {
 			if choice != 0 {
 				return
 			}
-			if _, err := syncConfigTree(data.ConfigDir(), sys.ConfigDir(), sys.ConfigDir()); err != nil {
+			if err := restoreSettings(sys, data); err != nil {
 				a.browser.SetStatus("Settings: " + err.Error())
 				return
 			}
-			_ = markSynced(sys)
 			a.dialog = &cardDialog{
 				title:    "Settings Applied",
 				subtitle: "Reboot the device to take effect?",
@@ -147,17 +146,11 @@ func (a *app) raiseSettingsPrompt(sys, data Card, d settingsDecision) {
 // pushSettings mirrors the boot card's settings onto the data card so a
 // reflash can restore them.
 func (a *app) pushSettings(sys, data Card) {
-	skipped, err := syncConfigTree(sys.ConfigDir(), data.ConfigDir(), sys.ConfigDir())
+	err := syncSettings(sys, data)
 	if err != nil {
 		a.browser.SetStatus("Settings mirror: " + err.Error())
 		return
 	}
-	_ = markReplica(data)
-	if len(skipped) > 0 {
-		a.browser.SetStatus("Settings mirrored (Bluetooth pairings skipped)")
-		return
-	}
-	_ = markSynced(sys)
 }
 
 // updateCardDialog routes input through an open card dialog.
