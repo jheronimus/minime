@@ -16,14 +16,6 @@
 
 description="Persistent per-boot logger + thermal monitor"
 
-start() {
-    minime_start_impl
-}
-
-stop() {
-    minime_stop_impl
-}
-
 LOGS_DIR="/mnt/sdcard/.minime/logs"
 WORKER_PIDFILE="/run/logger.pid"
 SYSLOG_PIDFILE="/run/logger-syslog.pid"
@@ -39,24 +31,7 @@ depend() {
     need localmount
 }
 
-get_boot_id() {
-    [ -f "${LOGS_DIR}/current" ] && cat "${LOGS_DIR}/current" 2>/dev/null || true
-}
-
-prune_old_logs() {
-    # Prune per-boot dirs older than PRUNE_DAYS (by FAT mtime).
-    [ -d "${LOGS_DIR}" ] || return 0
-    for d in "${LOGS_DIR}"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*; do
-        [ -d "${d}" ] || continue
-        [ "${d}" = "${LOGS_DIR}/current" ] && continue
-        if [ "$(find "${d}" -maxdepth 0 -mtime +"${PRUNE_DAYS}" 2>/dev/null)" = "${d}" ]; then
-            rm -rf "${d}" 2>/dev/null || true
-        fi
-    done
-    sync
-}
-
-minime_start_impl() {
+start() {
     ebegin "Starting persistent logger"
 
     [ -d /mnt/sdcard ] || {
@@ -212,7 +187,7 @@ THERMAL_EOF
     eend 0
 }
 
-minime_stop_impl() {
+stop() {
     ebegin "Stopping persistent logger"
 
     if [ -f "${WORKER_PIDFILE}" ]; then
@@ -238,4 +213,21 @@ minime_stop_impl() {
     sync
 
     eend 0
+}
+
+get_boot_id() {
+    [ -f "${LOGS_DIR}/current" ] && cat "${LOGS_DIR}/current" 2>/dev/null || true
+}
+
+prune_old_logs() {
+    # Prune per-boot dirs older than PRUNE_DAYS (by FAT mtime).
+    [ -d "${LOGS_DIR}" ] || return 0
+    for d in "${LOGS_DIR}"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*; do
+        [ -d "${d}" ] || continue
+        [ "${d}" = "${LOGS_DIR}/current" ] && continue
+        if [ "$(find "${d}" -maxdepth 0 -mtime +"${PRUNE_DAYS}" 2>/dev/null)" = "${d}" ]; then
+            rm -rf "${d}" 2>/dev/null || true
+        fi
+    done
+    sync
 }

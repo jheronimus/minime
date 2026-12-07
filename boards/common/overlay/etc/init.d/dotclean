@@ -12,14 +12,6 @@
 
 description="Remove macOS dot files from mounted cards"
 
-start() {
-    minime_start_impl
-}
-
-stop() {
-    minime_stop_impl
-}
-
 PID_FILE="/run/dotclean.pid"
 
 depend() {
@@ -27,7 +19,7 @@ depend() {
     before minime
 }
 
-minime_start_impl() {
+start() {
     ebegin "Starting dotclean (background)"
 
     # Only bother if at least one card is mounted under /mnt.
@@ -65,7 +57,7 @@ minime_start_impl() {
     eend 0
 }
 
-minime_stop_impl() {
+stop() {
     ebegin "Stopping dotclean"
     if [ -f "${PID_FILE}" ]; then
         kill "$(cat "${PID_FILE}" 2>/dev/null)" 2>/dev/null || true

@@ -4,14 +4,6 @@
 
 description="FTP daemon"
 
-start() {
-    minime_start_impl
-}
-
-stop() {
-    minime_stop_impl
-}
-
 command="$(command -v tcpsvd 2>/dev/null || echo /usr/sbin/tcpsvd)"
 command_args="-vE 0.0.0.0 21 /usr/sbin/ftpd -A -w /mnt/"
 pidfile="/run/ftpd.pid"
@@ -20,14 +12,14 @@ depend() {
     need localmount
 }
 
-minime_start_impl() {
+start() {
     ebegin "Starting ftpd"
     start-stop-daemon --start --background --make-pidfile \
         --pidfile "$pidfile" --exec "$command" -- "$command_args"
     eend $?
 }
 
-minime_stop_impl() {
+stop() {
     ebegin "Stopping ftpd"
     start-stop-daemon --stop --pidfile "$pidfile" --exec "$command"
     eend $?

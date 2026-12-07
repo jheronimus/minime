@@ -5,10 +5,6 @@
 description="Mark the system card clean before shutdown"
 
 start() {
-    minime_start_impl
-}
-
-minime_start_impl() {
     if [ ! -d /mnt/sdcard/.minime ]; then
         eerror "system card is not mounted"
         return 1

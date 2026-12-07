@@ -9,14 +9,6 @@
 
 description="Minime mDNS (mdnsd)"
 
-start() {
-    minime_start_impl
-}
-
-stop() {
-    minime_stop_impl
-}
-
 command="/usr/sbin/mdnsd"
 # start-stop-daemon's --make-pidfile owns the pidfile; no -p needed.
 command_args="-n -s -H minime"
@@ -26,7 +18,7 @@ depend() {
     need localmount
 }
 
-minime_start_impl() {
+start() {
     ebegin "Starting mDNS (mdnsd)"
     if [ ! -x "${command}" ]; then
         eend 1 "mdnsd not installed"
@@ -37,7 +29,7 @@ minime_start_impl() {
     eend $?
 }
 
-minime_stop_impl() {
+stop() {
     ebegin "Stopping mDNS (mdnsd)"
     start-stop-daemon --stop --pidfile "$pidfile" --exec "$command"
     eend $?
