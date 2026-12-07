@@ -13,6 +13,7 @@ on:
       - 'packages.txt'
       - 'launcher/**'
       - 'Taskfile.yml'
+      - '.golangci.yml'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
@@ -24,6 +25,7 @@ on:
       - 'packages.txt'
       - 'launcher/**'
       - 'Taskfile.yml'
+      - '.golangci.yml'
       - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
