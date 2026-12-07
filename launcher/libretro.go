@@ -91,22 +91,6 @@ type (
 		visible bool
 	}
 
-	cMemoryDescriptor struct {
-		flags      uint64
-		ptr        unsafe.Pointer
-		offset     uintptr
-		start      uintptr
-		_select    uintptr
-		disconnect uintptr
-		len        uintptr
-		addrspace  *byte
-	}
-
-	cMemoryMap struct {
-		descriptors    *cMemoryDescriptor
-		numDescriptors uint32
-	}
-
 	cFrameTimeCallback struct {
 		callback  uintptr
 		reference int64
@@ -945,6 +929,22 @@ func GetCoreOptionDisplay(data unsafe.Pointer) (string, bool) {
 // Deferred: nothing consumes memory maps yet, and the launcher can save games
 // through retro_serialize. Kept commented out so dead-code checks stay quiet
 // without deleting the option of memory inspection later.
+//
+// type cMemoryDescriptor struct {
+//	flags      uint64
+//	ptr        unsafe.Pointer
+//	offset     uintptr
+//	start      uintptr
+//	_select    uintptr
+//	disconnect uintptr
+//	len        uintptr
+//	addrspace  *byte
+// }
+//
+// type cMemoryMap struct {
+//	descriptors    *cMemoryDescriptor
+//	numDescriptors uint32
+// }
 //
 // func GetMemoryMap(data unsafe.Pointer) []MemoryDescriptor {
 // 	cMemmap := (*cMemoryMap)(data)
