@@ -597,7 +597,7 @@ func gradientSprite(top, bottom color.RGBA) *ebiten.Image {
 		lerp := func(a, b uint8) uint8 {
 			return uint8(int(a) + (int(b)-int(a))*y/255)
 		}
-		img.Set(0, y, color.RGBA{lerp(top.R, bottom.R), lerp(top.G, bottom.G), lerp(top.B, bottom.B), lerp(top.A, bottom.A)})
+		img.SetNRGBA(0, y, color.NRGBA{lerp(top.R, bottom.R), lerp(top.G, bottom.G), lerp(top.B, bottom.B), lerp(top.A, bottom.A)})
 	}
 	sprite := ebiten.NewImageFromImage(img)
 	gradientSprites[key] = sprite
@@ -624,17 +624,22 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 	if !ok {
 		content = ebiten.NewImage(r.Dx(), r.Dy())
 		b := src.Bounds()
-		scale, dx, dy := fitRect(b.Dx(), b.Dy(), r.Dx(), r.Dy(), fit)
 		opts := &ebiten.DrawImageOptions{Filter: filter}
-		opts.GeoM.Scale(scale, scale)
-		opts.GeoM.Translate(float64(dx), float64(dy))
+		if fit == fitStretch {
+			opts.GeoM.Scale(float64(r.Dx())/float64(b.Dx()), float64(r.Dy())/float64(b.Dy()))
+		} else {
+			scale, dx, dy := fitRect(b.Dx(), b.Dy(), r.Dx(), r.Dy(), fit)
+			opts.GeoM.Scale(scale, scale)
+			opts.GeoM.Translate(float64(dx), float64(dy))
+		}
 		content.DrawImage(src, opts)
 		if scrim {
-			// A light full-card gradient dims the screenshot just enough for
-			// the wheel logo and badges over it to stay legible.
+			// Fade the lower part of card artwork so logos and titles stay legible.
+			sprite := scrimSprite()
+			sb := sprite.Bounds()
 			opts = &ebiten.DrawImageOptions{}
-			opts.GeoM.Scale(float64(r.Dx()), float64(r.Dy()))
-			content.DrawImage(scrimSprite(), opts)
+			opts.GeoM.Scale(float64(r.Dx())/float64(sb.Dx()), float64(r.Dy())/float64(sb.Dy()))
+			content.DrawImage(sprite, opts)
 		}
 		content.DrawImage(roundedMask(r.Dx(), r.Dy(), radius), &ebiten.DrawImageOptions{Blend: ebiten.BlendDestinationIn})
 		roundedImages[key] = content
@@ -647,10 +652,10 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 	dst.DrawImage(content, opts)
 }
 
-// scrimSprite is the light full-card dim used over card artwork. It keeps the
-// image recognizable while giving white wheel logos and badges contrast.
+// scrimSprite fades the lower part of card artwork enough to keep titles
+// readable without dimming the screenshot at the top.
 func scrimSprite() *ebiten.Image {
-	return gradientSprite(color.RGBA{0, 0, 0, 40}, color.RGBA{0, 0, 0, 176})
+	return gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 232})
 }
 
 // pearlSprite is the placeholder-card gradient.
@@ -769,12 +774,13 @@ func drawIcon(dst *ebiten.Image, name IconName, r image.Rectangle, o IconOptions
 // --- Thumbnail (game media card) ---
 
 // imageFit selects how an image fills its box: fitContain letterboxes,
-// fitCover crops to fill.
+// fitCover crops to fill, fitStretch stretches to fill without preserving aspect.
 type imageFit uint8
 
 const (
 	fitContain imageFit = iota
 	fitCover
+	fitStretch
 )
 
 // ThumbnailOptions styles one game-media card. It serves the launcher
@@ -814,15 +820,21 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 
 	if o.Image == nil {
 		switch {
+		case o.Logo != nil:
+			style := wheelStyle(o.StyleSeed)
+			drawSurface(dst, r, SurfaceOptions{Radius: radius, Fill: style.color})
+			drawImageRounded(dst,
+				gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 72}),
+				r, fitStretch, ebiten.FilterLinear, radius, false)
 		case o.WheelTitle:
 			style := wheelStyle(o.StyleSeed)
 			drawSurface(dst, r, SurfaceOptions{Radius: radius, Fill: style.color})
 			drawImageRounded(dst,
 				gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 72}),
-				r, fitCover, ebiten.FilterLinear, radius, false)
+				r, fitStretch, ebiten.FilterLinear, radius, false)
 			drawWheelTitle(dst, o.Title, r.Inset(20), style)
 		case o.Emblem:
-			drawImageRounded(dst, pearlSprite(), r, fitCover, ebiten.FilterLinear, radius, false)
+			drawImageRounded(dst, pearlSprite(), r, fitStretch, ebiten.FilterLinear, radius, false)
 			center := image.Point{r.Min.X + r.Dx()/2, r.Min.Y + r.Dy()/2}
 			emblem := r.Dy() / 5
 			drawIcon(dst, IconCartridge,
@@ -855,13 +867,14 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 	}
 
 	// Overlaid logo / title / badge sit on the scrim for contrast.
-	if o.Image != nil && o.Scrim {
+	if o.Scrim && (o.Image != nil || o.Logo != nil) {
 		switch {
-		case o.WheelTitle:
-			box := image.Rect(r.Min.X+20, r.Min.Y+r.Dy()*42/100, r.Max.X-20, r.Max.Y-18)
-			drawWheelTitle(dst, o.Title, box, wheelStyle(o.StyleSeed))
 		case o.Logo != nil:
-			box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*55/100, r.Max.X-16, r.Max.Y-16)
+			box := r.Inset(16)
+			if o.Image != nil {
+				box.Min.Y = r.Min.Y + r.Dy()*55/100
+				box.Max.Y = r.Max.Y - 16
+			}
 			b := o.Logo.Bounds()
 			scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), fitContain)
 			// A short black offset copy under the logo gives pale and dark
@@ -876,6 +889,9 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 			opts.GeoM.Scale(scale, scale)
 			opts.GeoM.Translate(float64(box.Min.X+ox), float64(box.Min.Y+oy))
 			dst.DrawImage(o.Logo, opts)
+		case o.WheelTitle:
+			box := image.Rect(r.Min.X+20, r.Min.Y+r.Dy()*42/100, r.Max.X-20, r.Max.Y-18)
+			drawWheelTitle(dst, o.Title, box, wheelStyle(o.StyleSeed))
 		case o.Title != "":
 			drawText(dst, o.Title, float64(r.Min.X+r.Dx()/2), float64(r.Max.Y-textTitle-22),
 				TextOptions{Size: textTitle, Weight: weightBold, Color: theme.onAccent, Align: alignCenter})
