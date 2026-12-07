@@ -15,8 +15,5 @@ TBD:
 - Bluetooth audio and gamepads
 - HDMI "big picture" mode
 - webUI for uploading games
-- performance optimizations
-- power management improvements
-- boot speed improvements (currently about 10 seconds)
 
 Currently very early WIP.
