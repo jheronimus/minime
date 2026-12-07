@@ -19,7 +19,7 @@ func mustWriteFile(t *testing.T, path, content string) {
 
 func TestEnsureDirs(t *testing.T) {
 	root := t.TempDir()
-	if err := EnsureDirs(root); err != nil {
+	if err := CheckDirs(root); err != nil {
 		t.Fatalf("EnsureDirs: %v", err)
 	}
 	for _, sys := range Systems {
@@ -97,7 +97,7 @@ func TestScanROMsCollapsingAndSorting(t *testing.T) {
 
 func TestBrowserFileWatch(t *testing.T) {
 	root := t.TempDir()
-	if err := EnsureDirs(root); err != nil {
+	if err := CheckDirs(root); err != nil {
 		t.Fatalf("EnsureDirs: %v", err)
 	}
 	roms := filepath.Join(root, "roms")
