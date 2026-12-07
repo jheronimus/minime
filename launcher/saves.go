@@ -759,7 +759,7 @@ func writeStateFile(path string, raw []byte) error {
 	if err != nil {
 		return fmt.Errorf("compress state: %w", err)
 	}
-	copy(payload[:], stateMagic)
+	copy(payload, stateMagic)
 	payload[4] = stateVersion
 	binary.LittleEndian.PutUint32(payload[8:12], uint32(len(raw)))
 
@@ -1273,4 +1273,114 @@ func (fc *FrameController) Thumbnail(slot int) (image.Image, bool) {
 		return nil, false
 	}
 	return img, true
+}
+
+// pausedForTouch stops emulation around a call that touches core state
+// (savestates must not race the emulation goroutine), then resumes unless the
+// player had paused the game explicitly.
+func (a *app) pausedForTouch(fn func() error) error {
+	wasPaused := a.paused
+	a.session.Pause()
+	err := fn()
+	if !wasPaused {
+		a.session.Resume()
+	}
+	return err
+}
+
+// saveStateSlot serializes the running game into the active slot. Saving into
+// an occupied slot asks for confirmation first, hosted by the pause menu.
+func (a *app) saveStateSlot() {
+	slot := a.session.ActiveStateSlot()
+	slots := a.session.Slots()
+	if slot >= 0 && slot < len(slots) && slots[slot].Exists {
+		if a.menu != nil {
+			a.session.Pause()
+			a.menu.Open(true, a.session.Title())
+			a.menu.PromptOverwriteSave(slot)
+			return
+		}
+	}
+	if err := a.pausedForTouch(func() error { return a.session.SaveStateSlot(slot) }); err != nil {
+		a.osd.show(NoticeOptions{
+			Title:     "Save Failed",
+			Subtitle:  err.Error(),
+			Placement: noticeTopLeft,
+		})
+		return
+	}
+	a.osd.show(NoticeOptions{
+		Icon:      IconCheck,
+		Title:     "State Saved",
+		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
+		Placement: noticeTopLeft,
+	})
+}
+
+// loadStateSlot restores the most recent savestate into the running game.
+func (a *app) loadStateSlot() {
+	slot := a.session.NewestStateSlot()
+	if slot < 0 {
+		a.osd.show(NoticeOptions{
+			Title:     "No Save States",
+			Placement: noticeTopLeft,
+		})
+		return
+	}
+	if err := a.pausedForTouch(func() error { return a.session.LoadState(slot) }); err != nil {
+		a.osd.show(NoticeOptions{
+			Title:     "Load Failed",
+			Subtitle:  err.Error(),
+			Placement: noticeTopLeft,
+		})
+		return
+	}
+	a.osd.show(NoticeOptions{
+		Icon:      IconCheck,
+		Title:     "State Loaded",
+		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
+		Placement: noticeTopLeft,
+	})
+}
+
+// cycleSaveSlot moves the shortcut save target by dir and shows the new slot.
+func (a *app) cycleSaveSlot(dir int) {
+	slot := (a.session.ActiveStateSlot() + dir + savestateSlotCount) % savestateSlotCount
+	a.session.SetActiveStateSlot(slot)
+	a.osd.show(NoticeOptions{
+		Title:     "Save Slot",
+		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
+		Placement: noticeBottomCenter,
+	})
+}
+
+// togglePause freezes or resumes emulation without opening the menu.
+func (a *app) togglePause() {
+	a.paused = !a.paused
+	if a.paused {
+		a.session.Pause()
+		a.osd.show(NoticeOptions{Title: "Paused", Placement: noticeBottomCenter})
+		return
+	}
+	a.session.Resume()
+	a.osd.show(NoticeOptions{Title: "Resumed", Placement: noticeBottomCenter})
+}
+
+// takeScreenshot writes the last presented frame to saves/screenshots.
+func (a *app) takeScreenshot() {
+	path, err := a.session.Screenshot()
+	if err != nil {
+		a.osd.show(NoticeOptions{
+			Title:     "Screenshot Failed",
+			Subtitle:  err.Error(),
+			Placement: noticeTopLeft,
+		})
+		return
+	}
+	a.osd.show(NoticeOptions{
+		Icon:      IconCheck,
+		Title:     "Screenshot Saved",
+		Subtitle:  filepath.Base(path),
+		Placement: noticeTopLeft,
+	})
 }

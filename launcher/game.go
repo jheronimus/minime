@@ -139,7 +139,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		return nil, err
 	}
 
-	if !sysInfo.BlockExtract && strings.EqualFold(filepath.Ext(cfg.ROMPath), ".zip") {
+	switch {
+	case !sysInfo.BlockExtract && strings.EqualFold(filepath.Ext(cfg.ROMPath), ".zip"):
 		entryPath, tempDir, err = extractZipToTemp(cfg.ROMPath)
 		if err != nil {
 			return fail(fmt.Errorf("extract ROM %s: %w", cfg.ROMPath, err))
@@ -150,12 +151,12 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 				return fail(fmt.Errorf("read extracted ROM %s: %w", entryPath, err))
 			}
 		}
-	} else if sysInfo.NeedFullpath {
+	case sysInfo.NeedFullpath:
 		entryPath, err = filepath.Abs(cfg.ROMPath)
 		if err != nil {
 			return fail(fmt.Errorf("resolve ROM path %s: %w", cfg.ROMPath, err))
 		}
-	} else {
+	default:
 		romData, entryPath, err = loadROMFile(cfg.ROMPath)
 		if err != nil {
 			return fail(fmt.Errorf("read ROM %s: %w", cfg.ROMPath, err))
@@ -732,6 +733,15 @@ func (s *GameSession) Update() error {
 	}
 	return nil
 }
+
+// Profiling A/B switches: audioSinkEnabled is false under MINIME_NOAUDIO, so core
+// samples never reach the audio device, and presentEnabled is false under
+// MINIME_NOPRESENT, leaving the scaled screen blit out of the frame. Either
+// isolates that stage's cost from the rest of the pipeline.
+var (
+	audioSinkEnabled = os.Getenv("MINIME_NOAUDIO") == ""
+	presentEnabled   = os.Getenv("MINIME_NOPRESENT") == ""
+)
 
 // Draw implements ebiten.Game: upload the newest completed frame, if one
 // arrived, and present it.

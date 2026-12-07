@@ -269,7 +269,7 @@ func (r *FrameRenderer) Present(screen *ebiten.Image, aspectRatio float64) {
 	// The aspect override reshapes the effective source size; fitRect finds
 	// the letterboxed box, and the real frame stretches over it.
 	effW := int(ch*ar + 0.5)
-	scale, ox, oy := fitRect(effW, int(ch), sb.Dx(), sb.Dy())
+	scale, ox, oy := fitRect(effW, int(ch), sb.Dx(), sb.Dy(), fitContain)
 	boxW, boxH := float64(effW)*scale, ch*scale
 
 	opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}

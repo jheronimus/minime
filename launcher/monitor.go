@@ -16,8 +16,9 @@ import (
 // monitor.go is the launcher's single hardware event listener. One poll loop
 // watches every hotpluggable surface — SD cards, the 3.5mm jack, Bluetooth
 // devices, Wi-Fi connectivity, HDMI and the lid — and dispatches transitions to
-// main.go. Subsystems only expose state: cardui/bluetooth/wifi do not decide
-// what happens when something connects, and the audio route is owned here.
+// main.go. Subsystems only expose state: cards/bluetooth/wifi do not decide
+// what happens when something connects, and the audio route is owned here. The
+// notice wording each transition produces is part of this domain too.
 
 // AudioRoute is the active audio output. Wired headphones outrank Bluetooth,
 // which outranks HDMI; the onboard speakers are the fallback.
@@ -112,6 +113,47 @@ type MonitorEvent struct {
 	SSID string
 	// Device is the block device of an SD card transition.
 	Device string
+}
+
+// Notice is the on-screen notice for the transition, false when the event has
+// no toast of its own. Device wording lives here, with the device domain.
+func (ev MonitorEvent) Notice() (NoticeOptions, bool) {
+	switch ev.Kind {
+	case EventHDMIConnected:
+		return NoticeOptions{Icon: IconCheck, Title: "HDMI Connected", Subtitle: "720p · Internal screen off", Placement: noticeTopLeft}, true
+	case EventHDMIDisconnected:
+		return NoticeOptions{Title: "HDMI Disconnected", Placement: noticeTopLeft}, true
+	case EventAudioRouteChanged:
+		return NoticeOptions{Icon: IconVolume, Title: "Audio Output", Subtitle: ev.Route.String(), Placement: noticeTopLeft}, true
+	case EventControllerConnected:
+		return NoticeOptions{
+			Icon: IconBluetoothConnected, Tint: noticeNeutral, Title: "Controller Connected",
+			Subtitle: fmt.Sprintf("%s · Player %d", ev.Controller.Name, ev.Controller.Port+1), Placement: noticeTopLeft,
+		}, true
+	case EventControllerDisconnected:
+		return NoticeOptions{Icon: IconBluetoothOff, Tint: noticeNeutral, Title: "Controller Disconnected", Subtitle: ev.Controller.Name, Placement: noticeTopLeft}, true
+	case EventSDCardMounted:
+		return NoticeOptions{Icon: IconCheck, Title: "SD Card Mounted", Subtitle: ev.Device, Placement: noticeTopLeft}, true
+	case EventSDCardRemoved:
+		return NoticeOptions{Title: "SD Card Removed", Placement: noticeTopLeft}, true
+	case EventWiFiConnected:
+		return NoticeOptions{Icon: IconWifi, Title: "Wi-Fi Connected", Subtitle: ev.SSID, Placement: noticeTopLeft}, true
+	case EventWiFiDisconnected:
+		return NoticeOptions{Icon: IconWifiOff, Title: "Wi-Fi Disconnected", Subtitle: ev.SSID, Placement: noticeTopLeft}, true
+	case EventBTDeviceConnected, EventBTDeviceDisconnected:
+		// Gamepads already get a controller toast with their player port.
+		if ev.BTKind == BTKindGamepad {
+			return NoticeOptions{}, false
+		}
+		if ev.Kind == EventBTDeviceConnected {
+			return NoticeOptions{
+				Icon: IconBluetoothConnected, Tint: noticeNeutral, Title: "Bluetooth Connected",
+				Subtitle: fmt.Sprintf("%s · %s", ev.Name, ev.BTKind.String()), Placement: noticeTopLeft,
+			}, true
+		}
+		return NoticeOptions{Icon: IconBluetoothOff, Tint: noticeNeutral, Title: "Bluetooth Disconnected", Subtitle: ev.Name, Placement: noticeTopLeft}, true
+	}
+	return NoticeOptions{}, false
 }
 
 // MonitorState is a consistent snapshot of every external device decision.
@@ -498,7 +540,7 @@ func (s *MonitorService) headphones() bool {
 	if err != nil {
 		return false
 	}
-	for _, block := range strings.Split(string(out), "numid=") {
+	for block := range strings.SplitSeq(string(out), "numid=") {
 		low := strings.ToLower(block)
 		isJack := strings.Contains(low, "jack") &&
 			(strings.Contains(low, "headphone") || strings.Contains(low, "hp"))
@@ -524,7 +566,7 @@ func soundCards() (codec, hdmi int) {
 	if err != nil {
 		return -1, -1
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] < '0' || line[0] > '9' {
 			continue

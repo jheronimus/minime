@@ -284,7 +284,7 @@ func mountSource(path string) string {
 	}()
 	buf := make([]byte, 64*1024)
 	n, _ := f.Read(buf)
-	for _, line := range strings.Split(string(buf[:n]), "\n") {
+	for line := range strings.SplitSeq(string(buf[:n]), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && fields[1] == path {
 			return fields[0]
@@ -381,4 +381,127 @@ func unmountDir(path string) {
 	if err := exec.Command("umount", path).Run(); err != nil {
 		_ = exec.Command("umount", "-l", path).Run()
 	}
+}
+
+// --- Card dialogs ---
+//
+// SD slot transitions arrive from monitor.go (EventSDCardMounted /
+// EventSDCardRemoved / EventSDCardNeedsFormat). The card layer answers them with
+// the format and settings-replica dialogs below; the dialog primitive itself
+// lives in ui.go.
+
+// raiseFormatPrompt offers to prepare an unusable card. Formatting erases the
+// card, so it always takes an explicit yes.
+func (a *app) raiseFormatPrompt() {
+	a.cardPrompted = true
+	a.dialog = &dialog{
+		Title:   "Card in Slot 2 Is Not FAT32",
+		Body:    "Format it as a Minime data card?\nEverything on it will be erased.",
+		Actions: []string{"Format", "Cancel"},
+		onAnswer: func(choice int) {
+			if choice != 0 {
+				return
+			}
+			if err := a.cards.FormatPending(); err != nil {
+				a.browser.SetStatus("Format failed: " + err.Error())
+				return
+			}
+			a.browser.SetRoots(a.cards.RomDirs())
+			if data, ok := a.cards.DataCard(); ok {
+				a.pushSettings(a.cards.System(), data)
+			}
+			a.settingsChecked = true
+			a.browser.SetStatus("Data card ready")
+		},
+	}
+}
+
+// checkSettingsReplica reconciles the boot card's live settings with the data
+// card's mirror. It runs once per card change.
+func (a *app) checkSettingsReplica() {
+	if a.settingsChecked {
+		return
+	}
+	data, ok := a.cards.DataCard()
+	if !ok {
+		return
+	}
+	sys := a.cards.System()
+	a.settingsChecked = true
+
+	if !isReplica(data) {
+		// An empty data card receives this card's settings. A card that already
+		// carries another system's settings is left alone: it may be a foreign
+		// system card, and overwriting it would be destructive.
+		if _, files, has := newestFileTime(data.ConfigDir()); !has || files == 0 {
+			a.pushSettings(sys, data)
+		}
+		return
+	}
+
+	d, _ := compareSettings(sys, data)
+	if !d.pull {
+		a.pushSettings(sys, data)
+		return
+	}
+	a.raiseSettingsPrompt(sys, data, d)
+}
+
+// raiseSettingsPrompt asks whether to adopt the data card's settings. Applying
+// them is not reversible and only takes effect after a reboot, so the prompt
+// ends with a reboot question.
+func (a *app) raiseSettingsPrompt(sys, data Card, d settingsDecision) {
+	title := "Settings Found on Data Card"
+	if !d.fresh {
+		title = "Newer Settings on Data Card"
+	}
+	a.cardPrompted = true
+	a.dialog = &dialog{
+		Title:   title,
+		Body:    fmt.Sprintf("The data card's copy is %s.\nApply it? This is not reversible.", describeAge(d.age)),
+		Actions: []string{"Apply", "Keep This Card's"},
+		onAnswer: func(choice int) {
+			if choice != 0 {
+				return
+			}
+			if err := restoreSettings(sys, data); err != nil {
+				a.browser.SetStatus("Settings: " + err.Error())
+				return
+			}
+			a.dialog = &dialog{
+				Title:   "Settings Applied",
+				Body:    "Reboot the device to take effect?",
+				Actions: []string{"Reboot", "Later"},
+				onAnswer: func(choice int) {
+					if choice == 0 && a.platform != nil {
+						a.platform.Reboot()
+					}
+				},
+			}
+		},
+	}
+}
+
+// pushSettings mirrors the boot card's settings onto the data card so a reflash
+// can restore them.
+func (a *app) pushSettings(sys, data Card) {
+	if err := syncSettings(sys, data); err != nil {
+		a.browser.SetStatus("Settings mirror: " + err.Error())
+	}
+}
+
+// applyCardChange refreshes the browser library and per-card save layout after
+// the second slot changes.
+func (a *app) applyCardChange() {
+	if a.cards == nil {
+		return
+	}
+	if a.browser != nil {
+		a.browser.SetRoots(a.cards.RomDirs())
+	}
+	for _, card := range a.cards.Cards() {
+		migrateSavestateLayout(card.SaveDir())
+	}
+	a.cardPrompted = false
+	a.settingsChecked = false
 }

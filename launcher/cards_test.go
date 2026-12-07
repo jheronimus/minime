@@ -70,8 +70,8 @@ func TestCompareSettingsReplica(t *testing.T) {
 		t.Fatalf("a foreign config must not look like this device's replica")
 	}
 
-	if err := markReplica(dc); err != nil {
-		t.Fatalf("markReplica: %v", err)
+	if err := writeMarker(dc, replicaMarker); err != nil {
+		t.Fatalf("writeMarker replica: %v", err)
 	}
 	mustWriteFile(t, bootSettings, "{}\n")
 
@@ -82,8 +82,8 @@ func TestCompareSettingsReplica(t *testing.T) {
 		t.Fatalf("fresh boot card = %+v (ok=%v), want a pull offer", d, ok)
 	}
 
-	if err := markSynced(sys); err != nil {
-		t.Fatalf("markSynced: %v", err)
+	if err := writeMarker(sys, configSyncedMarker); err != nil {
+		t.Fatalf("writeMarker synced: %v", err)
 	}
 	d, ok = compareSettings(sys, dc)
 	if !ok || d.pull {

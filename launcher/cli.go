@@ -7,32 +7,40 @@ import (
 	"os"
 )
 
-// HandleCLI processes CLI flags such as -update before starting the GUI.
-// Returns (true, exitCode) when a CLI command ran and the process should exit.
-func HandleCLI(args []string) (bool, int) {
+// cliOptions is the parsed command line the launcher starts with.
+type cliOptions struct {
+	// Shutdown shows the shutdown splash and powers the device off instead of
+	// starting the launcher.
+	Shutdown bool
+}
+
+// HandleCLI parses the command line and runs the one-shot commands (-update)
+// before the GUI exists. handled is true when the process must exit with code
+// instead of starting the launcher.
+func HandleCLI(args []string) (opts cliOptions, handled bool, code int) {
 	fs := flag.NewFlagSet("minime", flag.ContinueOnError)
 	doUpdate := fs.Bool("update", false, "check and install latest testing release")
-	_ = fs.Bool("shutdown", false, "display shutdown splash and power off")
+	shutdown := fs.Bool("shutdown", false, "display shutdown splash and power off")
 	if err := fs.Parse(args); err != nil {
-		return true, 2
+		return opts, true, 2
 	}
-
+	opts.Shutdown = *shutdown
 	if !*doUpdate {
-		return false, 0
+		return opts, false, 0
 	}
-
-	rootDir := appRoot()
 
 	ctx := context.Background()
+	rootDir := appRoot()
+
 	fmt.Println("[update] checking for testing release...")
 	update, err := CheckUpdates(ctx, rootDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[update] error: %v\n", err)
-		return true, 1
+		return opts, true, 1
 	}
 	if !update.Available {
 		fmt.Printf("[update] already up to date (board=%s commit=%s)\n", update.Board, update.MinimeCommit)
-		return true, 0
+		return opts, true, 0
 	}
 
 	fmt.Printf("[update] new testing build available for %s (%d bytes)\n", update.Board, update.AssetSize)
@@ -41,8 +49,8 @@ func HandleCLI(args []string) (bool, int) {
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[update] failed: %v\n", err)
-		return true, 1
+		return opts, true, 1
 	}
 	rebootDevice()
-	return true, 0
+	return opts, true, 0
 }

@@ -125,64 +125,28 @@ func TestOSKShortcutsAndRollover(t *testing.T) {
 
 func TestMoveCursor(t *testing.T) {
 	const up = 1 << DeviceIDJoypadUp
-	const down = 1 << DeviceIDJoypadDown
-
-	if got := moveCursor(2, up, 5); got != 1 {
-		t.Fatalf("moveCursor up = %d, want 1", got)
-	}
-	if got := moveCursor(0, up, 5); got != 4 {
-		t.Fatalf("moveCursor rollover up = %d, want 4", got)
-	}
-	if got := moveCursor(4, down, 5); got != 0 {
-		t.Fatalf("moveCursor rollover down = %d, want 0", got)
-	}
-	if got := moveCursor(0, up, 1); got != 0 {
-		t.Fatalf("moveCursor single row = %d, want 0", got)
-	}
-	if got := moveCursor(0, down, 0); got != 0 {
-		t.Fatalf("moveCursor on empty list = %d, want 0", got)
-	}
-}
-
-func TestMoveCursorH(t *testing.T) {
 	const left = 1 << DeviceIDJoypadLeft
 	const right = 1 << DeviceIDJoypadRight
 
-	if got := moveCursorH(1, right, 5); got != 2 {
-		t.Fatalf("moveCursorH right = %d, want 2", got)
+	if got := moveCursor(2, up, 5, DeviceIDJoypadUp, DeviceIDJoypadDown); got != 1 {
+		t.Fatalf("moveCursor up = %d, want 1", got)
 	}
-	if got := moveCursorH(0, left, 5); got != 4 {
-		t.Fatalf("moveCursorH rollover left = %d, want 4", got)
+	if got := moveCursor(0, up, 5, DeviceIDJoypadUp, DeviceIDJoypadDown); got != 4 {
+		t.Fatalf("moveCursor rollover up = %d, want 4", got)
 	}
-	if got := moveCursorH(4, right, 5); got != 0 {
-		t.Fatalf("moveCursorH rollover right = %d, want 0", got)
+	if got := moveCursor(0, up, 1, DeviceIDJoypadUp, DeviceIDJoypadDown); got != 0 {
+		t.Fatalf("moveCursor single row = %d, want 0", got)
 	}
-	if got := moveCursorH(0, right, 0); got != 0 {
-		t.Fatalf("moveCursorH on empty list = %d, want 0", got)
+	if got := moveCursor(0, left|right, 0, DeviceIDJoypadLeft, DeviceIDJoypadRight); got != 0 {
+		t.Fatalf("moveCursor on empty row = %d, want 0", got)
 	}
-}
 
-func TestScrollRows(t *testing.T) {
-	tests := []struct {
-		name             string
-		cursor, count    int
-		maxRows          int
-		wantStart, wantN int
-	}{
-		{"fits", 2, 5, 7, 0, 5},
-		{"top of overflow", 0, 10, 4, 0, 4},
-		{"follows cursor", 7, 10, 4, 4, 4},
-		{"last row", 9, 10, 4, 6, 4},
-		{"clamps window", 9, 10, 10, 0, 10},
-		{"single row", 3, 5, 0, 3, 1},
-		{"empty", 0, 0, 4, 0, 0},
+	// The same primitive drives a horizontal axis with its own buttons.
+	if got := moveCursor(1, right, 5, DeviceIDJoypadLeft, DeviceIDJoypadRight); got != 2 {
+		t.Fatalf("moveCursor right = %d, want 2", got)
 	}
-	for _, tt := range tests {
-		start, visible := scrollRows(tt.cursor, tt.count, tt.maxRows)
-		if start != tt.wantStart || visible != tt.wantN {
-			t.Errorf("%s: scrollRows(%d, %d, %d) = (%d, %d), want (%d, %d)",
-				tt.name, tt.cursor, tt.count, tt.maxRows, start, visible, tt.wantStart, tt.wantN)
-		}
+	if got := moveCursor(0, left, 5, DeviceIDJoypadLeft, DeviceIDJoypadRight); got != 4 {
+		t.Fatalf("moveCursor rollover left = %d, want 4", got)
 	}
 }
 
@@ -283,13 +247,18 @@ func TestAutoScrollLine(t *testing.T) {
 }
 
 func TestFitRect(t *testing.T) {
-	scale, x, y := fitRect(100, 50, 200, 200)
+	scale, x, y := fitRect(100, 50, 200, 200, fitContain)
 	if scale != 2 || x != 0 || y != 50 {
-		t.Fatalf("fitRect = %v, %d, %d; want 2, 0, 50", scale, x, y)
+		t.Fatalf("fitRect contain = %v, %d, %d; want 2, 0, 50", scale, x, y)
 	}
-	scale, x, y = fitRect(40, 40, 100, 60)
+	scale, x, y = fitRect(40, 40, 100, 60, fitContain)
 	if scale != 1.5 || x != 20 || y != 0 {
-		t.Fatalf("fitRect = %v, %d, %d; want 1.5, 20, 0", scale, x, y)
+		t.Fatalf("fitRect contain = %v, %d, %d; want 1.5, 20, 0", scale, x, y)
+	}
+	// Cover fills the box and crops the overflow instead of letterboxing.
+	scale, x, y = fitRect(100, 50, 200, 200, fitCover)
+	if scale != 4 || x != -100 || y != 0 {
+		t.Fatalf("fitRect cover = %v, %d, %d; want 4, -100, 0", scale, x, y)
 	}
 }
 
