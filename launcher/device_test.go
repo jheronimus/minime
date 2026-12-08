@@ -111,6 +111,57 @@ func TestInputServiceHotkeys(t *testing.T) {
 	}
 }
 
+func TestInputServicePublishPortOwnership(t *testing.T) {
+	input := &InputService{
+		nodes:    make(map[string]*inputNode),
+		ports:    make(map[string]int),
+		events:   make(chan ShortcutAction, 16),
+		stopCh:   make(chan struct{}),
+		fallback: &inputNode{scheme: SchemeAnbernic},
+	}
+
+	internal := &inputNode{path: "/dev/input/event0", scheme: SchemeAnbernic, port: 0}
+	internal.mask.Store(1 << DeviceIDJoypadA)
+	input.mu.Lock()
+	input.nodes[internal.path] = internal
+	input.mu.Unlock()
+
+	// With no external pad, internal evdev nodes feed player 1 (port 0).
+	input.Publish()
+	if got := input.StateForPort(0); got != 1<<DeviceIDJoypadA {
+		t.Fatalf("no external pad: port 0 = %#x, want %#x", got, uint16(1<<DeviceIDJoypadA))
+	}
+
+	// Connecting an external pad on port 0 disables on-device controls for port 0.
+	ext := &inputNode{
+		path:     "/dev/input/event1",
+		uniq:     "aa:bb:cc:dd:ee:ff",
+		external: true,
+		scheme:   SchemeXbox,
+		port:     0,
+	}
+	ext.mask.Store(1 << DeviceIDJoypadB)
+	input.mu.Lock()
+	input.nodes[ext.path] = ext
+	input.mu.Unlock()
+
+	input.Publish()
+	if got := input.StateForPort(0); got != 1<<DeviceIDJoypadB {
+		t.Fatalf("with external pad: port 0 = %#x, want %#x", got, uint16(1<<DeviceIDJoypadB))
+	}
+	// UI navigation via RawState still sees both controllers.
+	if raw := input.RawState(); raw&(1<<DeviceIDJoypadA) == 0 || raw&(1<<DeviceIDJoypadB) == 0 {
+		t.Fatalf("RawState() = %#x, want both A and B set", raw)
+	}
+
+	// Disconnecting the external pad returns port 0 to the built-in controls.
+	input.dropNode(ext)
+	input.Publish()
+	if got := input.StateForPort(0); got != 1<<DeviceIDJoypadA {
+		t.Fatalf("after external drop: port 0 = %#x, want %#x", got, uint16(1<<DeviceIDJoypadA))
+	}
+}
+
 // TestMenuChordsNeverOpenMenu covers the regression where releasing Menu after
 // a shortcut used to open it, including when Menu was pressed last.
 func TestMenuChordsNeverOpenMenu(t *testing.T) {
