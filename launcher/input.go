@@ -162,6 +162,8 @@ const (
 	keyVolumeDown     = 114
 	keyMenu           = 316
 	keyMenuAlt        = 139
+	btnThumbL         = 317 // BTN_THUMBL, left stick click
+	btnThumbR         = 318 // BTN_THUMBR, right stick click
 	swLid             = 0x00
 	swHeadphoneInsert = 0x02
 )
@@ -208,6 +210,9 @@ type InputService struct {
 	// published holds the per-port RetroPad mask for the emulation goroutine.
 	published [4]atomic.Uint32
 	prevMask  uint32 // desktop poll state, app-goroutine confined
+	// sticks reports whether the built-in controls expose clickable sticks.
+	// The key tester hides L3/R3 on stickless boards.
+	sticks bool
 
 	onSwitch func(code uint16, value int32)
 
@@ -311,6 +316,10 @@ func (is *InputService) addNode(path string) {
 		n.external = true
 		n.scheme = SchemeXbox
 		n.port = is.claimPortLocked(n.uniq)
+	} else if hasKeyCode(path, btnThumbL, btnThumbR) {
+		// Stick-click buttons identify a handheld with analog sticks even
+		// when no gamepad is attached.
+		is.sticks = true
 	}
 	is.nodes[path] = n
 	is.mu.Unlock()
@@ -321,7 +330,9 @@ func (is *InputService) addNode(path string) {
 }
 
 // claimPortLocked returns the controller's existing port or the lowest free
-// external port, and records it. Must hold is.mu.
+// external port, and records it. External pads start at player 1 (port 0):
+// the first connected controller takes over from the built-in controls.
+// Must hold is.mu.
 func (is *InputService) claimPortLocked(uniq string) int {
 	if p, ok := is.ports[uniq]; ok {
 		return p
@@ -332,7 +343,7 @@ func (is *InputService) claimPortLocked(uniq string) int {
 			used[other.port] = true
 		}
 	}
-	for p := 1; p < len(is.published); p++ {
+	for p := range len(is.published) {
 		if !used[p] {
 			is.ports[uniq] = p
 			return p
@@ -405,6 +416,26 @@ func readSysInput(path, attr string) string {
 	return strings.TrimSpace(string(data))
 }
 
+// hasKeyCode reports whether the node's key capability bitset includes any of
+// codes. The bitset is a list of 64-bit words printed high-word first.
+func hasKeyCode(path string, codes ...uint16) bool {
+	fields := strings.Fields(readSysInput(path, filepath.Join("capabilities", "key")))
+	for i, f := range fields {
+		v, err := strconv.ParseUint(strings.TrimPrefix(f, "0x"), 16, 64)
+		if err != nil {
+			continue
+		}
+		base := (len(fields) - 1 - i) * 64
+		for _, code := range codes {
+			c := int(code)
+			if c >= base && c < base+64 && v&(1<<(c-base)) != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // hasGamepadCapability reports whether the node exposes BTN_GAMEPAD (0x130) or
 // BTN_JOYSTICK (0x120). The key capability bitset is a list of 64-bit words;
 // the gamepad range lives in word 4 (bits 256-319).
@@ -470,18 +501,33 @@ func (is *InputService) desktopMask() uint32 {
 // Publish snapshots the effective input masks for the emulation goroutine.
 // RawState reaches into Ebiten's input API, which belongs to the game thread,
 // so the app loop publishes once per frame and off-thread readers use the
-// published value.
+// published value. The first external controller takes over player 1 from the
+// built-in controls; with no external pad the handheld keeps port 0.
 func (is *InputService) Publish() {
 	var ports [4]uint32
-	ports[0] = is.desktopMask() | is.fallback.mask.Load()
 	is.mu.Lock()
+	hasExternal := false
 	for _, n := range is.nodes {
+		if n.external {
+			hasExternal = true
+		}
 		ports[n.port] |= n.mask.Load()
 	}
 	is.mu.Unlock()
+	if !hasExternal {
+		ports[0] = is.desktopMask() | is.fallback.mask.Load()
+	}
 	for i := range ports {
 		is.published[i].Store(ports[i])
 	}
+}
+
+// HasSticks reports whether the built-in controls expose clickable sticks
+// (L3/R3). Stickless handhelds hide those keys from the key tester.
+func (is *InputService) HasSticks() bool {
+	is.mu.Lock()
+	defer is.mu.Unlock()
+	return is.sticks
 }
 
 // Snapshot returns the port-0 mask last published by the app loop.
@@ -560,8 +606,10 @@ func (is *InputService) listenNode(n *inputNode) {
 	file, err := os.Open(n.path)
 	if err != nil {
 		// A silent failure here quietly kills every key the device carries —
-		// e.g. a udev permission change hiding the volume rocker.
+		// e.g. a udev permission change hiding the volume rocker. Forget the
+		// node so the next Rescan retries it instead of treating it as known.
 		fmt.Fprintf(os.Stderr, "input: cannot open %s: %v\n", n.path, err)
+		is.dropNode(n)
 		return
 	}
 	defer func() {
@@ -603,12 +651,6 @@ func (is *InputService) listenNode(n *inputNode) {
 var hotkeyLog = sync.OnceValue(func() bool {
 	return os.Getenv("MINIME_HOTKEY_LOG") != ""
 })
-
-// processEvent feeds the local port-0 state machine. Kept for the tests and
-// for the simulator, which has no evdev nodes.
-func (is *InputService) processEvent(ev inputEvent) {
-	is.processNodeEvent(is.fallback, ev)
-}
 
 func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 	if ev.Type == evSw {
@@ -660,11 +702,17 @@ func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 			return
 		}
 		if n.xboxModifier.Load() && ev.Value == 1 {
-			if btn == DeviceIDJoypadX {
-				// Select+X is this scheme's "open menu".
+			// The physical X on an Xbox-labelled pad is the left face button
+			// (BTN_WEST), which positional RetroPad mapping calls Y; accept
+			// both so Select+X works by label and by position. Select+Start is
+			// the other guaranteed menu chord.
+			switch btn {
+			case DeviceIDJoypadX, DeviceIDJoypadY, DeviceIDJoypadStart:
 				is.emit(ShortcutMenu)
-			} else if s, ok := shortcutForPress(1<<ActionMenu, 1<<btn); ok {
-				is.emit(s.Action)
+			default:
+				if s, ok := shortcutForPress(1<<ActionMenu, 1<<btn); ok {
+					is.emit(s.Action)
+				}
 			}
 		}
 	}
@@ -760,7 +808,7 @@ var evdevBinds = map[uint16]uint32{
 	308: DeviceIDJoypadX, 31: DeviceIDJoypadX, // BTN_WEST (physical X on Nintendo layout), KEY_S
 	307: DeviceIDJoypadY, 30: DeviceIDJoypadY, // BTN_NORTH (physical Y on Nintendo layout), KEY_A
 	315: DeviceIDJoypadStart, 28: DeviceIDJoypadStart, // BTN_START, KEY_ENTER
-	314: DeviceIDJoypadSelect, 14: DeviceIDJoypadSelect, 54: DeviceIDJoypadSelect, // BTN_SELECT, KEY_BACKSPACE, KEY_RIGHTSHIFT
+	314: DeviceIDJoypadSelect, 14: DeviceIDJoypadSelect, 54: DeviceIDJoypadSelect, 158: DeviceIDJoypadSelect, 278: DeviceIDJoypadSelect, // BTN_SELECT, KEY_BACKSPACE, KEY_RIGHTSHIFT, KEY_BACK, BTN_BACK
 	310: DeviceIDJoypadL, 16: DeviceIDJoypadL, // BTN_TL, KEY_Q
 	311: DeviceIDJoypadR, 18: DeviceIDJoypadR, // BTN_TR, KEY_E
 	312:     DeviceIDJoypadL2,                   // BTN_TL2
@@ -772,18 +820,18 @@ var evdevBinds = map[uint16]uint32{
 // pad with SNES ABXY labels. BTN_MODE (the guide button) still opens the menu
 // when the pad has one, but Select+X is the guaranteed path.
 var evdevBindsXbox = map[uint16]uint32{
-	544:     DeviceIDJoypadUp,
-	545:     DeviceIDJoypadDown,
-	546:     DeviceIDJoypadLeft,
-	547:     DeviceIDJoypadRight,
-	305:     DeviceIDJoypadA, // right face, label A
-	304:     DeviceIDJoypadB, // bottom face, label B
-	307:     DeviceIDJoypadX, // top face, label X
-	308:     DeviceIDJoypadY, // left face, label Y
-	315:     DeviceIDJoypadStart,
-	314:     DeviceIDJoypadSelect,
-	310:     DeviceIDJoypadL,
-	311:     DeviceIDJoypadR,
+	544: DeviceIDJoypadUp, 103: DeviceIDJoypadUp,
+	545: DeviceIDJoypadDown, 108: DeviceIDJoypadDown,
+	546: DeviceIDJoypadLeft, 105: DeviceIDJoypadLeft,
+	547: DeviceIDJoypadRight, 106: DeviceIDJoypadRight,
+	305: DeviceIDJoypadA, 45: DeviceIDJoypadA, // right face, label A
+	304: DeviceIDJoypadB, 44: DeviceIDJoypadB, // bottom face, label B
+	307: DeviceIDJoypadX, 31: DeviceIDJoypadX, // top face, label X
+	308: DeviceIDJoypadY, 30: DeviceIDJoypadY, // left face, label Y
+	315: DeviceIDJoypadStart, 28: DeviceIDJoypadStart,
+	314: DeviceIDJoypadSelect, 14: DeviceIDJoypadSelect, 54: DeviceIDJoypadSelect, 158: DeviceIDJoypadSelect, 278: DeviceIDJoypadSelect,
+	310: DeviceIDJoypadL, 16: DeviceIDJoypadL,
+	311: DeviceIDJoypadR, 18: DeviceIDJoypadR,
 	312:     DeviceIDJoypadL2,
 	313:     DeviceIDJoypadR2,
 	keyMenu: ActionMenu,

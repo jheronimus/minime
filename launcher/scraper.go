@@ -173,16 +173,6 @@ func ssLargestPlaylistFile(path string) string {
 	return best
 }
 
-// ssGameInfo queries ScreenScraper for the game matching a local ROM file by
-// hash and returns its available media entries.
-func ssGameInfo(ctx context.Context, user, pass, system, path string) ([]ssMedia, error) {
-	h, err := ssHashROM(path)
-	if err != nil {
-		return nil, fmt.Errorf("screenscraper: hashing %s: %w", filepath.Base(path), err)
-	}
-	return ssLookup(ctx, user, pass, system, h, true)
-}
-
 // ssLookup performs one jeuInfos query. With byHash the request carries the
 // complete CRC/MD5/SHA1/size fingerprint; without it only the filename, size
 // and system are sent so ScreenScraper can match by name.

@@ -44,7 +44,7 @@ func main() {
 			return
 		}
 		var err error
-		if a, err = newApp(platform, cards, settings, audio, stop); err != nil {
+		if a, err = newApp(stop, platform, cards, settings, audio); err != nil {
 			fatal(err)
 		}
 	}
@@ -236,6 +236,12 @@ type app struct {
 	repeater buttonRepeater
 	osd      osd
 	showFPS  bool
+	// screenshotRequested is set by the Menu+B chord and fulfilled in Draw,
+	// after the whole frame (including menus and OSD chrome) is composited.
+	screenshotRequested bool
+	// lowBatteryAt schedules the graceful power-off after the low-battery
+	// message has been visible long enough to read.
+	lowBatteryAt time.Time
 
 	// Second-card handling: the slot is polled while the launcher is idle and
 	// any prompt waits until no game is running.
@@ -262,7 +268,7 @@ type app struct {
 
 // newApp builds and wires every launcher service. It waits for the audio boot
 // because the menu and the interface sounds need the device open.
-func newApp(platform *PlatformService, cards *CardManager, settings *SettingsStore, audio *audioBoot, stop context.Context) (*app, error) {
+func newApp(stop context.Context, platform *PlatformService, cards *CardManager, settings *SettingsStore, audio *audioBoot) (*app, error) {
 	audioSvc, sfx, err := audio.wait()
 	if err != nil {
 		return nil, err
@@ -272,7 +278,7 @@ func newApp(platform *PlatformService, cards *CardManager, settings *SettingsSto
 	if snap := settings.Snapshot(); snap.WiFiEnabled != nil {
 		_ = wifi.SetPowered(*snap.WiFiEnabled)
 	}
-	go wifi.PrewarmScan()
+	wifi.PrewarmScan()
 
 	bt := NewBluetoothService()
 	if snap := settings.Snapshot(); snap.BluetoothEnabled != nil {
@@ -376,7 +382,7 @@ func (a *app) bootMode() {
 	}
 	slot := -1
 	if s := os.Getenv("MINIME_LAUNCH_SLOT"); s != "" {
-		if n, err := strconv.Atoi(s); err != nil || n < 0 || n >= savestateSlotCount {
+		if n, err := strconv.Atoi(s); err != nil || n < 0 {
 			fmt.Fprintf(os.Stderr, "launch: bad MINIME_LAUNCH_SLOT %q\n", s)
 		} else {
 			slot = n
@@ -486,6 +492,19 @@ func (a *app) pollGlobalHotkeys() {
 	// API, which belongs to the app thread.
 	a.input.Publish()
 
+	// While the key tester is open it owns the raw input state; drop pending
+	// global shortcuts so B, MENU and the other system chords cannot act on
+	// the launcher behind it.
+	if a.menu != nil && a.menu.CapturesInput() {
+		for {
+			select {
+			case <-a.input.Events():
+			default:
+				return
+			}
+		}
+	}
+
 	for {
 		select {
 		case ev := <-a.input.Events():
@@ -521,6 +540,14 @@ func (a *app) pollGlobalHotkeys() {
 			case ShortcutScreenshot:
 				if a.gameplayActive() {
 					a.takeScreenshot()
+				} else {
+					// Launcher and menus are Ebiten screens; capture them after
+					// Draw composites the frame. Suppress this frame's menu input
+					// so the B in Menu+B does not also close the menu.
+					if a.menu != nil && a.menu.IsOpen() {
+						a.menu.SuppressNextInput()
+					}
+					a.requestSystemScreenshot()
 				}
 			case ShortcutSuspend:
 				a.suspend()
@@ -606,9 +633,6 @@ func (a *app) handleMonitorEvent(ev MonitorEvent) {
 	case EventHDMIDisconnected:
 		a.setHDMIMode(false)
 	case EventAudioRouteChanged:
-		if ev.AudioReopened && a.session != nil {
-			a.session.RebindAudio()
-		}
 	case EventLidClosed:
 		// A closed lid means sleep only when the handheld screen is still the
 		// display; on HDMI the device keeps running on the TV.
@@ -629,6 +653,51 @@ func (a *app) handleMonitorEvent(ev MonitorEvent) {
 	if notice, ok := ev.Notice(); ok {
 		a.osd.show(notice)
 	}
+}
+
+// checkLowBattery handles a critically low battery: bank the running game,
+// show a readable message, then power off through the normal shutdown splash.
+// It returns true while the countdown owns the frame so nothing overwrites the
+// message or races the save.
+func (a *app) checkLowBattery() bool {
+	now := time.Now()
+	if !a.lowBatteryAt.IsZero() {
+		if now.Before(a.lowBatteryAt) {
+			return true
+		}
+		a.lowBatteryAt = time.Time{}
+		a.closeSession()
+		a.splash = newShutdownSplash(a.sfx)
+		return true
+	}
+	if a.platform == nil {
+		return false
+	}
+	bat := a.platform.State().Battery
+	if bat.Charging || bat.Percent < 0 || bat.Percent > 1 {
+		return false
+	}
+
+	a.lowBatteryAt = now.Add(4 * time.Second)
+	subtitle := "Powering off..."
+	if a.session != nil {
+		a.session.Pause()
+		slot := nextEmptySlot(a.session.Slots(), a.session.ActiveStateSlot())
+		err := a.pausedForTouch(func() error { return a.session.SaveStateSlot(slot) })
+		if err != nil {
+			subtitle = "Could not save state. Powering off..."
+		} else {
+			a.session.SetActiveStateSlot(slot)
+			subtitle = fmt.Sprintf("State saved to slot %d. Powering off...", slot+1)
+		}
+	}
+	a.osd.show(NoticeOptions{
+		Title:     "Battery Low",
+		Subtitle:  subtitle,
+		Placement: noticeTopCenter,
+		Duration:  4 * time.Second,
+	})
+	return true
 }
 
 // gameplayActive reports whether in-game shortcuts should act: a session is
@@ -656,6 +725,10 @@ func (a *app) update() error {
 	// closes its core, player and extracted ROM instead of being killed.
 	if a.stop != nil && a.stop.Err() != nil {
 		return ebiten.Termination
+	}
+
+	if a.checkLowBattery() {
+		return nil
 	}
 
 	if a.splash != nil {
@@ -731,6 +804,14 @@ func (a *app) update() error {
 }
 
 func (a *app) Draw(screen *ebiten.Image) {
+	a.draw(screen)
+	if a.screenshotRequested {
+		a.screenshotRequested = false
+		a.captureSystemScreenshot(screen)
+	}
+}
+
+func (a *app) draw(screen *ebiten.Image) {
 	if !a.firstFrameLogged {
 		bootProfile("ebiten.first-draw")
 		a.firstFrameLogged = true

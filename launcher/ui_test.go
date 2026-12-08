@@ -443,3 +443,40 @@ func TestWheelTitleStyleAndSizing(t *testing.T) {
 		}
 	}
 }
+
+// buttonLabel maps a libretro button bit to its hint-badge label.
+func buttonLabel(bit uint32) string {
+	switch bit {
+	case DeviceIDJoypadA:
+		return "A"
+	case DeviceIDJoypadB:
+		return "B"
+	case DeviceIDJoypadX:
+		return "X"
+	case DeviceIDJoypadY:
+		return "Y"
+	case DeviceIDJoypadStart:
+		return "START"
+	case DeviceIDJoypadSelect:
+		return "SELECT"
+	case DeviceIDJoypadL:
+		return "L1"
+	case DeviceIDJoypadL2:
+		return "L2"
+	case DeviceIDJoypadR:
+		return "R1"
+	case DeviceIDJoypadR2:
+		return "R2"
+	case DeviceIDJoypadUp:
+		return "▲"
+	case DeviceIDJoypadDown:
+		return "▼"
+	case DeviceIDJoypadLeft:
+		return "◀"
+	case DeviceIDJoypadRight:
+		return "▶"
+	case ActionMenu:
+		return "MENU"
+	}
+	return ""
+}

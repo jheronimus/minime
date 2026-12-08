@@ -1364,6 +1364,9 @@ func drawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
 		iconSize = 18
 		margin   = 16
 		gap      = 10
+		// Tray icons hang lower so their centers line up with the menu title;
+		// keeping the offset global stops them jumping between views.
+		trayY = 22
 	)
 	right := w - margin
 	band := iconSize + 8
@@ -1378,26 +1381,26 @@ func drawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
 
 	if s.Time != "" {
 		tw := int(textWidth(s.Time, textSmall, weightRegular))
-		drawText(dst, s.Time, float64(right-tw), float64(vcenterY(8, band, textSmall, weightRegular)),
+		drawText(dst, s.Time, float64(right-tw), float64(vcenterY(trayY, band, textSmall, weightRegular)),
 			TextOptions{Size: textSmall, Color: fg})
 		right -= tw + gap
 	}
 	if s.Battery >= 0 {
 		pct := fmt.Sprintf("%d%%", s.Battery)
 		pw := int(textWidth(pct, textSmall, weightRegular))
-		drawText(dst, pct, float64(right-pw), float64(vcenterY(8, band, textSmall, weightRegular)),
+		drawText(dst, pct, float64(right-pw), float64(vcenterY(trayY, band, textSmall, weightRegular)),
 			TextOptions{Size: textSmall, Color: pctColor})
 		right -= pw + gap
 		drawIcon(dst, batteryIcon(s.Battery, s.Charging),
-			image.Rect(right-22, 8, right, 8+band), IconOptions{Color: fg})
+			image.Rect(right-22, trayY, right, trayY+band), IconOptions{Color: fg})
 		right -= 22 + gap
 	}
 	if s.Bluetooth {
-		drawIcon(dst, IconBluetooth, image.Rect(right-iconSize, 8, right, 8+band), IconOptions{Color: fg})
+		drawIcon(dst, IconBluetooth, image.Rect(right-iconSize, trayY, right, trayY+band), IconOptions{Color: fg})
 		right -= iconSize + gap
 	}
 	if s.WiFi {
-		drawIcon(dst, IconWifi, image.Rect(right-iconSize, 8, right, 8+band), IconOptions{Color: fg})
+		drawIcon(dst, IconWifi, image.Rect(right-iconSize, trayY, right, trayY+band), IconOptions{Color: fg})
 	}
 }
 
@@ -1449,43 +1452,6 @@ func drawKeyBadge(dst *ebiten.Image, x, y int, badge string, onScrim bool) int {
 			TextOptions{Size: textTiny, Weight: weightSemiBold, Color: glyph, Align: alignCenter})
 	}
 	return w
-}
-
-// buttonLabel maps a libretro button bit to its hint-badge label.
-func buttonLabel(bit uint32) string {
-	switch bit {
-	case DeviceIDJoypadA:
-		return "A"
-	case DeviceIDJoypadB:
-		return "B"
-	case DeviceIDJoypadX:
-		return "X"
-	case DeviceIDJoypadY:
-		return "Y"
-	case DeviceIDJoypadStart:
-		return "START"
-	case DeviceIDJoypadSelect:
-		return "SELECT"
-	case DeviceIDJoypadL:
-		return "L1"
-	case DeviceIDJoypadL2:
-		return "L2"
-	case DeviceIDJoypadR:
-		return "R1"
-	case DeviceIDJoypadR2:
-		return "R2"
-	case DeviceIDJoypadUp:
-		return "▲"
-	case DeviceIDJoypadDown:
-		return "▼"
-	case DeviceIDJoypadLeft:
-		return "◀"
-	case DeviceIDJoypadRight:
-		return "▶"
-	case ActionMenu:
-		return "MENU"
-	}
-	return ""
 }
 
 // drawKeyCap draws one Key Tester keycap, filled in accent while pressed.
@@ -1886,7 +1852,7 @@ func (k *osk) draw(screen *ebiten.Image, r image.Rectangle, masked bool) {
 		for cIdx, label := range row {
 			x := r.Min.X + cIdx*(keyW+keyGap)
 			y := startY + rIdx*(keyH+keyGap)
-			cap := image.Rect(x, y, x+keyW, y+keyH)
+			keyRect := image.Rect(x, y, x+keyW, y+keyH)
 			selected := rIdx == k.row && cIdx == k.col
 			fill := theme.surface
 			switch label {
@@ -1896,7 +1862,7 @@ func (k *osk) draw(screen *ebiten.Image, r image.Rectangle, masked bool) {
 			if selected {
 				fill = theme.accent
 			}
-			drawSurface(screen, cap, SurfaceOptions{Radius: radiusKeycap, Fill: fill})
+			drawSurface(screen, keyRect, SurfaceOptions{Radius: radiusKeycap, Fill: fill})
 			labelColor := theme.text
 			badgeColor := theme.textMuted
 			if selected {

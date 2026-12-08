@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/png"
 	"io"
 	"math"
 	"os"
@@ -557,22 +556,6 @@ func (s *GameSession) ResumeAudio() {
 	}
 }
 
-// RebindAudio recreates the player after the ALSA default PCM changed (the
-// devices service re-opens the shared context on a Bluetooth or HDMI route).
-// The ring buffer survives, so the new player resumes the same stream.
-func (s *GameSession) RebindAudio() {
-	if s.audio == nil {
-		return
-	}
-	if s.audioPlayer != nil {
-		s.audioPlayer.PauseAndStopReading()
-	}
-	s.audioPlayer = s.audio.NewPlayer(s.audioBuf)
-	if s.audioPlayer != nil && s.running {
-		s.audioPlayer.Play()
-	}
-}
-
 // SetOutputVolume scales the desktop player's volume to the platform mixer
 // level. Handhelds own volume in the ALSA mixer and keep the player at unity
 // gain, so this is a no-op on Linux.
@@ -814,36 +797,6 @@ func (s *GameSession) SetActiveStateSlot(slot int) { s.frame.SetActiveSlot(slot)
 // NewestStateSlot returns the most recently written slot, or -1 when the game
 // has no savestates.
 func (s *GameSession) NewestStateSlot() int { return s.frame.NewestSlot() }
-
-// Screenshot writes the last presented frame as a PNG under
-// saves/screenshots and returns the file path.
-func (s *GameSession) Screenshot() (string, error) {
-	frame, ok := s.frames.Capture()
-	if !ok {
-		return "", errors.New("no frame to capture")
-	}
-	img := image.NewNRGBA(image.Rect(0, 0, frame.Width, frame.Height))
-	copy(img.Pix, frame.RGBA)
-
-	dir := filepath.Join(s.saveDir, "screenshots")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("create screenshot directory: %w", err)
-	}
-	title := strings.NewReplacer("/", "-", "\\", "-").Replace(s.title)
-	path := filepath.Join(dir, fmt.Sprintf("%s-%s.png", title, time.Now().Format("20060102-150405")))
-	f, err := os.Create(path)
-	if err != nil {
-		return "", fmt.Errorf("create screenshot: %w", err)
-	}
-	if err := png.Encode(f, img); err != nil {
-		_ = f.Close()
-		return "", fmt.Errorf("encode screenshot: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("close screenshot: %w", err)
-	}
-	return path, nil
-}
 
 // Slots reports the savestate slots of the running game.
 func (s *GameSession) Slots() []SavestateSlot { return s.frame.Slots() }

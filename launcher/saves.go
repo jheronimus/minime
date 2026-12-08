@@ -37,7 +37,6 @@ const (
 	rewindCadenceFrames = 16       // capture every N core frames (~267ms at 60fps)
 	rewindPoolSize      = 3        // concurrent serialize slots on the frame thread
 	rewindEntryCapacity = 4096     // metadata ring; bounds rewind depth for tiny cores
-	savestateSlotCount  = 20       // MinUI-compatible slot count
 	fastForwardSpeed    = 4        // TPS multiplier while Menu+L1 is held
 	thumbnailWidth      = 160
 	thumbnailHeight     = 120
@@ -672,19 +671,23 @@ func allDigits(s string) bool {
 	return true
 }
 
-// FindSavestates scans the game's save folder for its savestate slots. The
-// returned slice always has savestateSlotCount entries, indexed by slot. Files
-// are matched by their exact "st<N>" name rather than globbed: titles routinely
+// FindSavestates scans the game's save folder for its savestate slots. Slots
+// are unlimited: the returned slice is indexed by slot number and extends to
+// the highest slot found (empty when the game has no states). Files are
+// matched by their exact "st<N>" name rather than globbed: titles routinely
 // contain glob metacharacters, and a half-written "st2.tmp" must not count.
 func FindSavestates(saveDir, title string) []SavestateSlot {
-	slots := make([]SavestateSlot, savestateSlotCount)
-	for i := range slots {
-		slots[i].Slot = i
-	}
 	entries, err := os.ReadDir(gameSaveDir(saveDir, title))
 	if err != nil {
-		return slots
+		return nil
 	}
+	type found struct {
+		exists  bool
+		thumb   bool
+		modTime time.Time
+	}
+	bySlot := make(map[int]found)
+	highest := -1
 	const prefix = "st"
 	for _, e := range entries {
 		if e.IsDir() {
@@ -701,19 +704,36 @@ func FindSavestates(saveDir, title string) []SavestateSlot {
 			continue
 		}
 		slot, err := strconv.Atoi(num)
-		if err != nil || slot >= savestateSlotCount {
+		if err != nil || slot < 0 {
 			continue
 		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
+		entry := bySlot[slot]
 		if isThumb {
-			slots[slot].HasThumbnail = true
-			continue
+			entry.thumb = true
+		} else {
+			entry.exists = true
+			entry.modTime = info.ModTime()
 		}
-		slots[slot].Exists = true
-		slots[slot].ModTime = info.ModTime()
+		bySlot[slot] = entry
+		if slot > highest {
+			highest = slot
+		}
+	}
+	if highest < 0 {
+		return nil
+	}
+	slots := make([]SavestateSlot, highest+1)
+	for i := range slots {
+		slots[i].Slot = i
+		if entry, ok := bySlot[i]; ok {
+			slots[i].Exists = entry.exists
+			slots[i].HasThumbnail = entry.thumb
+			slots[i].ModTime = entry.modTime
+		}
 	}
 	return slots
 }
@@ -721,15 +741,16 @@ func FindSavestates(saveDir, title string) []SavestateSlot {
 // nextEmptySlot returns the first empty slot after the given slot, wrapping at
 // the end. When every slot is occupied it returns the slot after 'after' — the
 // rotation target. 'after' may be -1 for "before the first slot".
+// nextEmptySlot returns the first free slot after the given one. When every
+// slot up to the current end is occupied it returns len(slots), extending the
+// unlimited slot list by one.
 func nextEmptySlot(slots []SavestateSlot, after int) int {
-	n := len(slots)
-	for i := 1; i <= n; i++ {
-		slot := (after + i + n) % n
+	for slot := after + 1; slot < len(slots); slot++ {
 		if !slots[slot].Exists {
 			return slot
 		}
 	}
-	return (after + 1 + n) % n
+	return max(after+1, len(slots))
 }
 
 // newestSavestate returns the most recently written existing slot, or nil
@@ -1188,13 +1209,18 @@ func (fc *FrameController) flushAudio() {
 // ActiveSlot returns the slot shortcut saves write to: the first empty slot
 // after the last used one.
 func (fc *FrameController) ActiveSlot() int {
+	// After deleting the highest slots, clamp the shortcut target to the first
+	// free index so a save never leaves a gap behind the last used slot.
+	if n := len(fc.Slots()); fc.activeSlot > n {
+		return n
+	}
 	return fc.activeSlot
 }
 
 // SetActiveSlot moves the shortcut save target, used by the save-slot cycle
-// shortcuts.
+// shortcuts. Slots are unlimited, so only a negative index is invalid.
 func (fc *FrameController) SetActiveSlot(slot int) {
-	if slot < 0 || slot >= savestateSlotCount {
+	if slot < 0 {
 		return
 	}
 	fc.activeSlot = slot
@@ -1213,7 +1239,7 @@ func (fc *FrameController) NewestSlot() int {
 // thumbnail, returning the slot used. The active slot then advances to the
 // next empty one, so successive shortcut saves never overwrite a state.
 func (fc *FrameController) SaveSavestate() (int, error) {
-	slot := fc.activeSlot
+	slot := fc.ActiveSlot()
 	return slot, fc.SaveSavestateSlot(slot)
 }
 
@@ -1221,7 +1247,7 @@ func (fc *FrameController) SaveSavestate() (int, error) {
 // where the user picked the slot. It never prompts for overwrite: the caller
 // owns that decision.
 func (fc *FrameController) SaveSavestateSlot(slot int) error {
-	if slot < 0 || slot >= savestateSlotCount {
+	if slot < 0 {
 		return fmt.Errorf("savestate slot %d out of range", slot)
 	}
 	raw := make([]byte, fc.core.SerializeSize())
@@ -1244,7 +1270,7 @@ func (fc *FrameController) SaveSavestateSlot(slot int) error {
 
 // LoadSavestate restores a slot into the core and resets the rewind buffer.
 func (fc *FrameController) LoadSavestate(slot int) error {
-	if slot < 0 || slot >= savestateSlotCount {
+	if slot < 0 {
 		return fmt.Errorf("savestate slot %d out of range", slot)
 	}
 	raw, err := readStateFile(stateFilePath(fc.saveDir, fc.title, slot))
@@ -1281,7 +1307,7 @@ func (fc *FrameController) LoadSavestate(slot int) error {
 
 // DeleteSavestate removes a slot's state and thumbnail.
 func (fc *FrameController) DeleteSavestate(slot int) error {
-	if slot < 0 || slot >= savestateSlotCount {
+	if slot < 0 {
 		return fmt.Errorf("savestate slot %d out of range", slot)
 	}
 	for _, path := range []string{
@@ -1305,7 +1331,7 @@ func (fc *FrameController) Slots() []SavestateSlot {
 
 // Thumbnail decodes a slot's thumbnail, if present.
 func (fc *FrameController) Thumbnail(slot int) (image.Image, bool) {
-	if slot < 0 || slot >= savestateSlotCount {
+	if slot < 0 {
 		return nil, false
 	}
 	img, err := decodeImageFile(thumbnailPath(fc.saveDir, fc.title, slot))
@@ -1385,7 +1411,10 @@ func (a *app) loadStateSlot() {
 
 // cycleSaveSlot moves the shortcut save target by dir and shows the new slot.
 func (a *app) cycleSaveSlot(dir int) {
-	slot := (a.session.ActiveStateSlot() + dir + savestateSlotCount) % savestateSlotCount
+	// Walk the used slots plus the next free one; with no states yet that is
+	// just slot 0.
+	count := len(a.session.Slots()) + 1
+	slot := (a.session.ActiveStateSlot() + dir + count) % count
 	a.session.SetActiveStateSlot(slot)
 	a.osd.show(NoticeOptions{
 		Title:     "Save Slot",
@@ -1404,23 +1433,4 @@ func (a *app) togglePause() {
 	}
 	a.session.Resume()
 	a.osd.show(NoticeOptions{Title: "Resumed", Placement: noticeBottomCenter})
-}
-
-// takeScreenshot writes the last presented frame to saves/screenshots.
-func (a *app) takeScreenshot() {
-	path, err := a.session.Screenshot()
-	if err != nil {
-		a.osd.show(NoticeOptions{
-			Title:     "Screenshot Failed",
-			Subtitle:  err.Error(),
-			Placement: noticeTopLeft,
-		})
-		return
-	}
-	a.osd.show(NoticeOptions{
-		Icon:      IconCheck,
-		Title:     "Screenshot Saved",
-		Subtitle:  filepath.Base(path),
-		Placement: noticeTopLeft,
-	})
 }

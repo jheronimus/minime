@@ -402,7 +402,7 @@ func TestFindSavestates(t *testing.T) {
 		"st2",
 		"st5",
 		"st5.png",
-		"st99",   // out of range
+		"st99",   // highest slot defines the slice length
 		"stX",    // not numeric
 		"st.tmp", // interrupted write
 		"other.st1",
@@ -420,8 +420,11 @@ func TestFindSavestates(t *testing.T) {
 	}
 
 	slots := FindSavestates(dir, title)
-	if len(slots) != savestateSlotCount {
-		t.Fatalf("expected %d slots, got %d", savestateSlotCount, len(slots))
+	if len(slots) != 100 {
+		t.Fatalf("expected highest slot + 1 = 100 entries, got %d", len(slots))
+	}
+	if !slots[99].Exists {
+		t.Errorf("slot 99: %+v", slots[99])
 	}
 	if !slots[2].Exists || slots[2].HasThumbnail {
 		t.Errorf("slot 2: %+v", slots[2])
@@ -437,9 +440,13 @@ func TestFindSavestates(t *testing.T) {
 	if newest == nil {
 		t.Fatal("expected a newest slot")
 	}
-	// st5 was written last.
-	if err := os.Chtimes(stateFilePath(dir, title, 2), time.Now().Add(-time.Minute), time.Now().Add(-time.Minute)); err != nil {
-		t.Fatal(err)
+	// st5 was written last; keep the high-numbered slot older so it does not
+	// win the newest-state check.
+	old := time.Now().Add(-time.Minute)
+	for _, slot := range []int{2, 99} {
+		if err := os.Chtimes(stateFilePath(dir, title, slot), old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 	slots = FindSavestates(dir, title)
 	if newest := newestSavestate(slots); newest == nil || newest.Slot != 5 {
@@ -543,13 +550,12 @@ func TestSavestateSlotRotation(t *testing.T) {
 	if slot, _ = fc.SaveSavestate(); slot != 7 {
 		t.Fatalf("expected auto slot 7, got %d", slot)
 	}
-	for want := slot + 1; want < savestateSlotCount; want++ {
+	// Slots are unlimited: saving keeps extending past the previous highest.
+	end := slot + 4
+	for want := slot + 1; want < end; want++ {
 		if slot, err = fc.SaveSavestate(); err != nil || slot != want {
 			t.Fatalf("expected auto slot %d, got %d (err=%v)", want, slot, err)
 		}
-	}
-	if slot, err = fc.SaveSavestate(); err != nil || slot != 0 {
-		t.Fatalf("expected wrap-around to slot 0, got %d (err=%v)", slot, err)
 	}
 
 	// Loading restores the exact serialized bytes.

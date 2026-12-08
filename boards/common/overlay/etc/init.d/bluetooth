@@ -1,14 +1,15 @@
 #!/sbin/openrc-run
 # shellcheck disable=SC2034,SC3043
-# bluetooth: unified Bluetooth stack (bluetoothd + bluealsad).
+# bluetooth: Bluetooth daemon. PipeWire's BlueZ SPA plugin provides audio.
 # Only started when the user has enabled Bluetooth under
 # /mnt/sdcard/.minime/config/bluetooth/enabled.
 
-description="Bluetooth stack (bluetoothd + bluealsad)"
+description="Bluetooth stack (bluetoothd)"
 
 depend() {
-    need dbus
-    after udev-settle fb-unblank minime
+    need dbus localmount
+    after udev-settle fb-unblank
+    before pipewire minime
 }
 
 start() {
@@ -39,8 +40,8 @@ start() {
         return 1
     fi
 
-    mkdir -p /run/bluetooth /run/bluealsa
-    mkdir -p /var/lib/bluetooth /var/lib/bluealsa 2>/dev/null || true
+    mkdir -p /run/bluetooth
+    mkdir -p /var/lib/bluetooth 2>/dev/null || true
     mkdir -p /mnt/sdcard/.minime/config/bluetooth 2>/dev/null || true
 
     # Prefer the loop-mounted ext2 state image on the FAT card (works without
@@ -61,11 +62,6 @@ start() {
             tar -xf /mnt/sdcard/.minime/config/bluetooth/storage.tar -C /var/lib/bluetooth 2>/dev/null || true
         fi
     fi
-    if ! touch /var/lib/bluealsa/.test 2>/dev/null; then
-        mount -t tmpfs tmpfs /var/lib/bluealsa 2>/dev/null || true
-    else
-        rm -f /var/lib/bluealsa/.test
-    fi
     chmod 700 /var/lib/bluetooth 2>/dev/null || true
     if ! start-stop-daemon -S -q -b -m \
         -p /run/bluetoothd.pid \
@@ -74,7 +70,8 @@ start() {
         return 1
     fi
 
-    # Wait for bluetoothd to register on D-Bus so BlueALSA endpoints bind reliably
+    # Wait for bluetoothd to register on D-Bus before PipeWire starts its
+    # BlueZ monitor.
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
         if gdbus call --system --dest org.bluez --object-path /org/bluez --method org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
             break
@@ -82,15 +79,6 @@ start() {
         sleep 0.1
     done
 
-    # 2. BlueALSA
-    bluealsad_bin="$(command -v bluealsad 2>/dev/null || echo /usr/bin/bluealsad)"
-    if ! start-stop-daemon -S -q -b -m \
-        -p /run/bluealsad.pid \
-        -x "${bluealsad_bin}" -- -p a2dp-source -p a2dp-sink; then
-        ewarn "BlueALSA daemon failed to start; Bluetooth audio is unavailable"
-    fi
-
-    # BlueALSA failure is non-fatal (audio routing only)
     eend 0
 }
 
@@ -109,9 +97,6 @@ stop() {
             rm -f "${tmp_storage}"
         fi
     fi
-
-    start-stop-daemon -K -q -p /run/bluealsad.pid 2>/dev/null || true
-    rm -f /run/bluealsad.pid
 
     start-stop-daemon -K -q -p /run/bluetoothd.pid 2>/dev/null || true
     rm -f /run/bluetoothd.pid

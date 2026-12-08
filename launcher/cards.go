@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -69,6 +70,7 @@ type CardManager struct {
 	device string // device in the second slot, mounted or awaiting a format
 
 	lastProbe time.Time
+	probing   atomic.Bool
 }
 
 // NewCardManager returns a manager whose boot card is systemRoot.
@@ -119,6 +121,20 @@ func (m *CardManager) DataCard() (Card, bool) {
 		return Card{}, false
 	}
 	return *m.data, true
+}
+
+// ProbeAsync schedules a slot probe off the caller's goroutine. Mounting a
+// card or repairing its FAT can take seconds, and the monitor loop must keep
+// servicing input and hotplug events meanwhile. A second request while a
+// probe is already running is coalesced.
+func (m *CardManager) ProbeAsync() {
+	if !m.probing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer m.probing.Store(false)
+		m.Probe()
+	}()
 }
 
 // Probe re-reads the second slot and reports whether anything changed. It only

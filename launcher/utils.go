@@ -55,7 +55,7 @@ func CheckDirs(root string) error {
 			return fmt.Errorf("create roms/%s: %w", sys, err)
 		}
 	}
-	for _, dir := range []string{"bios", "saves"} {
+	for _, dir := range []string{"bios", "saves", "screenshots"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
 			return fmt.Errorf("create %s: %w", dir, err)
 		}
@@ -268,7 +268,7 @@ func ApplyUpdate(ctx context.Context, rootDir string, update Update, progress fu
 
 	report(UpdateProgress{Phase: "sync", Message: "Applying update...", Percent: updateExtractEnd})
 	_ = exec.Command("sync").Run()
-	report(UpdateProgress{Phase: "reboot", Message: "Update installed. Rebooting...", Percent: 100})
+	report(UpdateProgress{Phase: "reboot", Message: "Rebooting now", Percent: 100})
 	return nil
 }
 
