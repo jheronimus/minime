@@ -14,7 +14,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -37,6 +39,53 @@ type Update struct {
 	DownloadURL  string    `json:"-"`
 	AssetSize    int64     `json:"-"`
 	UpdatedAt    time.Time `json:"-"`
+}
+
+// RestartUI re-executes the launcher in place. When a game is running its
+// state is written to a temporary slot and carried across the exec; the next
+// process resumes and deletes that slot. Used when the display output changes
+// and Ebiten's GBM backend has to choose a connector again.
+func RestartUI(session *GameSession, req *LaunchRequest) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+
+	env := make([]string, 0, len(os.Environ())+5)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "MINIME_LAUNCH_") || strings.HasPrefix(kv, "MINIME_RESTART_SLOT=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+
+	if session != nil && req != nil {
+		session.Pause()
+		slot := 0
+		for _, s := range session.Slots() {
+			if s.Slot >= slot {
+				slot = s.Slot + 1
+			}
+		}
+		if err := session.SaveStateSlot(slot); err != nil {
+			// Restart the UI rather than leaving the device on a display that
+			// no longer exists; the user's last manual save is still there.
+			fmt.Fprintf(os.Stderr, "restart: saving temporary state: %v\n", err)
+		} else {
+			env = append(env,
+				"MINIME_LAUNCH_ROM="+req.ROMPath,
+				"MINIME_LAUNCH_CORE="+req.CorePath,
+				"MINIME_LAUNCH_TITLE="+req.Title,
+				"MINIME_LAUNCH_SLOT="+strconv.Itoa(slot),
+				"MINIME_RESTART_SLOT="+strconv.Itoa(slot),
+			)
+		}
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve launcher executable: %w", err)
+	}
+	return syscall.Exec(exe, os.Args, env)
 }
 
 // appRoot returns the persistent app directory root: /mnt/sdcard on
