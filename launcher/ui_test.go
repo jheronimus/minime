@@ -480,3 +480,36 @@ func buttonLabel(bit uint32) string {
 	}
 	return ""
 }
+
+func TestCPUFontMatchesEbitenSplashMetrics(t *testing.T) {
+	cpu, err := newCPUFont(fontTTF, 68, weightBold)
+	if err != nil {
+		t.Fatalf("newCPUFont: %v", err)
+	}
+	ebFace := textFace(68, weightBold)
+	ebMetrics := ebFace.Metrics()
+
+	if diff := cpu.ascent - ebMetrics.HAscent; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("ascent mismatch: cpu=%.2f ebiten=%.2f", cpu.ascent, ebMetrics.HAscent)
+	}
+	for _, s := range []string{"mi", "ni", "me", "m", "good", "bye", "by"} {
+		cw := cpu.width(s)
+		ew := textWidth(s, 68, weightBold)
+		if diff := cw - ew; diff < -0.5 || diff > 0.5 {
+			t.Fatalf("width(%q) mismatch: cpu=%.2f ebiten=%.2f", s, cw, ew)
+		}
+	}
+
+	// Ensure CPU rasterization produces visible pixels for the bold logo.
+	dst := image.NewRGBA(image.Rect(0, 0, 640, 480))
+	cpu.draw(dst, "me", 100, 100, theme.text)
+	lit := 0
+	for i := 3; i < len(dst.Pix); i += 4 {
+		if dst.Pix[i] != 0 {
+			lit++
+		}
+	}
+	if lit == 0 {
+		t.Fatal("cpu.draw produced no non-transparent pixels")
+	}
+}
