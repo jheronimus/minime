@@ -4,10 +4,12 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - errcheck
     - errorlint
     - gocritic
     - govet
     - misspell
     - modernize
+    - staticcheck
     - tagalign
     - whitespace
