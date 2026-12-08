@@ -11,7 +11,6 @@ description="Minime mDNS (mdnsd)"
 
 command="/usr/sbin/mdnsd"
 # start-stop-daemon's --make-pidfile owns the pidfile; no -p needed.
-command_args="-n -s -H minime"
 pidfile="/run/mdnsd.pid"
 
 depend() {
@@ -25,7 +24,8 @@ start() {
         return 1
     fi
     start-stop-daemon --start --background --make-pidfile \
-        --pidfile "$pidfile" --exec "$command" -- "$command_args"
+        --pidfile "$pidfile" --exec "$command" -- \
+        -n -s -H minime
     eend $?
 }
 
