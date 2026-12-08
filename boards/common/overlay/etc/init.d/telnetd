@@ -5,7 +5,6 @@
 description="Minime telnet daemon"
 
 command="$(command -v telnetd 2>/dev/null || echo /usr/sbin/telnetd)"
-command_args="-F -l /usr/bin/autologin -p 23"
 pidfile="/run/telnetd.pid"
 
 depend() {
@@ -15,7 +14,8 @@ depend() {
 start() {
     ebegin "Starting telnetd"
     start-stop-daemon --start --background --make-pidfile \
-        --pidfile "$pidfile" --exec "$command" -- "$command_args"
+        --pidfile "$pidfile" --exec "$command" -- \
+        -F -l /usr/bin/autologin -p 23
     eend $?
 }
 
