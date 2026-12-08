@@ -239,11 +239,12 @@ func splashFIFOPath() string {
 // splashState drives both the boot ("minimē") and shutdown ("goodbyē")
 // animations and optional progress pill.
 type splashState struct {
-	shutdown   bool
-	started    bool
-	start      time.Time
-	sfx        *SoundEffects
-	audioReady func() (*SoundEffects, bool)
+	shutdown    bool
+	started     bool
+	start       time.Time
+	chimePlayed bool
+	sfx         *SoundEffects
+	audioReady  func() (*SoundEffects, bool)
 
 	mu        sync.Mutex
 	hasStatus bool
@@ -252,12 +253,15 @@ type splashState struct {
 	stopCh    chan struct{}
 }
 
-// newBootSplash returns a splash whose animation starts as soon as the audio
-// device is ready. The same state is shared by the framebuffer renderer that
-// runs before Ebiten and by the Ebiten renderer that takes over, so the clock
-// and the chime never restart at the handoff.
+// newBootSplash returns a splash whose animation starts immediately. Audio may
+// still be warming up behind it; the chime is played once the audio device is
+// ready instead of holding the whole boot animation back. The same state is
+// shared by the framebuffer renderer that runs before Ebiten and by the Ebiten
+// renderer that takes over, so the clock never restarts at the handoff.
 func newBootSplash(audioReady func() (*SoundEffects, bool), fifoPath string) *splashState {
 	s := &splashState{
+		started:    true,
+		start:      time.Now(),
 		audioReady: audioReady,
 		stopCh:     make(chan struct{}),
 	}
@@ -345,41 +349,44 @@ func (s *splashState) applyStatusLine(line string) {
 }
 
 // Update advances the splash animation. Returns true when the sequence is complete.
-// The first caller that sees audio ready starts the clock and the chime, so the
-// framebuffer and Ebiten renderers can both call it.
+// The clock starts with the state; the boot chime follows the audio device, but
+// never pauses the visual animation.
 func (s *splashState) Update() bool {
 	s.mu.Lock()
-	started := s.started
+	if !s.started {
+		s.started = true
+		s.start = time.Now()
+	}
+	chimePlayed := s.chimePlayed
 	s.mu.Unlock()
-	if !started {
+
+	if !chimePlayed {
 		var sfx *SoundEffects
+		ready := false
 		switch {
 		case s.shutdown:
-			sfx = s.sfx
+			sfx, ready = s.sfx, true
 		case s.audioReady != nil:
-			var done bool
-			sfx, done = s.audioReady()
-			if !done {
-				return false
-			}
+			sfx, ready = s.audioReady()
 		default:
-			sfx = s.sfx
+			sfx, ready = s.sfx, true
 		}
-		s.mu.Lock()
-		if !s.started {
-			s.started = true
-			s.start = time.Now()
-			s.sfx = sfx
-			s.mu.Unlock()
-			if sfx != nil {
-				if s.shutdown {
-					sfx.PlayShutdown()
-				} else {
-					sfx.PlayBoot()
+		if ready {
+			s.mu.Lock()
+			if !s.chimePlayed {
+				s.chimePlayed = true
+				s.sfx = sfx
+				s.mu.Unlock()
+				if sfx != nil {
+					if s.shutdown {
+						sfx.PlayShutdown()
+					} else {
+						sfx.PlayBoot()
+					}
 				}
+			} else {
+				s.mu.Unlock()
 			}
-		} else {
-			s.mu.Unlock()
 		}
 	}
 	t, _ := s.Elapsed()

@@ -98,6 +98,7 @@ func main() {
 // the directory layout exists and no stale ROM extraction is left behind.
 func initRuntime() {
 	bootProfile("main.start")
+	preferRuntimeCache()
 	if runtime.GOOS == "linux" {
 		if root := appRoot(); root != "." {
 			_ = os.Chdir(root)
@@ -113,6 +114,24 @@ func initRuntime() {
 	// up; without this a 32 MB /tmp fills after a handful of power losses.
 	sweepStaleTempROMs()
 	bootProfile("startup.cleanup.done")
+}
+
+// preferRuntimeCache moves regenerable caches off the FAT card. Mesa reads its
+// shader cache during Ebiten/GL initialization, so keeping it on tmpfs avoids
+// card page-in on every boot. An explicit non-card XDG_CACHE_HOME is respected.
+func preferRuntimeCache() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	current := os.Getenv("XDG_CACHE_HOME")
+	if current != "" && !strings.HasPrefix(current, "/mnt/sdcard/") {
+		return
+	}
+	dir := "/run/minime-cache"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	_ = os.Setenv("XDG_CACHE_HOME", dir)
 }
 
 // bootPlatform loads the persisted settings and probes both the hardware and

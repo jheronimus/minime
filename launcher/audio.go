@@ -39,6 +39,7 @@ func NewAudioService() (*AudioService, error) {
 // openAudioContext creates the process's single oto context. The application
 // name is how the PipeWire routing code finds this process's sink inputs.
 func openAudioContext() (*oto.Context, error) {
+	bootProfile("audio.context.begin")
 	ctx, ready, err := oto.NewContext(&oto.NewContextOptions{
 		SampleRate:      outputSampleRate,
 		ChannelCount:    2,
@@ -48,7 +49,9 @@ func openAudioContext() (*oto.Context, error) {
 	if err != nil {
 		return nil, err
 	}
+	bootProfile("audio.context.created")
 	<-ready
+	bootProfile("audio.context.ready")
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
