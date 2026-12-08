@@ -236,10 +236,11 @@ func splashFIFOPath() string {
 // splashState drives both the boot ("minimē") and shutdown ("goodbyē")
 // animations and optional progress pill.
 type splashState struct {
-	shutdown bool
-	started  bool
-	start    time.Time
-	sfx      *SoundEffects
+	shutdown   bool
+	started    bool
+	start      time.Time
+	sfx        *SoundEffects
+	audioReady func() (*SoundEffects, bool)
 
 	mu        sync.Mutex
 	hasStatus bool
@@ -248,15 +249,30 @@ type splashState struct {
 	stopCh    chan struct{}
 }
 
-func newBootSplash(sfx *SoundEffects, fifoPath string) *splashState {
+// newBootSplash returns a splash whose animation starts as soon as the audio
+// device is ready. The same state is shared by the framebuffer renderer that
+// runs before Ebiten and by the Ebiten renderer that takes over, so the clock
+// and the chime never restart at the handoff.
+func newBootSplash(audioReady func() (*SoundEffects, bool), fifoPath string) *splashState {
 	s := &splashState{
-		sfx:    sfx,
-		stopCh: make(chan struct{}),
+		audioReady: audioReady,
+		stopCh:     make(chan struct{}),
 	}
 	if fifoPath != "" {
 		go s.watchStatusFIFO(fifoPath)
 	}
 	return s
+}
+
+// Elapsed reports the animation time and whether it has started. Before the
+// audio device is ready the splash shows its idle first frame.
+func (s *splashState) Elapsed() (float64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started {
+		return 0, false
+	}
+	return time.Since(s.start).Seconds(), true
 }
 
 func newShutdownSplash(sfx *SoundEffects) *splashState {
@@ -326,26 +342,51 @@ func (s *splashState) applyStatusLine(line string) {
 }
 
 // Update advances the splash animation. Returns true when the sequence is complete.
+// The first caller that sees audio ready starts the clock and the chime, so the
+// framebuffer and Ebiten renderers can both call it.
 func (s *splashState) Update() bool {
-	if !s.started {
-		s.started = true
-		s.start = time.Now()
-		if s.sfx != nil {
-			if s.shutdown {
-				s.sfx.PlayShutdown()
-			} else {
-				s.sfx.PlayBoot()
+	s.mu.Lock()
+	started := s.started
+	s.mu.Unlock()
+	if !started {
+		var sfx *SoundEffects
+		switch {
+		case s.shutdown:
+			sfx = s.sfx
+		case s.audioReady != nil:
+			var done bool
+			sfx, done = s.audioReady()
+			if !done {
+				return false
 			}
+		default:
+			sfx = s.sfx
+		}
+		s.mu.Lock()
+		if !s.started {
+			s.started = true
+			s.start = time.Now()
+			s.sfx = sfx
+			s.mu.Unlock()
+			if sfx != nil {
+				if s.shutdown {
+					sfx.PlayShutdown()
+				} else {
+					sfx.PlayBoot()
+				}
+			}
+		} else {
+			s.mu.Unlock()
 		}
 	}
-	elapsed := time.Since(s.start).Seconds()
+	t, _ := s.Elapsed()
 	if s.shutdown {
-		return elapsed >= 2.95
+		return t >= 2.95
 	}
 	s.mu.Lock()
 	busy := s.hasStatus
 	s.mu.Unlock()
-	return elapsed >= 2.10 && !busy
+	return t >= 2.10 && !busy
 }
 
 func easeOutCubic(t float64) float64 {
@@ -377,10 +418,10 @@ func (s *splashState) Draw(screen *ebiten.Image) {
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
 	screen.Fill(theme.bg)
 
-	if !s.started {
+	t, started := s.Elapsed()
+	if !started {
 		return
 	}
-	t := time.Since(s.start).Seconds()
 	const logoSize = 68.0
 	yLogo := float64(h)/2 - 54
 
@@ -1090,6 +1131,153 @@ func measureCPU(face font.Face, s string) int {
 // ready yet: the first frame goes up immediately, but the animation and its
 // chime wait for audio so the two stay in sync. Powering up the codec costs
 // about a second on these SoCs, and it used to run before the screen was lit.
+// drawBootSplashCPU renders one boot-splash frame with the CPU rasterizer used
+// by the framebuffer renderer. It mirrors splashState.Draw so the handoff to
+// Ebiten at the same elapsed time is visually seamless.
+func drawBootSplashCPU(dst *image.RGBA, w, h int, faceLogo, faceSub font.Face, splash *splashState, t float64, started bool) {
+	yBase := h/2 + 12
+
+	if !started {
+		fillCircleRGBA(dst, float64(w)/2, float64(yBase-20), 1, theme.accent)
+		return
+	}
+
+	wMi := measureCPU(faceLogo, "mi")
+	wNi := measureCPU(faceLogo, "ni")
+	wMe := measureCPU(faceLogo, "me")
+	wM := measureCPU(faceLogo, "m")
+	totalW := wMi + wNi + wMe
+	xStart := (w - totalW) / 2
+	xEStart := xStart + wMi + wNi + wM + 3
+	xEEnd := xStart + totalW - 3
+
+	if t < 0.30 {
+		p := easeOutBack(t / 0.25)
+		fillCircleRGBA(dst, float64(w)/2, float64(yBase-20), max(1.0, 5.0*p), theme.accent)
+	} else {
+		p1 := easeOutBack((t - 0.30) / 0.16)
+		a1 := min(1.0, (t-0.30)/0.08)
+		dy1 := int((1.0 - p1) * 14)
+		drawTextCPU(dst, faceLogo, "mi", xStart, yBase+dy1, withAlpha(theme.text, a1))
+
+		if t >= 0.48 {
+			p2 := easeOutBack((t - 0.48) / 0.16)
+			a2 := min(1.0, (t-0.48)/0.08)
+			dy2 := int((1.0 - p2) * 14)
+			drawTextCPU(dst, faceLogo, "ni", xStart+wMi, yBase+dy2, withAlpha(theme.text, a2))
+		}
+		if t >= 0.68 {
+			p3 := easeOutBack((t - 0.68) / 0.22)
+			a3 := min(1.0, (t-0.68)/0.10)
+			dy3 := int((1.0 - p3) * 14)
+			drawTextCPU(dst, faceLogo, "me", xStart+wMi+wNi, yBase+dy3, withAlpha(theme.text, a3))
+
+			pm := easeOutCubic((t - 0.72) / 0.40)
+			if pm > 0 {
+				barW := int(max(6.0, float64(xEEnd-xEStart)*pm))
+				by := yBase - 45 + dy3
+				fillRoundedRectRGBA(dst, xEStart, by, xEStart+barW, by+7, 3, withAlpha(theme.accent, a3))
+			}
+		}
+	}
+
+	splash.mu.Lock()
+	hasStatus := splash.hasStatus
+	msg := splash.statusMsg
+	pct := splash.statusPct
+	splash.mu.Unlock()
+
+	if hasStatus {
+		const pw, ph = 256, 38
+		px0 := (w - pw) / 2
+		py0 := h - 72
+		fillRoundedRectRGBA(dst, px0, py0, px0+pw, py0+ph, ph/2, theme.surface)
+		mw := measureCPU(faceSub, msg)
+		drawTextCPU(dst, faceSub, msg, px0+(pw-mw)/2, py0+20, theme.text)
+		if pct >= 0 {
+			bx0, by0, bx1, by1 := px0+24, py0+27, px0+pw-24, py0+32
+			fillRoundedRectRGBA(dst, bx0, by0, bx1, by1, 2, theme.surfaceMuted)
+			fw := int(float64(bx1-bx0) * pct)
+			if fw > 4 {
+				fillRoundedRectRGBA(dst, bx0, by0, bx0+fw, by1, 2, theme.accent)
+			}
+		}
+	}
+}
+
+// runFramebufferSplash paints the boot animation through the kernel's fbdev
+// console instead of DRM. It deliberately takes no DRM master, so Ebiten can
+// initialize on the main goroutine at the same time. The shared splash clock
+// keeps the animation and chime in step across the handoff.
+func runFramebufferSplash(s *splashState, stop <-chan struct{}) {
+	if runtime.GOOS != "linux" || s == nil {
+		return
+	}
+	fb, err := openFramebufferConsole()
+	if err != nil {
+		bootProfile("splash.fb.open.failed")
+		return
+	}
+	defer fb.close()
+
+	bootProfile("splash.fb.open.done")
+	_ = os.WriteFile("/sys/class/graphics/fb0/blank", []byte("0\n"), 0644)
+	setConsoleGraphicsMode()
+
+	parsed, err := opentype.Parse(fontTTF)
+	if err != nil {
+		return
+	}
+	faceLogo, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 68, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		return
+	}
+	defer func() { _ = faceLogo.Close() }()
+	faceSub, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 13, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		return
+	}
+	defer func() { _ = faceSub.Close() }()
+
+	w, h := defaultWidth, defaultHeight
+	if fb.w > 0 && fb.w < w {
+		w = fb.w
+	}
+	if fb.h > 0 && fb.h < h {
+		h = fb.h
+	}
+	frame := image.NewRGBA(image.Rect(0, 0, w, h))
+
+	ticker := time.NewTicker(time.Second / 30)
+	defer ticker.Stop()
+	firstFrame := true
+	wasStarted := false
+
+	for {
+		done := s.Update()
+		t, started := s.Elapsed()
+		if started && !wasStarted {
+			wasStarted = true
+			bootProfile("splash.animation-started")
+		}
+		draw.Draw(frame, frame.Bounds(), image.NewUniform(theme.bg), image.Point{}, draw.Src)
+		drawBootSplashCPU(frame, w, h, faceLogo, faceSub, s, t, started)
+		fb.present(frame)
+		if firstFrame {
+			bootProfile("splash.first-frame")
+			firstFrame = false
+		}
+		if done {
+			return
+		}
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), fifoPath string, bgInit func()) bool {
 	if runtime.GOOS != "linux" {
 		if bgInit != nil {

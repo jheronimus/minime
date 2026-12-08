@@ -5,13 +5,25 @@
 description="Minime Launcher"
 
 depend() {
-    need localmount udev
+    # The initramfs already mounted /mnt/sdcard and /dev; the runtime tmpfs
+    # mounts are made below so the launcher can start before localmount/udev.
+    # Audio waits for PipeWire in the launcher's own audio boot, so neither
+    # PipeWire nor Bluetooth belongs on this service's dependency chain.
     after fb-unblank
 }
 
 start() {
     ebegin "Starting Minime"
 
+    # OpenRC's localmount normally provides these; the launcher needs /run for
+    # its splash FIFO and /tmp for core extraction. Mounting them here lets the
+    # UI start while the rest of the boot runlevel is still coming up.
+    mkdir -p /run /tmp /dev/shm 2>/dev/null || true
+    mountpoint -q /run || mount -t tmpfs -o mode=0755,nosuid,nodev,size=16M tmpfs /run 2>/dev/null || true
+    mountpoint -q /tmp || mount -t tmpfs -o mode=1777,nosuid,nodev,size=32M tmpfs /tmp 2>/dev/null || true
+    mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm 2>/dev/null || true
+
+    echo "MINIME_INIT uptime=$(cut -d' ' -f1 /proc/uptime) service=minime stage=start" >/dev/kmsg 2>/dev/null || true
     dmesg -n 1 2>/dev/null || true
 
     # Audio routing (speakers, wired jack, Bluetooth, HDMI) is owned by the

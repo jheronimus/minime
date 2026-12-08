@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -51,6 +53,7 @@ func main() {
 	}
 
 	var splash *splashState
+	var splashStop chan struct{}
 	if opts.Shutdown {
 		build()
 		if runPreEbitenSplash(true, audio.soundsNow, "", nil) {
@@ -62,15 +65,17 @@ func main() {
 			fatal(err)
 		}
 		splash = newShutdownSplash(sfx)
-	} else if !runPreEbitenSplash(false, audio.soundsNow, splashFIFOPath(), build) {
-		_, sfx, err := audio.wait()
-		if err != nil {
-			fatal(err)
-		}
-		splash = newBootSplash(sfx, splashFIFOPath())
+	} else {
+		// The boot splash is painted through fbdev while Ebiten initializes
+		// on the main goroutine. Both renderers share the splash clock, so
+		// the handoff does not restart or desynchronize the animation.
+		splash = newBootSplash(audio.soundsNow, splashFIFOPath())
+		splashStop = make(chan struct{})
+		go runFramebufferSplash(splash, splashStop)
 	}
-	build() // the splash calls build itself when DRM is available
+	build()
 	a.splash = splash
+	a.splashStop = splashStop
 
 	defer a.Close()
 	a.bootMode()
@@ -151,15 +156,31 @@ func bootAudio(settings *SettingsStore) *audioBoot {
 	b := &audioBoot{ready: make(chan struct{})}
 	go func() {
 		defer close(b.ready)
-		a, err := NewAudioService()
-		if err != nil {
-			b.err = err
-			return
+		// The launcher may now start before PipeWire; retry the Pulse connection
+		// instead of failing the whole boot on the first refused socket. This
+		// runs behind the splash, so it never delays Ebiten.
+		deadline := time.Now().Add(10 * time.Second)
+		var lastErr error
+		for {
+			a, err := NewAudioService()
+			if err == nil {
+				b.audio = a
+				// PipeWire's UCM route leaves the Speaker DAPM switch off on
+				// this codec; re-enable it before the first interface sound.
+				unmuteCodecOutputs()
+				applyPulseSinkVolume(settings)
+				bootProfile("audio.init.done")
+				b.sfx = NewSoundEffects(a, settings)
+				bootProfile("sfx.init.done")
+				return
+			}
+			lastErr = err
+			if time.Now().After(deadline) {
+				b.err = lastErr
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		b.audio = a
-		bootProfile("audio.init.done")
-		b.sfx = NewSoundEffects(a, settings)
-		bootProfile("sfx.init.done")
 	}()
 	return b
 }
@@ -196,8 +217,23 @@ func bootProfile(stage string) {
 	if runtime.GOOS != "linux" {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "boot-profile elapsed=%s stage=%s\n",
-		time.Since(bootProfileStart).Round(time.Millisecond), stage)
+	fmt.Fprintf(os.Stderr, "boot-profile elapsed=%s uptime=%s stage=%s\n",
+		time.Since(bootProfileStart).Round(time.Millisecond), kernelUptime(), stage)
+}
+
+// kernelUptime reports seconds since the kernel started, so the launcher's
+// stages can be lined up with dmesg and the initramfs. It is only for boot
+// diagnostics; the file is cheap to read and never missing on Linux.
+func kernelUptime() string {
+	data, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return "?"
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) == 0 {
+		return "?"
+	}
+	return fields[0]
 }
 
 // initMusl fixes uninitialized process name pointers in musl libc.
@@ -261,11 +297,12 @@ type app struct {
 
 	// Second-card handling: the slot is polled while the launcher is idle and
 	// any prompt waits until no game is running.
-	cards            *CardManager
-	dialog           *dialog
-	cardPrompted     bool
-	settingsChecked  bool
-	firstFrameLogged bool
+	cards                   *CardManager
+	dialog                  *dialog
+	cardPrompted            bool
+	settingsChecked         bool
+	firstFrameLogged        bool
+	launcherFirstDrawLogged bool
 
 	// monitor is the single hardware event listener (cards, audio, controllers,
 	// Wi-Fi, Bluetooth, HDMI, lid).
@@ -280,44 +317,23 @@ type app struct {
 
 	// stop is cancelled when the service asks the process to shut down.
 	stop context.Context
+
+	// audioBoot and ready let Ebiten start while the services are still being
+	// wired behind the splash; ready closes once initServices finishes.
+	audioBoot *audioBoot
+	ready     chan struct{}
+
+	// splashStop closes the fbdev splash renderer once Ebiten has drawn its
+	// first frame, so the two renderers never fight over the panel.
+	splashStop     chan struct{}
+	splashStopOnce sync.Once
 }
 
-// newApp builds and wires every launcher service. It waits for the audio boot
-// because the menu and the interface sounds need the device open.
+// newApp creates the loop's app shell immediately and wires the services in
+// the background, so Ebiten and the framebuffer splash can start without
+// waiting for audio, the browser scan or the D-Bus clients. The splash stays up
+// until both the animation and initServices are done.
 func newApp(stop context.Context, platform *PlatformService, cards *CardManager, settings *SettingsStore, audio *audioBoot) (*app, error) {
-	audioSvc, sfx, err := audio.wait()
-	if err != nil {
-		return nil, err
-	}
-
-	wifi := NewWiFiService()
-	if snap := settings.Snapshot(); snap.WiFiEnabled != nil {
-		_ = wifi.SetPowered(*snap.WiFiEnabled)
-	}
-	wifi.PrewarmScan()
-
-	bt := NewBluetoothService()
-	if snap := settings.Snapshot(); snap.BluetoothEnabled != nil {
-		_ = bt.SetPowered(*snap.BluetoothEnabled)
-	}
-
-	input := NewInputService()
-
-	// monitor owns everything that happens when a peripheral appears or
-	// disappears: audio route, controller ports, HDMI mode and lid policy.
-	monitor := NewMonitorService(platform, input, wifi, bt, cards, audioSvc)
-
-	browser := NewBrowser(cards.RomDirs()[0], input)
-	browser.SetRoots(cards.RomDirs())
-	browser.SetSounds(sfx)
-	scraper := NewScraper(settings, wifi, cards.RomDirs()[0], browser.library, browser.InvalidateArt, browser.SetStatus)
-	browser.SetScraper(scraper)
-
-	menu := NewMenu(platform, input, wifi, bt)
-	menu.BindAccounts(settings, scraper)
-	menu.SetMonitor(monitor)
-	menu.SetSounds(sfx)
-
 	w, h := defaultWidth, defaultHeight
 	if st := platform.State(); st.DisplayWidth > 0 && st.DisplayHeight > 0 {
 		w, h = st.DisplayWidth, st.DisplayHeight
@@ -328,32 +344,89 @@ func newApp(stop context.Context, platform *PlatformService, cards *CardManager,
 	ebiten.SetTPS(60)
 
 	a := &app{
-		platform: platform,
-		input:    input,
-		audio:    audioSvc,
-		browser:  browser,
-		menu:     menu,
-		scraper:  scraper,
-		wifi:     wifi,
-		bt:       bt,
-		settings: settings,
-		sfx:      sfx,
-		stop:     stop,
-		cards:    cards,
-		monitor:  monitor,
+		platform:  platform,
+		settings:  settings,
+		stop:      stop,
+		cards:     cards,
+		audioBoot: audio,
+		ready:     make(chan struct{}),
 	}
+	go a.initServices()
+	return a, nil
+}
+
+// initServices builds every launcher service and publishes it to the app. It
+// runs off the main goroutine, so the splash owns the screen while this work
+// and Ebiten's own initialization proceed in parallel.
+func (a *app) initServices() {
+	audioSvc, sfx, err := a.audioBoot.wait()
+	if err != nil {
+		fatal(err)
+	}
+
+	wifi := NewWiFiService()
+	if snap := a.settings.Snapshot(); snap.WiFiEnabled != nil {
+		_ = wifi.SetPowered(*snap.WiFiEnabled)
+	}
+	wifi.PrewarmScan()
+
+	bt := NewBluetoothService()
+	if snap := a.settings.Snapshot(); snap.BluetoothEnabled != nil {
+		_ = bt.SetPowered(*snap.BluetoothEnabled)
+	}
+
+	input := NewInputService()
+
+	// monitor owns everything that happens when a peripheral appears or
+	// disappears: audio route, controller ports, HDMI mode and lid policy.
+	monitor := NewMonitorService(a.platform, input, wifi, bt, a.cards, audioSvc)
+
+	browser := NewBrowser(a.cards.RomDirs()[0], input)
+	browser.SetRoots(a.cards.RomDirs())
+	browser.SetSounds(sfx)
+	scraper := NewScraper(a.settings, wifi, a.cards.RomDirs()[0], browser.library, browser.InvalidateArt, browser.SetStatus)
+	browser.SetScraper(scraper)
+
+	menu := NewMenu(a.platform, input, wifi, bt)
+	menu.BindAccounts(a.settings, scraper)
+	menu.SetMonitor(monitor)
+	menu.SetSounds(sfx)
+
+	a.input = input
+	a.audio = audioSvc
+	a.browser = browser
+	a.menu = menu
+	a.scraper = scraper
+	a.wifi = wifi
+	a.bt = bt
+	a.sfx = sfx
+	a.monitor = monitor
 
 	// Booting with HDMI already attached skips the hotplug event, so apply the
 	// TV layout before the first frame.
 	if monitor.State().HDMI {
 		a.setHDMIMode(true)
 	}
-	return a, nil
+	close(a.ready)
 }
 
 // Close shuts the services down in reverse boot order, after banking the
 // running game's state.
+func (a *app) stopFramebufferSplash() {
+	if a.splashStop == nil {
+		return
+	}
+	a.splashStopOnce.Do(func() { close(a.splashStop) })
+}
+
 func (a *app) Close() {
+	a.stopFramebufferSplash()
+	// A shutdown or a signal can end the loop before the background services
+	// finish; do not tear down half-built state.
+	select {
+	case <-a.ready:
+	case <-time.After(2 * time.Second):
+	}
 	if a.splash != nil {
 		a.splash.Close()
 		a.splash = nil
@@ -390,7 +463,9 @@ func (a *app) bootMode() {
 	if rom == "" {
 		return
 	}
+	<-a.ready
 	if a.splash != nil {
+		a.stopFramebufferSplash()
 		a.splash.Close()
 		a.splash = nil
 	}
@@ -776,7 +851,16 @@ func (a *app) update() error {
 
 	if a.splash != nil {
 		if a.splash.Update() {
+			// Hold the finished logo until every service exists; the browser
+			// and menu are not safe to draw before initServices publishes them.
+			select {
+			case <-a.ready:
+			default:
+				return nil
+			}
 			isShutdown := a.splash.shutdown
+			bootProfile("splash.done")
+			a.stopFramebufferSplash()
 			a.splash.Close()
 			a.splash = nil
 			if isShutdown {
@@ -850,6 +934,7 @@ func (a *app) update() error {
 }
 
 func (a *app) Draw(screen *ebiten.Image) {
+	a.stopFramebufferSplash()
 	a.draw(screen)
 	if a.screenshotRequested {
 		a.screenshotRequested = false
@@ -866,6 +951,10 @@ func (a *app) draw(screen *ebiten.Image) {
 	if a.splash != nil {
 		a.splash.Draw(screen)
 		return
+	}
+	if !a.launcherFirstDrawLogged {
+		bootProfile("launcher.first-draw")
+		a.launcherFirstDrawLogged = true
 	}
 
 	if a.monitor != nil && a.monitor.State().HDMI && a.drawHDMI(screen) {

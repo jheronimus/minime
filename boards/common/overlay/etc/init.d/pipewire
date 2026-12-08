@@ -13,9 +13,11 @@ PIPEWIRE_DIR="/run/pipewire"
 PULSE_DIR="${PIPEWIRE_DIR}/pulse"
 
 depend() {
+    # PipeWire only needs D-Bus. It used to wait for udev-settle and Bluetooth
+    # and to start before minime, which put the whole chain in front of the UI.
+    # The launcher waits for the Pulse socket in its own audio boot instead.
     need dbus
-    after udev-settle fb-unblank bluetooth
-    before minime
+    after fb-unblank
 }
 
 start() {
