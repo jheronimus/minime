@@ -108,25 +108,28 @@ func (s *SettingsStore) Snapshot() Settings {
 
 // Update mutates settings under the lock and persists them atomically.
 // The error is returned so callers can surface lost saves; ignoring it means
-// user settings silently vanish.
+// user settings silently vanish. The whole update-and-persist operation stays
+// serialized: releasing the lock before the write would let a later update
+// marshal a newer snapshot while an older one is still being renamed into
+// place, losing the newer values.
 func (s *SettingsStore) Update(fn func(*Settings)) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	fn(&s.data)
 	data, err := json.MarshalIndent(s.data, "", "  ")
-	path := s.path
-	s.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("marshal settings: %w", err)
 	}
-	if path == "" {
+	if s.path == "" {
 		return nil
 	}
 
-	dir := filepath.Dir(path)
+	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create settings dir: %w", err)
 	}
-	if err := writeFileAtomic(path, append(data, '\n'), 0644); err != nil {
+	if err := writeFileAtomic(s.path, append(data, '\n'), 0644); err != nil {
 		return fmt.Errorf("write settings: %w", err)
 	}
 	return nil

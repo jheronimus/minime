@@ -75,12 +75,13 @@ type Menu struct {
 	scraper  *Scraper
 	sfx      *SoundEffects
 
-	open    bool
-	inGame  bool
-	title   string
-	page    menuPage
-	parents []menuPage // pages B unwinds through; empty at the top level
-	cursor  int        // 0.. the rows
+	open        bool
+	inGame      bool
+	title       string
+	page        menuPage
+	parents     []menuPage // pages B unwinds through; empty at the top level
+	cursor      int        // 0.. the rows
+	suppressInp bool       // drop one poll's buttons (the B in Menu+B screenshot)
 
 	repeater buttonRepeater
 
@@ -269,7 +270,7 @@ func (m *Menu) Open(inGame bool, title string) {
 // Close deactivates the menu and stops any active Bluetooth discovery.
 func (m *Menu) Close() {
 	if m.page == menuPageBT && m.bt != nil {
-		go func() { _ = m.bt.StopDiscovery() }()
+		m.bt.StopDiscoveryAsync()
 	}
 	m.open = false
 	m.repeater.reset(0)
@@ -361,9 +362,19 @@ func (m *Menu) persistBluetoothEnabled(on bool) {
 }
 
 func (m *Menu) pollButtons() (pressed uint32) {
-	return m.repeater.poll(m.currentMask(),
+	mask := m.currentMask()
+	if m.suppressInp {
+		m.suppressInp = false
+		m.repeater.reset(mask)
+		return 0
+	}
+	return m.repeater.poll(mask,
 		DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight)
 }
+
+// SuppressNextInput swallows the next input poll. Menu+B takes a system
+// screenshot; the B must not also reach the open menu as a Back/close.
+func (m *Menu) SuppressNextInput() { m.suppressInp = true }
 
 // onMain schedules fn to run on the next Update. Background workers report
 // results this way instead of mutating navigation state that Update and Draw
@@ -669,30 +680,52 @@ type testKey struct {
 
 // testGroups mirrors MinUI's minput layout: every physical button grouped by
 // where it sits on the handheld. Pressed state comes from the same raw mask
-// the input service dispatches shortcuts from.
-var testGroups = []struct {
+// the input service dispatches shortcuts from. L3/R3 only appear when the
+// board actually has clickable sticks.
+func (m *Menu) testGroups() []struct {
 	label string
 	keys  []testKey
-}{
-	{"Left", []testKey{{"L1", 1 << DeviceIDJoypadL}, {"L2", 1 << DeviceIDJoypadL2}}},
-	{"Right", []testKey{{"R1", 1 << DeviceIDJoypadR}, {"R2", 1 << DeviceIDJoypadR2}}},
-	{"D-pad", []testKey{{"▲", 1 << DeviceIDJoypadUp}, {"▼", 1 << DeviceIDJoypadDown}, {"◀", 1 << DeviceIDJoypadLeft}, {"▶", 1 << DeviceIDJoypadRight}}},
-	{"Face", []testKey{{"X", 1 << DeviceIDJoypadX}, {"B", 1 << DeviceIDJoypadB}, {"Y", 1 << DeviceIDJoypadY}, {"A", 1 << DeviceIDJoypadA}}},
-	{"Volume", []testKey{{"VOL-", 1 << ActionVolumeDown}, {"VOL+", 1 << ActionVolumeUp}}},
-	{"System", []testKey{{"MENU", 1 << ActionMenu}}},
-	{"Meta", []testKey{{"SELECT", 1 << DeviceIDJoypadSelect}, {"START", 1 << DeviceIDJoypadStart}}},
-	{"Sticks", []testKey{{"L3", 1 << DeviceIDJoypadL3}, {"R3", 1 << DeviceIDJoypadR3}}},
+} {
+	groups := []struct {
+		label string
+		keys  []testKey
+	}{
+		{"Left", []testKey{{"L1", 1 << DeviceIDJoypadL}, {"L2", 1 << DeviceIDJoypadL2}}},
+		{"Right", []testKey{{"R1", 1 << DeviceIDJoypadR}, {"R2", 1 << DeviceIDJoypadR2}}},
+		// MinUI labels the d-pad U/D/L/R rather than drawing arrows.
+		{"D-pad", []testKey{{"U", 1 << DeviceIDJoypadUp}, {"D", 1 << DeviceIDJoypadDown}, {"L", 1 << DeviceIDJoypadLeft}, {"R", 1 << DeviceIDJoypadRight}}},
+		{"Face", []testKey{{"X", 1 << DeviceIDJoypadX}, {"B", 1 << DeviceIDJoypadB}, {"Y", 1 << DeviceIDJoypadY}, {"A", 1 << DeviceIDJoypadA}}},
+		{"Volume", []testKey{{"VOL-", 1 << ActionVolumeDown}, {"VOL+", 1 << ActionVolumeUp}}},
+		{"System", []testKey{{"MENU", 1 << ActionMenu}}},
+		{"Meta", []testKey{{"SELECT", 1 << DeviceIDJoypadSelect}, {"START", 1 << DeviceIDJoypadStart}}},
+	}
+	if m.input != nil && m.input.HasSticks() {
+		groups = append(groups, struct {
+			label string
+			keys  []testKey
+		}{"Sticks", []testKey{{"L3", 1 << DeviceIDJoypadL3}, {"R3", 1 << DeviceIDJoypadR3}}})
+	}
+	return groups
 }
 
 const testRowH = 34
 
 // enterKeyTest opens the button tester, which exists only in launcher mode.
+// While it is open the app stops dispatching global shortcuts, so system keys
+// such as B or MENU cannot leave the launcher behind the tester's back.
 func (m *Menu) enterKeyTest() {
 	m.enterPage(menuPageKeyTest)
 }
 
+// CapturesInput reports whether the open page swallows global shortcut input.
+func (m *Menu) CapturesInput() bool {
+	return m.open && m.page == menuPageKeyTest
+}
+
 func (m *Menu) updateKeyTest(pressed uint32) MenuAction {
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
+	// Start+Select is the only way out; B and every other system chord are
+	// deliberately ignored so the tester can report them.
+	if pressed&(1<<DeviceIDJoypadStart) != 0 && pressed&(1<<DeviceIDJoypadSelect) != 0 {
 		m.backToParent()
 	}
 	return MenuActionNone
@@ -701,7 +734,7 @@ func (m *Menu) updateKeyTest(pressed uint32) MenuAction {
 func (m *Menu) drawKeyTest(screen *ebiten.Image, w, h int) {
 	content := m.drawScreen(screen, w, h)
 	raw := m.currentMask()
-	for i, g := range testGroups {
+	for i, g := range m.testGroups() {
 		r := image.Rect(content.Min.X, content.Min.Y+i*testRowH, content.Max.X, content.Min.Y+(i+1)*testRowH)
 		drawText(screen, g.label, float64(r.Min.X+16), float64(vcenterY(r.Min.Y, r.Dy(), textSmall, weightRegular)),
 			TextOptions{Size: textSmall, Color: theme.menuTextMuted})
@@ -752,7 +785,7 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 	case pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0:
 		switch it.id {
 		case mainItemSave, mainItemLoad:
-			m.stepSlot(pressed)
+			m.stepSlot(pressed, it.id == mainItemSave)
 		case mainItemVolume:
 			dir := 1
 			if pressed&(1<<DeviceIDJoypadLeft) != 0 {
@@ -767,7 +800,9 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 			m.cycleInterface(dir)
 			m.sfx.PlayNav()
 		}
-	case pressed&(1<<DeviceIDJoypadX) != 0 && (it.id == mainItemSave || it.id == mainItemLoad):
+	case pressed&(1<<DeviceIDJoypadX|1<<DeviceIDJoypadY) != 0 && (it.id == mainItemSave || it.id == mainItemLoad):
+		// Some handhelds label the north/west face button differently;
+		// accept either so the footer's Delete key always works.
 		m.deleteState(m.ssSlot)
 	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
 		switch it.id {
@@ -860,6 +895,16 @@ func (m *Menu) updateOptions(pressed uint32) MenuAction {
 	return MenuActionNone
 }
 
+// slotCount is the number of preview positions for Save or Load. Save always
+// offers one extra empty slot at the end; Load lists only existing slots.
+func (m *Menu) slotCount(save bool) int {
+	n := len(m.ssSlots)
+	if save {
+		n++
+	}
+	return n
+}
+
 // focusSlot seeds the slot preview when Save or Load takes focus: Save opens
 // on the shortcut's target slot, Load on the newest state.
 func (m *Menu) focusSlot(it mainItem) {
@@ -868,23 +913,28 @@ func (m *Menu) focusSlot(it mainItem) {
 	}
 	switch it.id {
 	case mainItemSave:
-		m.ssSlot = min(m.savestates.ActiveStateSlot(), savestateSlotCount-1)
+		m.ssSlot = min(m.savestates.ActiveStateSlot(), m.slotCount(true)-1)
 	case mainItemLoad:
 		if newest := newestSavestate(m.ssSlots); newest != nil {
 			m.ssSlot = newest.Slot
 		} else {
-			m.ssSlot = min(m.savestates.ActiveStateSlot(), savestateSlotCount-1)
+			m.ssSlot = 0
 		}
 	}
 }
 
-// stepSlot moves the Save/Load preview by one slot.
-func (m *Menu) stepSlot(pressed uint32) {
+// stepSlot moves the Save/Load preview by one slot, wrapping over the used
+// slots (plus the spare Save slot).
+func (m *Menu) stepSlot(pressed uint32, save bool) {
+	count := m.slotCount(save)
+	if count == 0 {
+		return
+	}
 	dir := 1
 	if pressed&(1<<DeviceIDJoypadLeft) != 0 {
 		dir = -1
 	}
-	m.ssSlot = (m.ssSlot + dir + savestateSlotCount) % savestateSlotCount
+	m.ssSlot = (m.ssSlot + dir + count) % count
 	m.sfx.PlayNav()
 }
 
@@ -904,6 +954,10 @@ func (m *Menu) saveSlot(slot int) {
 // loadSlot restores the previewed slot and resumes the game.
 func (m *Menu) loadSlot(slot int) MenuAction {
 	if m.savestates == nil {
+		return MenuActionNone
+	}
+	if len(m.ssSlots) == 0 {
+		m.setStatus("No saves found")
 		return MenuActionNone
 	}
 	if slot < 0 || slot >= len(m.ssSlots) || !m.ssSlots[slot].Exists {
@@ -981,6 +1035,7 @@ func (m *Menu) updateSaveConfirm(pressed uint32) MenuAction {
 // deleteState removes the given savestate slot and refreshes the strip.
 func (m *Menu) deleteState(slot int) {
 	if slot < 0 || slot >= len(m.ssSlots) || !m.ssSlots[slot].Exists {
+		m.setStatus("No save to delete")
 		return
 	}
 	if err := m.savestates.DeleteState(slot); err != nil {
@@ -1354,7 +1409,7 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 				return
 			}
 			m.mu.Lock()
-			m.upProgress = UpdateProgress{Phase: "reboot", Message: "Rebooting...", Percent: -1}
+			m.upProgress = UpdateProgress{Phase: "reboot", Message: "Rebooting now", Percent: -1}
 			m.mu.Unlock()
 			if m.platform != nil {
 				m.platform.Reboot()
@@ -1534,6 +1589,9 @@ func (m *Menu) refreshSavestates() {
 	}
 	m.ssSlots = m.savestates.Slots()
 	m.ssImgs = make(map[int]*ebiten.Image)
+	if m.ssSlot > len(m.ssSlots) {
+		m.ssSlot = len(m.ssSlots)
+	}
 }
 
 // stateThumb decodes and caches the preview thumbnail of a slot, returning
@@ -1569,7 +1627,7 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		// Blocking confirmation: its own centered dialog, no card behind. A
 		// transient status (e.g. the install failure) renders in the hints'
 		// place, mirroring the other pages.
-		m.drawUpdateConfirm(screen, w, h)
+		m.drawUpdateConfirm(screen)
 		if st := m.getStatus(); st != "" {
 			drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.menuText})
 		}
@@ -1665,7 +1723,7 @@ func (m *Menu) footerHints() []KeyHint {
 	case menuPageBT, menuPageInterface:
 		return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Toggle"}}
 	case menuPageKeyTest:
-		return []KeyHint{{"B", "Back"}}
+		return []KeyHint{{"START+SELECT", "Quit"}}
 	case menuPageDisks:
 		return []KeyHint{{"A", "Insert"}, {"B", "Back"}}
 	case menuPageOptions:
@@ -1758,8 +1816,10 @@ func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
 	// side of the screen to the game frame.
 	if m.inGame && m.cursor >= 0 && m.cursor < len(items) {
 		switch items[m.cursor].id {
-		case mainItemSave, mainItemLoad:
-			m.drawSlotPreview(screen, content)
+		case mainItemSave:
+			m.drawSlotPreview(screen, content, true)
+		case mainItemLoad:
+			m.drawSlotPreview(screen, content, false)
 		}
 	}
 }
@@ -1770,17 +1830,25 @@ func (m *Menu) drawOptions(screen *ebiten.Image, w, h int) {
 
 // drawSlotPreview paints the focused save-state slot beside the menu:
 // thumbnail (or an empty-slot plaque), caption and slot dots.
-func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle) {
+func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle, save bool) {
 	const (
 		thumbW = 256
 		thumbH = 176
 	)
-	if m.ssSlot < 0 || m.ssSlot >= len(m.ssSlots) {
-		return
-	}
-	info := m.ssSlots[m.ssSlot]
 	r := image.Rect(content.Max.X-thumbW, content.Min.Y, content.Max.X, content.Min.Y+thumbH)
 
+	if !save && len(m.ssSlots) == 0 {
+		drawThumbnail(screen, r, ThumbnailOptions{Emblem: true, Title: "No saves found", Focused: true})
+		return
+	}
+	if m.ssSlot < 0 || m.ssSlot >= m.slotCount(save) {
+		return
+	}
+
+	var info SavestateSlot
+	if m.ssSlot < len(m.ssSlots) {
+		info = m.ssSlots[m.ssSlot]
+	}
 	caption := fmt.Sprintf("Slot %d · Empty", m.ssSlot+1)
 	if info.Exists {
 		caption = fmt.Sprintf("Slot %d · %s", m.ssSlot+1, relativeTime(info.ModTime))
@@ -1801,7 +1869,7 @@ func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle) {
 	}
 	drawText(screen, caption, float64(r.Min.X), float64(r.Max.Y+8),
 		TextOptions{Size: textSmall, Color: theme.menuTextMuted})
-	drawPageDots(screen, (r.Min.X+r.Max.X)/2, r.Max.Y+28, savestateSlotCount, m.ssSlot, true)
+	drawPageDots(screen, (r.Min.X+r.Max.X)/2, r.Max.Y+28, m.slotCount(save), m.ssSlot, true)
 }
 
 func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
@@ -1909,7 +1977,7 @@ func (m *Menu) drawSaveConfirm(screen *ebiten.Image) {
 	d.draw(screen)
 }
 
-func (m *Menu) drawUpdateConfirm(screen *ebiten.Image, w, h int) {
+func (m *Menu) drawUpdateConfirm(screen *ebiten.Image) {
 	info := m.getPendingUpdate()
 
 	msg := "A new testing release is available."
@@ -1934,6 +2002,12 @@ func (m *Menu) drawUpdateProgress(screen *ebiten.Image, w, h int) {
 
 	drawText(screen, p.Message, float64(content.Min.X), float64(content.Min.Y+2),
 		TextOptions{Size: textBody, Weight: weightSemiBold, Color: theme.menuText})
+
+	// The reboot phase is a message, not more work: showing the completed bar
+	// again here read as a second, nonsensical progress bar.
+	if p.Phase == "reboot" {
+		return
+	}
 
 	// One bar covers the whole install: download, extraction and applying all
 	// report into the same percentage.

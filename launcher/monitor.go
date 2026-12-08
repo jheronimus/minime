@@ -45,32 +45,9 @@ func (r AudioRoute) String() string {
 	}
 }
 
-// pcmKind groups routes that share one ALSA default PCM. Moving between the
-// speakers and the wired jack is a mixer switch on the codec, so a running
-// game keeps its PCM; moving to Bluetooth or HDMI opens a different device and
-// needs the audio context re-created.
-type pcmKind int
-
-const (
-	pcmCodec pcmKind = iota
-	pcmBluetooth
-	pcmHDMI
-)
-
-func (r AudioRoute) pcm() pcmKind {
-	switch r {
-	case AudioRouteBluetooth:
-		return pcmBluetooth
-	case AudioRouteHDMI:
-		return pcmHDMI
-	default:
-		return pcmCodec
-	}
-}
-
 // Controller describes one externally connected gamepad. Port is the libretro
-// player port (1-3 for external pads; the built-in handheld controls are port 0
-// and are not listed here).
+// player port: external pads fill ports from 0 upward and displace the built-in
+// handheld controls, which only supply port 0 when no pad is connected.
 type Controller struct {
 	Name     string
 	Port     int
@@ -102,9 +79,8 @@ const (
 type MonitorEvent struct {
 	Kind MonitorEventKind
 
-	Route         AudioRoute
-	AudioReopened bool
-	Controller    Controller
+	Route      AudioRoute
+	Controller Controller
 
 	// Name/BTKind describe a Bluetooth device transition.
 	Name   string
@@ -184,8 +160,7 @@ type MonitorService struct {
 
 	mu    sync.RWMutex
 	state MonitorState
-	// audioPCM is the ALSA default PCM the running oto context opened.
-	audioPCM       pcmKind
+	// btAudioAddress is the sink address the PipeWire route should target.
 	btAudioAddress string
 	// appliedRoute/appliedBT let poll re-run every second without re-issuing
 	// mixer commands for an unchanged route.
@@ -313,7 +288,7 @@ func (s *MonitorService) poll(emit bool) {
 		s.input.Rescan()
 	}
 	if s.cards != nil && s.cardPolling.Load() {
-		s.cards.Probe()
+		s.cards.ProbeAsync()
 	}
 
 	old := s.State()
@@ -353,7 +328,7 @@ func (s *MonitorService) poll(emit bool) {
 	addr := s.btAudioAddress
 	s.mu.Unlock()
 
-	reopened := s.applyAudio(next.Route, addr, true)
+	s.applyAudio(next.Route, addr)
 	if !emit {
 		// Surface a card present at boot: the launcher should still offer its
 		// settings replica and show the library.
@@ -381,10 +356,8 @@ func (s *MonitorService) poll(emit bool) {
 			s.emit(MonitorEvent{Kind: EventLidOpened})
 		}
 	}
-	if next.Route != old.Route || reopened {
-		// reopened can be true on a retry after the first PCM open failed;
-		// main still needs the event to rebind the running game's audio.
-		s.emit(MonitorEvent{Kind: EventAudioRouteChanged, Route: next.Route, AudioReopened: reopened})
+	if next.Route != old.Route {
+		s.emit(MonitorEvent{Kind: EventAudioRouteChanged, Route: next.Route})
 	}
 	if next.SDCard != old.SDCard || next.SDDevice != old.SDDevice {
 		switch next.SDCard {
@@ -448,9 +421,13 @@ func emitBluetoothDiff(s *MonitorService, old, next []BluetoothDevice) {
 }
 
 func (s *MonitorService) emit(ev MonitorEvent) {
+	// Never drop a transition: a lost event means the launcher keeps the old
+	// audio route, display mode or controller port until something else
+	// changes. The consumer drains this channel every frame, and Close
+	// unblocks a send during shutdown.
 	select {
 	case s.events <- ev:
-	default:
+	case <-s.stopCh:
 	}
 }
 
@@ -595,33 +572,18 @@ func soundCards() (codec, hdmi int) {
 
 // --- Audio routing ---
 
-const runAsoundrc = "/run/asoundrc"
-
-// applyAudio writes the ALSA default device for routes that need a different
-// PCM, switches the codec path for wired output, and reopens the audio
-// context when the PCM changed. reopened reports whether that happened.
-func (s *MonitorService) applyAudio(route AudioRoute, btAddr string, allowReopen bool) (reopened bool) {
+// applyAudio switches the codec path for wired output and tells PipeWire which
+// sink should receive Minime's streams. The audio context never changes: the
+// PipeWire graph moves existing streams, so a running game keeps playing.
+func (s *MonitorService) applyAudio(route AudioRoute, btAddr string) {
 	if runtime.GOOS != "linux" {
-		return false
+		return
 	}
 	if s.hasApplied && route == s.appliedRoute && btAddr == s.appliedBT {
-		return false
+		return
 	}
 	s.appliedRoute, s.appliedBT, s.hasApplied = route, btAddr, true
-	codec, hdmiCard := soundCards()
-
-	switch route {
-	case AudioRouteBluetooth:
-		if btAddr != "" {
-			writeBlueALSAConfig(btAddr)
-		}
-	case AudioRouteHDMI:
-		if hdmiCard >= 0 {
-			writeHDMIConfig(hdmiCard)
-		}
-	default:
-		_ = os.Remove(runAsoundrc)
-	}
+	codec, _ := soundCards()
 
 	switch route {
 	case AudioRouteSpeakers:
@@ -640,27 +602,106 @@ func (s *MonitorService) applyAudio(route AudioRoute, btAddr string, allowReopen
 		}
 	}
 
-	want := route.pcm()
-	s.mu.Lock()
-	previous := s.audioPCM
-	s.audioPCM = want
-	s.mu.Unlock()
-
-	if allowReopen && want != previous && want != pcmCodec && s.audio != nil {
-		if err := s.audio.Reopen(); err != nil {
-			fmt.Fprintf(os.Stderr, "monitor: audio reopen for %s: %v\n", route, err)
-			// The sink may not be ready the instant BlueZ reports connected.
-			// Undo the PCM bookkeeping so the next poll retries instead of
-			// leaving the new route silent until the device is reconnected.
-			s.mu.Lock()
-			s.audioPCM = previous
-			s.mu.Unlock()
-			s.hasApplied = false
-			return false
-		}
-		return true
+	if err := routePipeWireAudio(route, btAddr); err != nil {
+		fmt.Fprintf(os.Stderr, "monitor: audio route to %s: %v\n", route, err)
+		// PipeWire may still be creating the new sink. Retry on the next poll
+		// instead of leaving the route unapplied until the device reconnects.
+		s.hasApplied = false
 	}
-	return false
+}
+
+// routePipeWireAudio makes the selected sink the default and moves Minime's
+// existing Pulse streams onto it. PipeWire owns the hardware graph, so this is
+// the only operation needed when the output route changes.
+func routePipeWireAudio(route AudioRoute, btAddr string) error {
+	if _, err := exec.LookPath("pactl"); err != nil {
+		return fmt.Errorf("pactl unavailable: %w", err)
+	}
+	out, err := exec.Command("pactl", "list", "short", "sinks").Output()
+	if err != nil {
+		return fmt.Errorf("list sinks: %w", err)
+	}
+	sink := choosePipeWireSink(string(out), route, btAddr)
+	if sink == "" {
+		return fmt.Errorf("no %s sink", route)
+	}
+	if out, err := exec.Command("pactl", "set-default-sink", sink).CombinedOutput(); err != nil {
+		return fmt.Errorf("set default sink %q: %w (%s)", sink, err, strings.TrimSpace(string(out)))
+	}
+	for _, input := range minimeSinkInputs() {
+		if out, err := exec.Command("pactl", "move-sink-input", input, sink).CombinedOutput(); err != nil {
+			return fmt.Errorf("move sink input %s: %w (%s)", input, err, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+// choosePipeWireSink picks the PipeWire sink that matches the route. Bluetooth
+// sinks are named bluez_output.<address with underscores>.<profile>; HDMI and
+// analog sinks carry those words in their ALSA-derived names.
+func choosePipeWireSink(sinks string, route AudioRoute, btAddr string) string {
+	var bluezFallback string
+	addrPrefix := "bluez_output." + strings.ToLower(strings.ReplaceAll(btAddr, ":", "_"))
+	for line := range strings.SplitSeq(sinks, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := fields[1]
+		lower := strings.ToLower(name)
+		switch route {
+		case AudioRouteBluetooth:
+			if btAddr != "" && strings.HasPrefix(lower, addrPrefix) {
+				return name
+			}
+			if bluezFallback == "" && strings.Contains(lower, "bluez_output.") {
+				bluezFallback = name
+			}
+		case AudioRouteHDMI:
+			if strings.Contains(lower, "hdmi") {
+				return name
+			}
+		default:
+			if strings.Contains(lower, "bluez") || strings.Contains(lower, "hdmi") {
+				continue
+			}
+			return name
+		}
+	}
+	return bluezFallback
+}
+
+// minimeSinkInputs lists PipeWire's Pulse sink-input indexes owned by this
+// process, so a route change moves the game and interface sounds together.
+func minimeSinkInputs() []string {
+	out, err := exec.Command("pactl", "list", "sink-inputs").Output()
+	if err != nil {
+		return nil
+	}
+	pid := fmt.Sprintf("application.process.id = \"%d\"", os.Getpid())
+	app := "application.name = \"minime\""
+	var inputs []string
+	var current string
+	matched := false
+	flush := func() {
+		if current != "" && matched {
+			inputs = append(inputs, current)
+		}
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Sink Input #") {
+			flush()
+			current = strings.TrimSpace(strings.TrimPrefix(line, "Sink Input #"))
+			matched = false
+			continue
+		}
+		if strings.Contains(line, pid) || strings.Contains(line, app) {
+			matched = true
+		}
+	}
+	flush()
+	return inputs
 }
 
 // amixer runs one mixer command against the codec card. A negative card index
@@ -698,42 +739,4 @@ func (s *MonitorService) muteCodec(card int) {
 	s.amixer(card, "sset", "Speaker", "mute")
 	s.amixer(card, "sset", "Speaker Amp", "mute")
 	s.amixer(card, "sset", "Headphone", "mute")
-}
-
-// writeBlueALSAConfig points ALSA's default PCM at the connected A2DP sink.
-// BlueALSA exposes each connected device as its own PCM, so the default has to
-// be rewritten when the sink changes.
-func writeBlueALSAConfig(addr string) {
-	content := fmt.Sprintf(`defaults.bluealsa.device "%s"
-defaults.bluealsa.profile "a2dp"
-pcm.!default {
-    type plug
-    slave {
-        pcm {
-            type bluealsa
-            device "%s"
-            profile "a2dp"
-        }
-        rate 48000
-    }
-}
-ctl.!default {
-    type bluealsa
-}
-`, addr, addr)
-	_ = os.WriteFile(runAsoundrc, []byte(content), 0644)
-}
-
-// writeHDMIConfig points ALSA's default PCM at the HDMI transmitter.
-func writeHDMIConfig(card int) {
-	content := fmt.Sprintf(`pcm.!default {
-    type plug
-    slave.pcm "hw:%d,0"
-}
-ctl.!default {
-    type hw
-    card "%d"
-}
-`, card, card)
-	_ = os.WriteFile(runAsoundrc, []byte(content), 0644)
 }

@@ -61,17 +61,17 @@ func TestInputServiceHotkeys(t *testing.T) {
 	}()
 
 	// Standalone volume press -> ShortcutVolumeUp
-	input.processEvent(evKeyPress(keyVolumeUp))
-	input.processEvent(evKeyRelease(keyVolumeUp))
+	input.processNodeEvent(input.fallback, evKeyPress(keyVolumeUp))
+	input.processNodeEvent(input.fallback, evKeyRelease(keyVolumeUp))
 	// Menu held + volume press -> ShortcutBrightnessUp (no ShortcutMenu on release)
-	input.processEvent(evKeyPress(keyMenu))
-	input.processEvent(evKeyPress(keyVolumeUp))
-	input.processEvent(evKeyRelease(keyMenu))
-	input.processEvent(evKeyRelease(keyVolumeUp))
+	input.processNodeEvent(input.fallback, evKeyPress(keyMenu))
+	input.processNodeEvent(input.fallback, evKeyPress(keyVolumeUp))
+	input.processNodeEvent(input.fallback, evKeyRelease(keyMenu))
+	input.processNodeEvent(input.fallback, evKeyRelease(keyVolumeUp))
 
 	// While Menu is held, RetroPad buttons are suppressed from State().
-	input.processEvent(evKeyPress(keyMenu))
-	input.processEvent(evKeyPress(45)) // KEY_X -> A, the pause shortcut
+	input.processNodeEvent(input.fallback, evKeyPress(keyMenu))
+	input.processNodeEvent(input.fallback, evKeyPress(45)) // KEY_X -> A, the pause shortcut
 	input.Publish()
 	if got := input.State(); got != 0 {
 		t.Errorf("expected State() == 0 while ActionMenu held, got %#x", got)
@@ -81,16 +81,16 @@ func TestInputServiceHotkeys(t *testing.T) {
 	}
 
 	// Releasing Menu after chord restores RetroPad State() and does NOT emit ShortcutMenu.
-	input.processEvent(evKeyRelease(keyMenu))
-	input.processEvent(evKeyRelease(45))
+	input.processNodeEvent(input.fallback, evKeyRelease(keyMenu))
+	input.processNodeEvent(input.fallback, evKeyRelease(45))
 	input.Publish()
 	if got := input.State(); got != 0 {
 		t.Errorf("expected State() == 0 after all releases, got %#x", got)
 	}
 
 	// Standalone Menu press + release -> ShortcutMenu on release.
-	input.processEvent(evKeyPress(keyMenu))
-	input.processEvent(evKeyRelease(keyMenu))
+	input.processNodeEvent(input.fallback, evKeyPress(keyMenu))
+	input.processNodeEvent(input.fallback, evKeyRelease(keyMenu))
 
 	want := []ShortcutAction{ShortcutVolumeUp, ShortcutBrightnessUp, ShortcutPause, ShortcutMenu}
 	for _, w := range want {
@@ -193,7 +193,7 @@ func TestMenuChordsNeverOpenMenu(t *testing.T) {
 			input := NewInputService()
 			defer func() { _ = input.Close() }()
 			for _, ev := range tt.seq {
-				input.processEvent(ev)
+				input.processNodeEvent(input.fallback, ev)
 			}
 			got := drainShortcuts(input)
 			if len(got) != len(tt.want) {
@@ -252,10 +252,10 @@ func TestVolumeRepeat(t *testing.T) {
 	input := NewInputService()
 	defer func() { _ = input.Close() }()
 
-	input.processEvent(evKeyPress(keyVolumeDown))
+	input.processNodeEvent(input.fallback, evKeyPress(keyVolumeDown))
 	// A held volume key repeats its action through the evdev repeat events.
-	input.processEvent(inputEvent{Type: evKey, Code: keyVolumeDown, Value: 2})
-	input.processEvent(evKeyRelease(keyVolumeDown))
+	input.processNodeEvent(input.fallback, inputEvent{Type: evKey, Code: keyVolumeDown, Value: 2})
+	input.processNodeEvent(input.fallback, evKeyRelease(keyVolumeDown))
 
 	want := []ShortcutAction{ShortcutVolumeDown, ShortcutVolumeDown}
 	got := drainShortcuts(input)

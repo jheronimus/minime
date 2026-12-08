@@ -1,0 +1,112 @@
+#!/sbin/openrc-run
+# shellcheck disable=SC2034,SC3043
+# pipewire: system-wide PipeWire graph, session policy and Pulse server.
+#
+# Minime runs as root with no desktop session, so this starts the three daemons
+# itself in one appliance-owned runtime directory. The launcher then talks to
+# PipeWire through its Pulse compatibility socket and route changes are a
+# stream move instead of reopening the audio device.
+
+description="PipeWire audio server"
+
+PIPEWIRE_DIR="/run/pipewire"
+PULSE_DIR="${PIPEWIRE_DIR}/pulse"
+
+depend() {
+    need dbus
+    after udev-settle fb-unblank bluetooth
+    before minime
+}
+
+start() {
+    ebegin "Starting PipeWire"
+
+    export XDG_RUNTIME_DIR="${PIPEWIRE_DIR}"
+    export PIPEWIRE_RUNTIME_DIR="${PIPEWIRE_DIR}"
+    export PULSE_RUNTIME_PATH="${PULSE_DIR}"
+    export XDG_CONFIG_HOME="${PIPEWIRE_DIR}/config"
+    export XDG_CACHE_HOME="${PIPEWIRE_DIR}/cache"
+    export XDG_DATA_HOME="${PIPEWIRE_DIR}/data"
+    export XDG_STATE_HOME="${PIPEWIRE_DIR}/state"
+    mkdir -p "${PULSE_DIR}" "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" \
+        "${XDG_DATA_HOME}" "${XDG_STATE_HOME}" 2>/dev/null || true
+    chmod 700 "${PIPEWIRE_DIR}" 2>/dev/null || true
+    rm -f "${PIPEWIRE_DIR}/pipewire-0" "${PULSE_DIR}/native"
+
+    # WirePlumber expects a session bus for its own bookkeeping. Keep it
+    # private from the system bus BlueZ and D-Bus services use.
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/dbus/session_bus_socket"
+    if [ ! -S /run/dbus/session_bus_socket ]; then
+        if ! dbus-daemon --session \
+            --address="${DBUS_SESSION_BUS_ADDRESS}" \
+            --fork --print-pid >/run/dbus-session.pid; then
+            eend 1 "session bus failed to start"
+            return 1
+        fi
+    fi
+
+    if ! start-stop-daemon -S -q -b -m \
+        -p /run/pipewire.pid \
+        -x /usr/bin/pipewire; then
+        eend 1 "pipewire failed to start"
+        return 1
+    fi
+
+    # WirePlumber and the Pulse server need the core socket to exist first.
+    i=0
+    while [ ! -S "${PIPEWIRE_DIR}/pipewire-0" ] && [ "${i}" -lt 50 ]; do
+        i=$((i + 1))
+        sleep 0.1
+    done
+    if [ ! -S "${PIPEWIRE_DIR}/pipewire-0" ]; then
+        eend 1 "pipewire socket did not appear"
+        return 1
+    fi
+
+    if ! start-stop-daemon -S -q -b -m \
+        -p /run/wireplumber.pid \
+        -x /usr/bin/wireplumber; then
+        eend 1 "wireplumber failed to start"
+        return 1
+    fi
+
+    if ! start-stop-daemon -S -q -b -m \
+        -p /run/pipewire-pulse.pid \
+        -x /usr/bin/pipewire-pulse; then
+        eend 1 "pipewire-pulse failed to start"
+        return 1
+    fi
+
+    i=0
+    while [ ! -S "${PULSE_DIR}/native" ] && [ "${i}" -lt 50 ]; do
+        i=$((i + 1))
+        sleep 0.1
+    done
+    if [ ! -S "${PULSE_DIR}/native" ]; then
+        eend 1 "pulse socket did not appear"
+        return 1
+    fi
+
+    # Make the Pulse socket discoverable to ordinary clients as well.
+    export PULSE_SERVER="unix:${PULSE_DIR}/native"
+    eend 0
+}
+
+stop() {
+    ebegin "Stopping PipeWire"
+
+    start-stop-daemon -K -q -p /run/pipewire-pulse.pid 2>/dev/null || true
+    rm -f /run/pipewire-pulse.pid
+    start-stop-daemon -K -q -p /run/wireplumber.pid 2>/dev/null || true
+    rm -f /run/wireplumber.pid
+    start-stop-daemon -K -q -p /run/pipewire.pid 2>/dev/null || true
+    rm -f /run/pipewire.pid
+
+    if [ -f /run/dbus-session.pid ]; then
+        kill "$(cat /run/dbus-session.pid)" 2>/dev/null || true
+        rm -f /run/dbus-session.pid
+    fi
+    rm -f /run/dbus/session_bus_socket "${PIPEWIRE_DIR}/pipewire-0" "${PULSE_DIR}/native"
+
+    eend 0
+}

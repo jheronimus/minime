@@ -330,8 +330,15 @@ func TestMenuKeyTesterLauncherOnly(t *testing.T) {
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageKeyTest {
 		t.Fatalf("expected key tester page, page=%v act=%v", m.page, act)
 	}
-	if act := m.updateKeyTest(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
-		t.Fatalf("expected back on main, page=%v act=%v", m.page, act)
+	// B is swallowed so the tester can report it; Start+Select quits.
+	if act := m.updateKeyTest(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageKeyTest {
+		t.Fatalf("B must not leave the tester, page=%v act=%v", m.page, act)
+	}
+	if !m.CapturesInput() {
+		t.Fatal("key tester must capture global input")
+	}
+	if act := m.updateKeyTest(1<<DeviceIDJoypadStart | 1<<DeviceIDJoypadSelect); act != MenuActionNone || m.page != menuPageMain {
+		t.Fatalf("expected Start+Select back on main, page=%v act=%v", m.page, act)
 	}
 
 	// The tester is launcher-only: the in-game menu has no entry for it.
@@ -636,7 +643,7 @@ func (s *stubSavestates) DeleteState(slot int) error {
 func (s *stubSavestates) Thumbnail(int) (image.Image, bool) { return nil, false }
 
 func TestMenuSaveLoadEntries(t *testing.T) {
-	slots := make([]SavestateSlot, savestateSlotCount)
+	slots := make([]SavestateSlot, 8)
 	for i := range slots {
 		slots[i].Slot = i
 	}

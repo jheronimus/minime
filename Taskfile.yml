@@ -167,6 +167,8 @@ tasks:
       - test -z "$(gofmt -s -l launcher)" || (echo "Unformatted Go files:" && gofmt -s -l launcher && exit 1)
       - GOOS=darwin GOARCH=arm64 go vet ./launcher
       - GOOS=linux GOARCH=arm64 go vet ./launcher
+      - GOOS=darwin GOARCH=arm64 deadcode ./launcher
+      - GOOS=linux GOARCH=arm64 deadcode ./launcher
       - GOOS=darwin GOARCH=arm64 golangci-lint run --config .golangci.yml ./launcher
       - GOOS=linux GOARCH=arm64 golangci-lint run --config .golangci.yml ./launcher
       - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./launcher

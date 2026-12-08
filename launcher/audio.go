@@ -8,9 +8,11 @@ import (
 	"github.com/ebitengine/oto/v3"
 )
 
-// AudioService manages the shared hardware audio context (48 kHz 16-bit stereo).
+// AudioService manages the shared audio context (48 kHz 16-bit stereo). On
+// handhelds it runs through PipeWire's Pulse compatibility layer, so the graph
+// can move the stream between the codec, HDMI and Bluetooth without recreating
+// the context.
 type AudioService struct {
-	mu  sync.RWMutex
 	ctx *oto.Context
 }
 
@@ -23,12 +25,14 @@ func NewAudioService() (*AudioService, error) {
 	return &AudioService{ctx: ctx}, nil
 }
 
-// openAudioContext creates one oto context on ALSA's current default PCM.
+// openAudioContext creates the process's single oto context. The application
+// name is how the PipeWire routing code finds this process's sink inputs.
 func openAudioContext() (*oto.Context, error) {
 	ctx, ready, err := oto.NewContext(&oto.NewContextOptions{
-		SampleRate:   outputSampleRate,
-		ChannelCount: 2,
-		Format:       oto.FormatSignedInt16LE,
+		SampleRate:      outputSampleRate,
+		ChannelCount:    2,
+		Format:          oto.FormatSignedInt16LE,
+		ApplicationName: "minime",
 	})
 	if err != nil {
 		return nil, err
@@ -40,40 +44,12 @@ func openAudioContext() (*oto.Context, error) {
 	return ctx, nil
 }
 
-// Reopen re-creates the output context after the ALSA default PCM changed
-// (Bluetooth or HDMI route). Existing players keep their source but must be
-// rebuilt by the owner; the old context is suspended so it stops consuming
-// samples and keeps only its idle ALSA handle.
-func (s *AudioService) Reopen() error {
-	if s == nil {
-		return nil
-	}
-	ctx, err := openAudioContext()
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	old := s.ctx
-	s.ctx = ctx
-	s.mu.Unlock()
-	if old != nil {
-		_ = old.Suspend()
-	}
-	return nil
-}
-
 // NewPlayer creates an audio player configured with a 60ms jitter buffer.
 func (s *AudioService) NewPlayer(r io.Reader) *oto.Player {
-	if s == nil {
+	if s == nil || s.ctx == nil {
 		return nil
 	}
-	s.mu.RLock()
-	ctx := s.ctx
-	s.mu.RUnlock()
-	if ctx == nil {
-		return nil
-	}
-	p := ctx.NewPlayer(r)
+	p := s.ctx.NewPlayer(r)
 	p.SetBufferSize(outputSampleRate * 4 * 60 / 1000)
 	return p
 }

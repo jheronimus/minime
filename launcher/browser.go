@@ -450,8 +450,8 @@ func NewBrowser(romsDir string, input *InputService) *Browser {
 		input:    input,
 		library:  NewGameLibrary(),
 		art:      make(map[string]*artSlot),
-		artJobs:  make(chan artJob, 32),
-		artReady: make(chan artResult, 32),
+		artJobs:  make(chan artJob, 64),
+		artReady: make(chan artResult, 64),
 		stopCh:   make(chan struct{}),
 	}
 	b.rescan()
@@ -463,7 +463,12 @@ func NewBrowser(romsDir string, input *InputService) *Browser {
 		}
 		b.wg.Go(b.watchLoop)
 	}
-	b.wg.Go(b.artLoop)
+	// Decode artwork on several goroutines: a TV page asks for nine images at
+	// once, and a single worker left the grid blank long enough to feel like a
+	// page-change stall.
+	for range 3 {
+		b.wg.Go(b.artLoop)
+	}
 
 	return b
 }
@@ -958,9 +963,19 @@ func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 	start := (b.cursor / perPage) * perPage
 	end := min(len(b.games), start+perPage)
 
-	near := make(map[string]bool, perPage)
+	near := make(map[string]bool, 3*perPage)
 	for i := start; i < end; i++ {
 		near[artKey(b.games[i])] = true
+	}
+	// Prefetch the adjacent pages while this one is on screen, so pressing
+	// next shows completed cards instead of decoding nine images live.
+	for _, pageStart := range []int{start - perPage, start + perPage} {
+		if pageStart < 0 || pageStart >= len(b.games) {
+			continue
+		}
+		for i := pageStart; i < min(len(b.games), pageStart+perPage); i++ {
+			near[artKey(b.games[i])] = true
+		}
 	}
 
 	for i := start; i < end; i++ {
@@ -987,6 +1002,15 @@ func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 			opts.WheelTitle = true
 		}
 		drawThumbnail(screen, image.Rect(x, y, x+cardW, y+cardH), opts)
+	}
+
+	for _, pageStart := range []int{start - perPage, start + perPage} {
+		if pageStart < 0 || pageStart >= len(b.games) {
+			continue
+		}
+		for i := pageStart; i < min(len(b.games), pageStart+perPage); i++ {
+			b.ensureArt(b.games[i], near)
+		}
 	}
 }
 
@@ -1113,28 +1137,37 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
 	key := artKey(g)
 	b.artMu.Lock()
 	slot := b.art[key]
+	if slot != nil && slot.state != artPending {
+		b.artMu.Unlock()
+		return slot
+	}
 	if slot == nil {
 		slot = &artSlot{}
 		b.art[key] = slot
 		b.evictArtLocked(near)
-		b.artMu.Unlock()
-
-		job := artJob{
-			key:       key,
-			bgPaths:   artBgPaths(g.RomsDir(), g.System, g.Title),
-			logoPaths: artLogoPaths(g.RomsDir(), g.System, g.Title),
-		}
-		if b.library.Record(g.RomsDir(), g.System, g.Title).ScrapeStatus == ScrapeStatusUnmatched {
-			job.fallbackPaths = savestateThumbnailCandidates(g)
-		}
-		select {
-		case b.artJobs <- job:
-			slot.state = artLoading
-		default:
-		}
-		return slot
 	}
+	slot.state = artLoading
 	b.artMu.Unlock()
+
+	job := artJob{
+		key:       key,
+		bgPaths:   artBgPaths(g.RomsDir(), g.System, g.Title),
+		logoPaths: artLogoPaths(g.RomsDir(), g.System, g.Title),
+	}
+	if b.library.Record(g.RomsDir(), g.System, g.Title).ScrapeStatus == ScrapeStatusUnmatched {
+		job.fallbackPaths = savestateThumbnailCandidates(g)
+	}
+	select {
+	case b.artJobs <- job:
+	default:
+		// Queue full: mark it pending so a later Draw retries instead of
+		// leaving the tile permanently blank.
+		b.artMu.Lock()
+		if b.art[key] == slot {
+			slot.state = artPending
+		}
+		b.artMu.Unlock()
+	}
 	return slot
 }
 
@@ -1143,8 +1176,8 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
 func (b *Browser) evictArtLocked(near map[string]bool) {
 	limit := 8
 	if b.hdmi {
-		// A grid page shows nine cards at once.
-		limit = 24
+		// Keep the current TV page plus its neighbours, which are prefetched.
+		limit = 3 * gridColumns * gridRows
 	}
 	if len(b.art) <= limit {
 		return

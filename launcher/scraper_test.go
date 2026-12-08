@@ -26,6 +26,16 @@ import (
 	"time"
 )
 
+// ssGameInfo queries ScreenScraper for the game matching a local ROM file by
+// hash and returns its available media entries.
+func ssGameInfo(ctx context.Context, user, pass, system, path string) ([]ssMedia, error) {
+	h, err := ssHashROM(path)
+	if err != nil {
+		return nil, fmt.Errorf("screenscraper: hashing %s: %w", filepath.Base(path), err)
+	}
+	return ssLookup(ctx, user, pass, system, h, true)
+}
+
 // stubScraperEnv points the screenscraper client at baseURL with developer
 // credentials filled in, restoring the originals after the test.
 func stubScraperEnv(t *testing.T, baseURL string) {

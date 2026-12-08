@@ -24,6 +24,11 @@ start() {
 
     export HOME=/mnt/sdcard
     export XDG_RUNTIME_DIR=/run
+    # PipeWire's Pulse server runs in its own 0700 runtime directory; point
+    # oto at it explicitly so the launcher always uses the switchable graph.
+    export PULSE_SERVER="unix:/run/pipewire/pulse/native"
+    export PULSE_RUNTIME_PATH=/run/pipewire/pulse
+    export PIPEWIRE_RUNTIME_DIR=/run/pipewire
     # Keep library state on the card but out of its root: mGBA creates
     # $XDG_CONFIG_HOME/mgba and Mesa writes its shader cache under
     # $XDG_CACHE_HOME, so point both inside the hidden Minime tree.

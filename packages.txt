@@ -69,13 +69,20 @@ openresolv
 iwd
 wireless-regdb
 
-# --- Bluetooth (with audio sink) -------------------------------------------
+# --- Bluetooth ------------------------------------------------------------
+# PipeWire's BlueZ SPA plugin owns A2DP/HFP; bluez-alsa is no longer installed.
 dbus
 bluez
 bluez-deprecated
-bluez-alsa
 
-# --- Audio (ALSA) ----------------------------------------------------------
+# --- Audio (PipeWire + ALSA clients) --------------------------------------
+# PipeWire is the single audio graph: codec, HDMI and Bluetooth sink switching
+# happen inside it, so the launcher never reopens its output context.
+pipewire
+pipewire-pulse
+pipewire-alsa
+pipewire-spa-bluez
+wireplumber
 alsa-lib
 alsa-utils
 alsa-plugins
