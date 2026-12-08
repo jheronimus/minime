@@ -694,6 +694,9 @@ const (
 	IconCartridge          IconName = "cartridge"
 	IconBackspace          IconName = "delete"
 	IconShift              IconName = "arrow-big-up"
+	IconArrowDown          IconName = "arrow-big-down"
+	IconArrowLeft          IconName = "arrow-big-left"
+	IconArrowRight         IconName = "arrow-big-right"
 	IconSymbols            IconName = "hash"
 	IconLetters            IconName = "case-sensitive"
 )
@@ -1454,6 +1457,24 @@ func drawKeyBadge(dst *ebiten.Image, x, y int, badge string, onScrim bool) int {
 	return w
 }
 
+// keyCapArrows maps the d-pad labels to icons. The bundled font has no arrow
+// glyphs, so the tester draws these instead of text.
+var keyCapArrows = map[string]IconName{
+	"▲": IconShift,
+	"▼": IconArrowDown,
+	"◀": IconArrowLeft,
+	"▶": IconArrowRight,
+}
+
+// keyCapWidth returns the keycap width needed for a label, using a fixed slot
+// for the icon-only d-pad caps.
+func keyCapWidth(label string) int {
+	if _, ok := keyCapArrows[label]; ok {
+		return 38
+	}
+	return max(38, int(textWidth(label, textTiny, weightSemiBold))+18)
+}
+
 // drawKeyCap draws one Key Tester keycap, filled in accent while pressed.
 func drawKeyCap(dst *ebiten.Image, r image.Rectangle, label string, pressed bool) {
 	fill, fg := theme.surfaceMuted, theme.text
@@ -1461,6 +1482,12 @@ func drawKeyCap(dst *ebiten.Image, r image.Rectangle, label string, pressed bool
 		fill, fg = theme.accent, theme.onAccent
 	}
 	drawSurface(dst, r, SurfaceOptions{Radius: radiusThumb, Fill: fill})
+	if icon, ok := keyCapArrows[label]; ok {
+		const size = 16
+		cx, cy := (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2
+		drawIcon(dst, icon, image.Rect(cx-size/2, cy-size/2, cx+size/2, cy+size/2), IconOptions{Color: fg})
+		return
+	}
 	drawText(dst, label, float64((r.Min.X+r.Max.X)/2), float64(vcenterY(r.Min.Y, r.Dy(), textTiny, weightSemiBold)),
 		TextOptions{Size: textTiny, Weight: weightSemiBold, Color: fg, Align: alignCenter})
 }

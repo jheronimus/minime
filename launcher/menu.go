@@ -692,8 +692,8 @@ func (m *Menu) testGroups() []struct {
 	}{
 		{"Left", []testKey{{"L1", 1 << DeviceIDJoypadL}, {"L2", 1 << DeviceIDJoypadL2}}},
 		{"Right", []testKey{{"R1", 1 << DeviceIDJoypadR}, {"R2", 1 << DeviceIDJoypadR2}}},
-		// MinUI labels the d-pad U/D/L/R rather than drawing arrows.
-		{"D-pad", []testKey{{"U", 1 << DeviceIDJoypadUp}, {"D", 1 << DeviceIDJoypadDown}, {"L", 1 << DeviceIDJoypadLeft}, {"R", 1 << DeviceIDJoypadRight}}},
+		// The font has no arrow glyphs, so drawKeyCap renders these as icons.
+		{"D-pad", []testKey{{"▲", 1 << DeviceIDJoypadUp}, {"▼", 1 << DeviceIDJoypadDown}, {"◀", 1 << DeviceIDJoypadLeft}, {"▶", 1 << DeviceIDJoypadRight}}},
 		{"Face", []testKey{{"X", 1 << DeviceIDJoypadX}, {"B", 1 << DeviceIDJoypadB}, {"Y", 1 << DeviceIDJoypadY}, {"A", 1 << DeviceIDJoypadA}}},
 		{"Volume", []testKey{{"VOL-", 1 << ActionVolumeDown}, {"VOL+", 1 << ActionVolumeUp}}},
 		{"System", []testKey{{"MENU", 1 << ActionMenu}}},
@@ -741,7 +741,7 @@ func (m *Menu) drawKeyTest(screen *ebiten.Image, w, h int) {
 		x := r.Min.X + 150
 		y := r.Min.Y + (r.Dy()-30)/2
 		for _, k := range g.keys {
-			kw := max(38, int(textWidth(k.label, textTiny, weightSemiBold))+18)
+			kw := keyCapWidth(k.label)
 			drawKeyCap(screen, image.Rect(x, y, x+kw, y+30), k.label, raw&k.bit != 0)
 			x += kw + 8
 		}
