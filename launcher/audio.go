@@ -8,6 +8,17 @@ import (
 	"github.com/ebitengine/oto/v3"
 )
 
+const (
+	outputSampleRate = 48000
+	// 170ms capacity buffer at 48kHz stereo 16-bit. A power of two so the ring
+	// index is a mask, and large enough to ride out a rewind capture or a
+	// dropped frame without an audible gap.
+	audioBufferCapacity = 32768
+	audioRingMask       = audioBufferCapacity - 1
+	// Target watermark is 64ms of latency at 48kHz stereo.
+	targetWatermark = 12288
+)
+
 // AudioService manages the shared audio context (48 kHz 16-bit stereo). On
 // handhelds it runs through PipeWire's Pulse compatibility layer, so the graph
 // can move the stream between the codec, HDMI and Bluetooth without recreating
@@ -53,17 +64,6 @@ func (s *AudioService) NewPlayer(r io.Reader) *oto.Player {
 	p.SetBufferSize(outputSampleRate * 4 * 60 / 1000)
 	return p
 }
-
-const (
-	outputSampleRate = 48000
-	// 170ms capacity buffer at 48kHz stereo 16-bit. A power of two so the ring
-	// index is a mask, and large enough to ride out a rewind capture or a
-	// dropped frame without an audible gap.
-	audioBufferCapacity = 32768
-	audioRingMask       = audioBufferCapacity - 1
-	// Target watermark is 64ms of latency at 48kHz stereo.
-	targetWatermark = 12288
-)
 
 // AudioBuffer provides a thread-safe ring buffer feeding the audio output
 // with 4-point Cubic Hermite resampling and Dynamic Rate Control (DRC).
