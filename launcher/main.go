@@ -26,6 +26,7 @@ func main() {
 		os.Exit(code)
 	}
 	initRuntime()
+	prepareDisplayOutput()
 
 	stop, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -77,6 +78,13 @@ func main() {
 	bootProfile("ebiten.run.begin")
 	if err := ebiten.RunGame(a); err != nil && !errors.Is(err, ebiten.Termination) {
 		fatal(fmt.Errorf("launcher: %w", err))
+	}
+	if a.restartForDisplay {
+		// The temporary state is saved before the exec; the next process
+		// resumes and removes it.
+		if err := RestartUI(a.session, a.currentLaunch); err != nil {
+			fatal(fmt.Errorf("restart for display: %w", err))
+		}
 	}
 }
 
@@ -243,6 +251,14 @@ type app struct {
 	// message has been visible long enough to read.
 	lowBatteryAt time.Time
 
+	// restartForDisplay is set when HDMI is plugged or unplugged. Ebiten's
+	// GBM backend has no runtime output switch, so the launcher re-executes
+	// itself and lets prepareDisplayOutput pick the new connector.
+	restartForDisplay bool
+	// currentLaunch is the request that started the running session, used to
+	// resume the game after that re-exec.
+	currentLaunch *LaunchRequest
+
 	// Second-card handling: the slot is polled while the launcher is idle and
 	// any prompt waits until no game is running.
 	cards            *CardManager
@@ -365,20 +381,26 @@ func (a *app) Close() {
 
 // bootMode applies the boot-time launch switches: MINIME_LAUNCH_SYSTEM and
 // MINIME_LAUNCH_ROM boot straight into a game for on-device profiling and
-// smoke tests, MINIME_LAUNCH_SLOT resumes a savestate slot on the way in. All
-// three are unset in normal runs.
+// smoke tests, MINIME_LAUNCH_SLOT resumes a savestate slot on the way in.
+// MINIME_LAUNCH_CORE/TITLE and MINIME_RESTART_SLOT are set by the display
+// restart so the replacement process can resume and then delete its
+// temporary slot. All are unset in normal runs.
 func (a *app) bootMode() {
 	rom := os.Getenv("MINIME_LAUNCH_ROM")
 	if rom == "" {
 		return
 	}
-	corePath, err := ResolveCorePath(os.Getenv("MINIME_LAUNCH_SYSTEM"))
-	if err != nil {
-		fatal(fmt.Errorf("launch: %w", err))
-	}
 	if a.splash != nil {
 		a.splash.Close()
 		a.splash = nil
+	}
+	corePath := os.Getenv("MINIME_LAUNCH_CORE")
+	if corePath == "" {
+		var err error
+		corePath, err = ResolveCorePath(os.Getenv("MINIME_LAUNCH_SYSTEM"))
+		if err != nil {
+			fatal(fmt.Errorf("launch: %w", err))
+		}
 	}
 	slot := -1
 	if s := os.Getenv("MINIME_LAUNCH_SLOT"); s != "" {
@@ -388,7 +410,12 @@ func (a *app) bootMode() {
 			slot = n
 		}
 	}
-	a.launch(&LaunchRequest{CorePath: corePath, ROMPath: rom, Slot: slot})
+	a.launch(&LaunchRequest{
+		CorePath: corePath,
+		ROMPath:  rom,
+		Title:    os.Getenv("MINIME_LAUNCH_TITLE"),
+		Slot:     slot,
+	})
 	if a.session == nil {
 		os.Exit(1)
 	}
@@ -423,9 +450,18 @@ func (a *app) launch(req *LaunchRequest) {
 			a.browser.SetStatus("Resume failed, starting over: " + err.Error())
 		} else {
 			fmt.Fprintf(os.Stderr, "resume slot %d ok\n", req.Slot)
+			// The display restart's temporary state has done its job.
+			if s := os.Getenv("MINIME_RESTART_SLOT"); s != "" {
+				if n, convErr := strconv.Atoi(s); convErr == nil && n == req.Slot {
+					_ = session.DeleteState(n)
+					_ = os.Unsetenv("MINIME_RESTART_SLOT")
+				}
+			}
 		}
 	}
 	a.session = session
+	launch := *req
+	a.currentLaunch = &launch
 	a.menu.SetCoreOptions(session)
 	a.menu.SetSavestates(session)
 	a.menu.SetDiscs(session)
@@ -453,6 +489,7 @@ func (a *app) closeSession() {
 	a.menu.SetDiscs(nil)
 	_ = a.session.Close()
 	a.session = nil
+	a.currentLaunch = nil
 	a.paused = false
 	ebiten.SetTPS(60)
 }
@@ -630,8 +667,14 @@ func (a *app) handleMonitorEvent(ev MonitorEvent) {
 	switch ev.Kind {
 	case EventHDMIConnected:
 		a.setHDMIMode(true)
+		if runtime.GOOS == "linux" {
+			a.restartForDisplay = true
+		}
 	case EventHDMIDisconnected:
 		a.setHDMIMode(false)
+		if runtime.GOOS == "linux" {
+			a.restartForDisplay = true
+		}
 	case EventAudioRouteChanged:
 	case EventLidClosed:
 		// A closed lid means sleep only when the handheld screen is still the
@@ -758,6 +801,9 @@ func (a *app) update() error {
 		a.monitor.SetCardPolling(a.session == nil && a.splash == nil && a.dialog == nil)
 	}
 	a.pollMonitor()
+	if a.restartForDisplay {
+		return ebiten.Termination
+	}
 	if a.dialog != nil {
 		a.updateDialog()
 		return nil

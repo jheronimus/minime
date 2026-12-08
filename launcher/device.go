@@ -522,6 +522,45 @@ func readTrimmed(path string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
+// prepareDisplayOutput makes Ebiten's GBM backend choose the TV when HDMI is
+// present. Ebiten opens the first connected DRM connector, and the internal
+// panel is always connector 0. This kernel exposes a writable connector status
+// ("off"/"detect"), so the internal connector can be hidden from the backend
+// without patching Ebiten. It is also called on the re-exec after a hotplug.
+func prepareDisplayOutput() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	hdmi := detectHDMI()
+	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
+	for _, path := range matches {
+		base := filepath.Base(filepath.Dir(path))
+		if strings.Contains(strings.ToUpper(base), "HDMI") {
+			continue
+		}
+		status, err := readTrimmed(path)
+		if err != nil {
+			continue
+		}
+		dpms := filepath.Join(filepath.Dir(path), "dpms")
+		switch {
+		case hdmi && status == "connected":
+			// Hide the internal panel from Ebiten's connector scan.
+			if err := os.WriteFile(path, []byte("off\n"), 0644); err != nil {
+				fmt.Fprintf(os.Stderr, "display: hide %s: %v\n", base, err)
+			}
+			_ = os.WriteFile(dpms, []byte("off\n"), 0644)
+		case !hdmi:
+			// Restore normal detection and power so the handheld works again
+			// after a TV was unplugged and the launcher re-executed.
+			if err := os.WriteFile(path, []byte("detect\n"), 0644); err != nil {
+				fmt.Fprintf(os.Stderr, "display: restore %s: %v\n", base, err)
+			}
+			_ = os.WriteFile(dpms, []byte("on\n"), 0644)
+		}
+	}
+}
+
 // setHDMIMode switches the launcher between the handheld layout and the
 // scaled TV layout and asks the window for 720p output.
 func (a *app) setHDMIMode(on bool) {
