@@ -505,17 +505,20 @@ func (is *InputService) desktopMask() uint32 {
 // built-in controls; with no external pad the handheld keeps port 0.
 func (is *InputService) Publish() {
 	var ports [4]uint32
+	var internal uint32
 	is.mu.Lock()
 	hasExternal := false
 	for _, n := range is.nodes {
 		if n.external {
 			hasExternal = true
+			ports[n.port] |= n.mask.Load()
+		} else {
+			internal |= n.mask.Load()
 		}
-		ports[n.port] |= n.mask.Load()
 	}
 	is.mu.Unlock()
 	if !hasExternal {
-		ports[0] = is.desktopMask() | is.fallback.mask.Load()
+		ports[0] = internal | is.desktopMask() | is.fallback.mask.Load()
 	}
 	for i := range ports {
 		is.published[i].Store(ports[i])
