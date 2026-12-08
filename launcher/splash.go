@@ -18,10 +18,13 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/oto/v3"
+	"github.com/go-text/typesetting/di"
+	gtfont "github.com/go-text/typesetting/font"
+	gtopentype "github.com/go-text/typesetting/font/opentype"
+	"github.com/go-text/typesetting/shaping"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
-	"golang.org/x/image/font"
-	"golang.org/x/image/font/opentype"
+	"github.com/srwiley/rasterx"
 	"golang.org/x/image/math/fixed"
 	"golang.org/x/sys/unix"
 )
@@ -1109,18 +1112,151 @@ func fillRoundedRectRGBA(dst *image.RGBA, x0, y0, x1, y1, rad int, c color.RGBA)
 	}
 }
 
-func drawTextCPU(dst *image.RGBA, face font.Face, s string, x, yBaseline int, c color.RGBA) {
-	d := &font.Drawer{
-		Dst:  dst,
-		Src:  image.NewUniform(c),
-		Face: face,
-		Dot:  fixed.P(x, yBaseline),
-	}
-	d.DrawString(s)
+// cpuFont rasterizes a variable TTF font on the CPU using the same HarfBuzz
+// shaper and outline rasterizer as Ebiten's text/v2, so pre-Ebiten splash
+// frames match the Ebiten handoff in weight, metrics, and glyph shapes.
+type cpuFont struct {
+	face   *gtfont.Face
+	size   float64
+	scale  float64
+	ascent float64
+	glyphs map[gtfont.GID]cpuGlyph
 }
 
-func measureCPU(face font.Face, s string) int {
-	return font.MeasureString(face, s).Round()
+type cpuGlyph struct {
+	mask *image.Alpha
+	off  image.Point
+}
+
+func newCPUFont(ttf []byte, size, weight float64) (*cpuFont, error) {
+	face, err := gtfont.ParseTTF(bytes.NewReader(ttf))
+	if err != nil {
+		return nil, err
+	}
+	if weight > 0 {
+		face.SetVariations([]gtfont.Variation{{Tag: gtopentype.MustNewTag("wght"), Value: float32(weight)}})
+	}
+	scale := size / float64(face.Upem())
+	ext, _ := face.FontHExtents()
+	return &cpuFont{
+		face:   face,
+		size:   size,
+		scale:  scale,
+		ascent: float64(ext.Ascender) * scale,
+		glyphs: make(map[gtfont.GID]cpuGlyph),
+	}, nil
+}
+
+func (f *cpuFont) shape(s string) shaping.Output {
+	runes := []rune(s)
+	var shaper shaping.HarfbuzzShaper
+	return shaper.Shape(shaping.Input{
+		Text:      runes,
+		RunStart:  0,
+		RunEnd:    len(runes),
+		Direction: di.DirectionLTR,
+		Face:      f.face,
+		Size:      fixed.Int26_6(math.Round(f.size * 64)),
+	})
+}
+
+func (f *cpuFont) width(s string) float64 {
+	return float64(f.shape(s).Advance) / 64
+}
+
+func (f *cpuFont) glyphMask(gid gtfont.GID) cpuGlyph {
+	if g, ok := f.glyphs[gid]; ok {
+		return g
+	}
+	outline, ok := f.face.GlyphDataOutline(gid)
+	if !ok || len(outline.Segments) == 0 {
+		f.glyphs[gid] = cpuGlyph{}
+		return cpuGlyph{}
+	}
+
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	for _, seg := range outline.Segments {
+		n := 1
+		switch seg.Op {
+		case gtopentype.SegmentOpQuadTo:
+			n = 2
+		case gtopentype.SegmentOpCubeTo:
+			n = 3
+		}
+		for i := range n {
+			px := float64(seg.Args[i].X) * f.scale
+			py := -float64(seg.Args[i].Y) * f.scale
+			minX, maxX = min(minX, px), max(maxX, px)
+			minY, maxY = min(minY, py), max(maxY, py)
+		}
+	}
+
+	x0 := int(math.Floor(minX)) - 1
+	y0 := int(math.Floor(minY)) - 1
+	x1 := int(math.Ceil(maxX)) + 1
+	y1 := int(math.Ceil(maxY)) + 1
+	w, h := x1-x0, y1-y0
+	if w <= 0 || h <= 0 {
+		f.glyphs[gid] = cpuGlyph{}
+		return cpuGlyph{}
+	}
+
+	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+	scanner := rasterx.NewScannerGV(w, h, rgba, rgba.Bounds())
+	scanner.SetWinding(true)
+	scanner.SetColor(color.Opaque)
+	filler := rasterx.NewFiller(w, h, scanner)
+	toPt := func(p gtopentype.SegmentPoint) fixed.Point26_6 {
+		return rasterx.ToFixedP(float64(p.X)*f.scale-float64(x0), -float64(p.Y)*f.scale-float64(y0))
+	}
+	started := false
+	for _, seg := range outline.Segments {
+		switch seg.Op {
+		case gtopentype.SegmentOpMoveTo:
+			if started {
+				filler.Stop(true)
+			}
+			filler.Start(toPt(seg.Args[0]))
+			started = true
+		case gtopentype.SegmentOpLineTo:
+			filler.Line(toPt(seg.Args[0]))
+		case gtopentype.SegmentOpQuadTo:
+			filler.QuadBezier(toPt(seg.Args[0]), toPt(seg.Args[1]))
+		case gtopentype.SegmentOpCubeTo:
+			filler.CubeBezier(toPt(seg.Args[0]), toPt(seg.Args[1]), toPt(seg.Args[2]))
+		}
+	}
+	if started {
+		filler.Stop(true)
+	}
+	filler.Draw()
+
+	mask := image.NewAlpha(image.Rect(0, 0, w, h))
+	for i := range mask.Pix {
+		mask.Pix[i] = rgba.Pix[i*4+3]
+	}
+	g := cpuGlyph{mask: mask, off: image.Pt(x0, y0)}
+	f.glyphs[gid] = g
+	return g
+}
+
+// draw renders s with its line-box top at yTop, matching Ebiten's drawText.
+func (f *cpuFont) draw(dst *image.RGBA, s string, xTop, yTop float64, c color.RGBA) {
+	out := f.shape(s)
+	penX := xTop
+	baselineY := yTop + f.ascent
+	src := image.NewUniform(c)
+	for _, g := range out.Glyphs {
+		gm := f.glyphMask(g.GlyphID)
+		if gm.mask != nil {
+			gx := int(math.Round(penX+float64(g.XOffset)/64)) + gm.off.X
+			gy := int(math.Round(baselineY-float64(g.YOffset)/64)) + gm.off.Y
+			r := gm.mask.Bounds().Add(image.Pt(gx, gy))
+			draw.DrawMask(dst, r, src, image.Point{}, gm.mask, image.Point{}, draw.Over)
+		}
+		penX += float64(g.Advance) / 64
+	}
 }
 
 // runPreEbitenSplash renders the boot or shutdown splash directly to a DRM dumb
@@ -1134,49 +1270,49 @@ func measureCPU(face font.Face, s string) int {
 // drawBootSplashCPU renders one boot-splash frame with the CPU rasterizer used
 // by the framebuffer renderer. It mirrors splashState.Draw so the handoff to
 // Ebiten at the same elapsed time is visually seamless.
-func drawBootSplashCPU(dst *image.RGBA, w, h int, faceLogo, faceSub font.Face, splash *splashState, t float64, started bool) {
-	yBase := h/2 + 12
+func drawBootSplashCPU(dst *image.RGBA, w, h int, faceLogo, faceSub *cpuFont, splash *splashState, t float64, started bool) {
+	yLogo := float64(h)/2 - 54
 
 	if !started {
-		fillCircleRGBA(dst, float64(w)/2, float64(yBase-20), 1, theme.accent)
+		fillCircleRGBA(dst, float64(w)/2, yLogo+46, 1, theme.accent)
 		return
 	}
 
-	wMi := measureCPU(faceLogo, "mi")
-	wNi := measureCPU(faceLogo, "ni")
-	wMe := measureCPU(faceLogo, "me")
-	wM := measureCPU(faceLogo, "m")
+	wMi := faceLogo.width("mi")
+	wNi := faceLogo.width("ni")
+	wMe := faceLogo.width("me")
+	wM := faceLogo.width("m")
 	totalW := wMi + wNi + wMe
-	xStart := (w - totalW) / 2
+	xStart := (float64(w) - totalW) / 2
 	xEStart := xStart + wMi + wNi + wM + 3
 	xEEnd := xStart + totalW - 3
 
 	if t < 0.30 {
 		p := easeOutBack(t / 0.25)
-		fillCircleRGBA(dst, float64(w)/2, float64(yBase-20), max(1.0, 5.0*p), theme.accent)
+		fillCircleRGBA(dst, float64(w)/2, yLogo+46, max(1.0, 5.0*p), theme.accent)
 	} else {
 		p1 := easeOutBack((t - 0.30) / 0.16)
 		a1 := min(1.0, (t-0.30)/0.08)
-		dy1 := int((1.0 - p1) * 14)
-		drawTextCPU(dst, faceLogo, "mi", xStart, yBase+dy1, withAlpha(theme.text, a1))
+		dy1 := (1.0 - p1) * 14
+		faceLogo.draw(dst, "mi", xStart, yLogo+dy1, withAlpha(theme.text, a1))
 
 		if t >= 0.48 {
 			p2 := easeOutBack((t - 0.48) / 0.16)
 			a2 := min(1.0, (t-0.48)/0.08)
-			dy2 := int((1.0 - p2) * 14)
-			drawTextCPU(dst, faceLogo, "ni", xStart+wMi, yBase+dy2, withAlpha(theme.text, a2))
+			dy2 := (1.0 - p2) * 14
+			faceLogo.draw(dst, "ni", xStart+wMi, yLogo+dy2, withAlpha(theme.text, a2))
 		}
 		if t >= 0.68 {
 			p3 := easeOutBack((t - 0.68) / 0.22)
 			a3 := min(1.0, (t-0.68)/0.10)
-			dy3 := int((1.0 - p3) * 14)
-			drawTextCPU(dst, faceLogo, "me", xStart+wMi+wNi, yBase+dy3, withAlpha(theme.text, a3))
+			dy3 := (1.0 - p3) * 14
+			faceLogo.draw(dst, "me", xStart+wMi+wNi, yLogo+dy3, withAlpha(theme.text, a3))
 
 			pm := easeOutCubic((t - 0.72) / 0.40)
 			if pm > 0 {
-				barW := int(max(6.0, float64(xEEnd-xEStart)*pm))
-				by := yBase - 45 + dy3
-				fillRoundedRectRGBA(dst, xEStart, by, xEStart+barW, by+7, 3, withAlpha(theme.accent, a3))
+				barW := int(max(6.0, (xEEnd-xEStart)*pm))
+				by := int(yLogo + 21 + dy3)
+				fillRoundedRectRGBA(dst, int(xEStart), by, int(xEStart)+barW, by+7, 3, withAlpha(theme.accent, a3))
 			}
 		}
 	}
@@ -1192,8 +1328,8 @@ func drawBootSplashCPU(dst *image.RGBA, w, h int, faceLogo, faceSub font.Face, s
 		px0 := (w - pw) / 2
 		py0 := h - 72
 		fillRoundedRectRGBA(dst, px0, py0, px0+pw, py0+ph, ph/2, theme.surface)
-		mw := measureCPU(faceSub, msg)
-		drawTextCPU(dst, faceSub, msg, px0+(pw-mw)/2, py0+20, theme.text)
+		mw := faceSub.width(msg)
+		faceSub.draw(dst, msg, float64(px0)+(float64(pw)-mw)/2, float64(py0+7), theme.text)
 		if pct >= 0 {
 			bx0, by0, bx1, by1 := px0+24, py0+27, px0+pw-24, py0+32
 			fillRoundedRectRGBA(dst, bx0, by0, bx1, by1, 2, theme.surfaceMuted)
@@ -1224,20 +1360,14 @@ func runFramebufferSplash(s *splashState, stop <-chan struct{}) {
 	_ = os.WriteFile("/sys/class/graphics/fb0/blank", []byte("0\n"), 0644)
 	setConsoleGraphicsMode()
 
-	parsed, err := opentype.Parse(fontTTF)
+	faceLogo, err := newCPUFont(fontTTF, 68, weightBold)
 	if err != nil {
 		return
 	}
-	faceLogo, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 68, DPI: 72, Hinting: font.HintingFull})
+	faceSub, err := newCPUFont(fontTTF, 13, weightRegular)
 	if err != nil {
 		return
 	}
-	defer func() { _ = faceLogo.Close() }()
-	faceSub, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 13, DPI: 72, Hinting: font.HintingFull})
-	if err != nil {
-		return
-	}
-	defer func() { _ = faceSub.Close() }()
 
 	w, h := defaultWidth, defaultHeight
 	if fb.w > 0 && fb.w < w {
@@ -1308,30 +1438,20 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 	}
 
 	bootProfile("splash.fonts.begin")
-	parsed, err := opentype.Parse(fontTTF)
+	faceLogo, err := newCPUFont(fontTTF, 68, weightBold)
 	if err != nil {
 		if bgDone != nil {
 			<-bgDone
 		}
 		return false
 	}
-	faceLogo, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 68, DPI: 72, Hinting: font.HintingFull})
+	faceSub, err := newCPUFont(fontTTF, 13, weightRegular)
 	if err != nil {
 		if bgDone != nil {
 			<-bgDone
 		}
 		return false
 	}
-	defer func() { _ = faceLogo.Close() }()
-
-	faceSub, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 13, DPI: 72, Hinting: font.HintingFull})
-	if err != nil {
-		if bgDone != nil {
-			<-bgDone
-		}
-		return false
-	}
-	defer func() { _ = faceSub.Close() }()
 	bootProfile("splash.fonts.done")
 
 	var splash *splashState
@@ -1379,13 +1499,13 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 		}
 		draw.Draw(frame, frame.Bounds(), image.NewUniform(theme.bg), image.Point{}, draw.Src)
 
-		yBase := disp.h/2 + 12
+		yLogo := float64(disp.h)/2 - 54
 		if shutdown {
-			wGood := measureCPU(faceLogo, "good")
-			wBye := measureCPU(faceLogo, "bye")
-			wBy := measureCPU(faceLogo, "by")
+			wGood := faceLogo.width("good")
+			wBye := faceLogo.width("bye")
+			wBy := faceLogo.width("by")
 			totalW := wGood + wBye
-			xStart := (disp.w - totalW) / 2
+			xStart := (float64(disp.w) - totalW) / 2
 			xEStart := xStart + wGood + wBy + 3
 			xEEnd := xStart + totalW - 3
 
@@ -1396,20 +1516,20 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 			if t >= 0.25 && fadeOut > 0 {
 				p1 := easeOutCubic((t - 0.25) / 0.22)
 				a1 := min(1.0, (t-0.25)/0.14) * fadeOut
-				dy1 := int((1.0 - p1) * -8)
-				drawTextCPU(frame, faceLogo, "good", xStart, yBase+dy1, withAlpha(theme.text, a1))
+				dy1 := (1.0 - p1) * -8
+				faceLogo.draw(frame, "good", xStart, yLogo+dy1, withAlpha(theme.text, a1))
 
 				if t >= 0.55 {
 					p2 := easeOutCubic((t - 0.55) / 0.26)
 					a2 := min(1.0, (t-0.55)/0.16) * fadeOut
-					dy2 := int((1.0 - p2) * -8)
-					drawTextCPU(frame, faceLogo, "bye", xStart+wGood, yBase+dy2, withAlpha(theme.text, a2))
+					dy2 := (1.0 - p2) * -8
+					faceLogo.draw(frame, "bye", xStart+wGood, yLogo+dy2, withAlpha(theme.text, a2))
 
 					pm := easeOutCubic((t - 0.60) / 0.45)
 					if pm > 0 {
-						barW := int(max(6.0, float64(xEEnd-xEStart)*pm))
-						by := yBase - 45 + dy2
-						fillRoundedRectRGBA(frame, xEStart, by, xEStart+barW, by+7, 3, withAlpha(theme.accent, a2))
+						barW := int(max(6.0, (xEEnd-xEStart)*pm))
+						by := int(yLogo + 21 + dy2)
+						fillRoundedRectRGBA(frame, int(xEStart), by, int(xEStart)+barW, by+7, 3, withAlpha(theme.accent, a2))
 					}
 				}
 			}
@@ -1421,7 +1541,7 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 					dp = max(0.0, 1.0-easeInCubic((t-2.60)/0.30))
 				}
 				if dp > 0 {
-					fillCircleRGBA(frame, float64(disp.w)/2, float64(yBase-20), max(1.0, 5.0*dp), withAlpha(theme.accent, dp))
+					fillCircleRGBA(frame, float64(disp.w)/2, yLogo+46, max(1.0, 5.0*dp), withAlpha(theme.accent, dp))
 				}
 			}
 			disp.present(frame)
@@ -1430,70 +1550,12 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 				break
 			}
 		} else {
-			wMi := measureCPU(faceLogo, "mi")
-			wNi := measureCPU(faceLogo, "ni")
-			wMe := measureCPU(faceLogo, "me")
-			wM := measureCPU(faceLogo, "m")
-			totalW := wMi + wNi + wMe
-			xStart := (disp.w - totalW) / 2
-			xEStart := xStart + wMi + wNi + wM + 3
-			xEEnd := xStart + totalW - 3
-
-			if t < 0.30 {
-				p := easeOutBack(t / 0.25)
-				fillCircleRGBA(frame, float64(disp.w)/2, float64(yBase-20), max(1.0, 5.0*p), theme.accent)
-			} else {
-				p1 := easeOutBack((t - 0.30) / 0.16)
-				a1 := min(1.0, (t-0.30)/0.08)
-				dy1 := int((1.0 - p1) * 14)
-				drawTextCPU(frame, faceLogo, "mi", xStart, yBase+dy1, withAlpha(theme.text, a1))
-
-				if t >= 0.48 {
-					p2 := easeOutBack((t - 0.48) / 0.16)
-					a2 := min(1.0, (t-0.48)/0.08)
-					dy2 := int((1.0 - p2) * 14)
-					drawTextCPU(frame, faceLogo, "ni", xStart+wMi, yBase+dy2, withAlpha(theme.text, a2))
-				}
-				if t >= 0.68 {
-					p3 := easeOutBack((t - 0.68) / 0.22)
-					a3 := min(1.0, (t-0.68)/0.10)
-					dy3 := int((1.0 - p3) * 14)
-					drawTextCPU(frame, faceLogo, "me", xStart+wMi+wNi, yBase+dy3, withAlpha(theme.text, a3))
-
-					pm := easeOutCubic((t - 0.72) / 0.40)
-					if pm > 0 {
-						barW := int(max(6.0, float64(xEEnd-xEStart)*pm))
-						by := yBase - 45 + dy3
-						fillRoundedRectRGBA(frame, xEStart, by, xEStart+barW, by+7, 3, withAlpha(theme.accent, a3))
-					}
-				}
-			}
-
-			splash.mu.Lock()
-			hasStatus := splash.hasStatus
-			msg := splash.statusMsg
-			pct := splash.statusPct
-			splash.mu.Unlock()
-
-			if hasStatus {
-				const pw, ph = 256, 38
-				px0 := (disp.w - pw) / 2
-				py0 := disp.h - 72
-				fillRoundedRectRGBA(frame, px0, py0, px0+pw, py0+ph, ph/2, theme.surface)
-				mw := measureCPU(faceSub, msg)
-				drawTextCPU(frame, faceSub, msg, px0+(pw-mw)/2, py0+20, theme.text)
-				if pct >= 0 {
-					bx0, by0, bx1, by1 := px0+24, py0+27, px0+pw-24, py0+32
-					fillRoundedRectRGBA(frame, bx0, by0, bx1, by1, 2, theme.surfaceMuted)
-					fw := int(float64(bx1-bx0) * pct)
-					if fw > 4 {
-						fillRoundedRectRGBA(frame, bx0, by0, bx0+fw, by1, 2, theme.accent)
-					}
-				}
-			}
-
+			drawBootSplashCPU(frame, disp.w, disp.h, faceLogo, faceSub, splash, t, started)
 			disp.present(frame)
 			recordFirstFrame()
+			splash.mu.Lock()
+			hasStatus := splash.hasStatus
+			splash.mu.Unlock()
 			if t >= 2.10 && !hasStatus {
 				break
 			}
