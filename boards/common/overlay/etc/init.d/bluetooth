@@ -7,9 +7,10 @@
 description="Bluetooth stack (bluetoothd)"
 
 depend() {
+    # Bluetooth is a hotplug service, not a boot gate: it starts in parallel
+    # and never delays PipeWire or the launcher.
     need dbus localmount
-    after udev-settle fb-unblank
-    before pipewire minime
+    after fb-unblank
 }
 
 start() {

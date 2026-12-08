@@ -317,6 +317,45 @@ func poweroffDevice() {
 	}
 }
 
+// unmuteCodecOutputs switches the codec's output stages on after the audio
+// server has configured the card. PipeWire's UCM route writes the Speaker
+// DAPM switch off while it probes the device, which leaves the sink running
+// with no audible output; the init script's earlier amixer call runs before
+// that and is overwritten. Both the default card and card 0 are tried because
+// the UCM and direct ALSA control namespaces differ.
+func unmuteCodecOutputs() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	for _, args := range [][]string{
+		{"-q", "sset", "Speaker", "on"},
+		{"-q", "sset", "DAC", "on"},
+		{"-q", "sset", "Line Out", "on"},
+		{"-q", "-c", "0", "sset", "Speaker", "on"},
+		{"-q", "-c", "0", "sset", "DAC", "on"},
+		{"-q", "-c", "0", "sset", "Line Out", "on"},
+	} {
+		_ = exec.Command("amixer", args...).Run()
+	}
+}
+
+// applyPulseSinkVolume makes the launcher's saved volume authoritative after
+// PipeWire has restored its own sink level. PipeWire owns the hardware volume
+// control, so writing amixer before it starts is overwritten.
+func applyPulseSinkVolume(settings *SettingsStore) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	vol := 100
+	if settings != nil {
+		if v := settings.Snapshot().Volume; v != nil {
+			vol = max(0, min(100, *v))
+		}
+	}
+	_ = exec.Command("pactl", "set-sink-mute", "@DEFAULT_SINK@", "0").Run()
+	_ = exec.Command("pactl", "set-sink-volume", "@DEFAULT_SINK@", fmt.Sprintf("%d%%", vol)).Run()
+}
+
 // Sysfs probing and monitoring
 
 func (ps *PlatformService) probeDisplay() {
