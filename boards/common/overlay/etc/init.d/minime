@@ -5,11 +5,12 @@
 description="Minime Launcher"
 
 depend() {
-    # The initramfs already mounted /mnt/sdcard and /dev; the runtime tmpfs
-    # mounts are made below so the launcher can start before localmount/udev.
-    # Audio waits for PipeWire in the launcher's own audio boot, so neither
-    # PipeWire nor Bluetooth belongs on this service's dependency chain.
-    after fb-unblank
+    # No boot-runlevel dependencies: the initramfs already mounted
+    # /mnt/sdcard and /dev, the launcher unblanks the panel itself, and the
+    # runtime tmpfs mounts are made below. Audio waits for PipeWire in the
+    # launcher's own audio boot, so neither PipeWire nor Bluetooth belongs
+    # on this service's dependency chain.
+    :
 }
 
 start() {
@@ -27,12 +28,9 @@ start() {
     dmesg -n 1 2>/dev/null || true
 
     # Audio routing (speakers, wired jack, Bluetooth, HDMI) is owned by the
-    # launcher's device service, which probes the codec and applies the route.
-    # Unmute and max hardware master channels on boot
-    amixer -q sset 'Line Out' 100% unmute >/dev/null 2>&1 || true
-    amixer -q sset 'Master' 100% unmute >/dev/null 2>&1 || true
-    amixer -q sset 'Speaker' unmute >/dev/null 2>&1 || true
-    amixer -q sset 'DAC' 100% unmute >/dev/null 2>&1 || true
+    # launcher, which applies the mixer and PipeWire sink volume once the
+    # audio server is ready. Doing it here would run before PipeWire and be
+    # overwritten, and it costs subprocess time on the critical path.
 
     export HOME=/mnt/sdcard
     export XDG_RUNTIME_DIR=/run
@@ -42,10 +40,10 @@ start() {
     export PULSE_RUNTIME_PATH=/run/pipewire/pulse
     export PIPEWIRE_RUNTIME_DIR=/run/pipewire
     # Keep library state on the card but out of its root: mGBA creates
-    # $XDG_CONFIG_HOME/mgba and Mesa writes its shader cache under
-    # $XDG_CACHE_HOME, so point both inside the hidden Minime tree.
+    # $XDG_CONFIG_HOME/mgba. Mesa's shader cache goes to tmpfs instead: it is
+    # regenerable, and keeping it off FAT removes boot-time page-in.
     export XDG_CONFIG_HOME=/mnt/sdcard/.minime/config
-    export XDG_CACHE_HOME=/mnt/sdcard/.minime/cache
+    export XDG_CACHE_HOME=/run/minime-cache
     mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" 2>/dev/null || true
     export PATH="/usr/bin:/bin:/sbin:/usr/sbin:${PATH:-}"
 
