@@ -21,10 +21,24 @@ func HandleCLI(args []string) (opts cliOptions, handled bool, code int) {
 	fs := flag.NewFlagSet("minime", flag.ContinueOnError)
 	doUpdate := fs.Bool("update", false, "check and install latest testing release")
 	shutdown := fs.Bool("shutdown", false, "display shutdown splash and power off")
+	charging := fs.Bool("charging", false, "show the charger-idle screen; exit 0 when POWER asks to boot")
+	splashStatus := fs.Bool("splash-status", false, "show the boot splash with progress from a status FIFO")
+	statusFIFO := fs.String("status-fifo", "", "FIFO carrying STATUS lines for --splash-status")
 	if err := fs.Parse(args); err != nil {
 		return opts, true, 2
 	}
 	opts.Shutdown = *shutdown
+
+	// The charging and expansion screens are initramfs-only: they run before
+	// OpenRC, so they take the display directly and must not touch any of the
+	// launcher's services.
+	if *charging {
+		return opts, true, runChargingScreen()
+	}
+	if *splashStatus {
+		return opts, true, runStatusScreen(*statusFIFO)
+	}
+
 	if !*doUpdate {
 		return opts, false, 0
 	}

@@ -239,12 +239,12 @@ func splashFIFOPath() string {
 // splashState drives both the boot ("minimē") and shutdown ("goodbyē")
 // animations and optional progress pill.
 type splashState struct {
-	shutdown    bool
-	started     bool
-	start       time.Time
-	chimePlayed bool
-	sfx         *SoundEffects
-	audioReady  func() (*SoundEffects, bool)
+	shutdown   bool
+	started    bool
+	start      time.Time
+	created    time.Time
+	sfx        *SoundEffects
+	audioReady func() (*SoundEffects, bool)
 
 	mu        sync.Mutex
 	hasStatus bool
@@ -253,15 +253,16 @@ type splashState struct {
 	stopCh    chan struct{}
 }
 
-// newBootSplash returns a splash whose animation starts immediately. Audio may
-// still be warming up behind it; the chime is played once the audio device is
-// ready instead of holding the whole boot animation back. The same state is
-// shared by the framebuffer renderer that runs before Ebiten and by the Ebiten
-// renderer that takes over, so the clock never restarts at the handoff.
+// newBootSplash returns a splash whose clock and chime start together once the
+// audio device exists. The animation is a score: each note is timed to the word
+// it belongs to, so starting the visuals before the sound is audible leaves the
+// jingle behind the animation. The idle first frame (the accent dot) covers the
+// audio warm-up instead, and the same state is shared by the framebuffer
+// renderer that runs before Ebiten and by the Ebiten renderer that takes over,
+// so the clock never restarts at the handoff.
 func newBootSplash(audioReady func() (*SoundEffects, bool), fifoPath string) *splashState {
 	s := &splashState{
-		started:    true,
-		start:      time.Now(),
+		created:    time.Now(),
 		audioReady: audioReady,
 		stopCh:     make(chan struct{}),
 	}
@@ -285,6 +286,7 @@ func (s *splashState) Elapsed() (float64, bool) {
 func newShutdownSplash(sfx *SoundEffects) *splashState {
 	return &splashState{
 		shutdown: true,
+		created:  time.Now(),
 		sfx:      sfx,
 		stopCh:   make(chan struct{}),
 	}
@@ -349,18 +351,15 @@ func (s *splashState) applyStatusLine(line string) {
 }
 
 // Update advances the splash animation. Returns true when the sequence is complete.
-// The clock starts with the state; the boot chime follows the audio device, but
-// never pauses the visual animation.
+// The first call that sees the audio device ready starts the clock and plays the
+// chime from its first sample, so the notes stay on the words they belong to.
+// Both renderers call Update; only one of them gets to start the sequence.
 func (s *splashState) Update() bool {
 	s.mu.Lock()
-	if !s.started {
-		s.started = true
-		s.start = time.Now()
-	}
-	chimePlayed := s.chimePlayed
+	started := s.started
 	s.mu.Unlock()
 
-	if !chimePlayed {
+	if !started {
 		var sfx *SoundEffects
 		ready := false
 		switch {
@@ -371,21 +370,25 @@ func (s *splashState) Update() bool {
 		default:
 			sfx, ready = s.sfx, true
 		}
-		if ready {
-			s.mu.Lock()
-			if !s.chimePlayed {
-				s.chimePlayed = true
-				s.sfx = sfx
-				s.mu.Unlock()
-				if sfx != nil {
-					if s.shutdown {
-						sfx.PlayShutdown()
-					} else {
-						sfx.PlayBoot()
-					}
+		// A broken or missing audio server must not pin the splash on its idle
+		// frame: after the wait, the animation starts silently instead.
+		if !ready && time.Since(s.created) < bootSplashAudioWait {
+			return false
+		}
+		s.mu.Lock()
+		if s.started {
+			s.mu.Unlock()
+		} else {
+			s.started = true
+			s.start = time.Now()
+			s.sfx = sfx
+			s.mu.Unlock()
+			if sfx != nil {
+				if s.shutdown {
+					sfx.PlayShutdown()
+				} else {
+					sfx.PlayBoot()
 				}
-			} else {
-				s.mu.Unlock()
 			}
 		}
 	}
@@ -429,11 +432,14 @@ func (s *splashState) Draw(screen *ebiten.Image) {
 	screen.Fill(theme.bg)
 
 	t, started := s.Elapsed()
-	if !started {
-		return
-	}
 	const logoSize = 68.0
 	yLogo := float64(h)/2 - 54
+	if !started {
+		// Idle frame while the audio device warms up: the dot the animation
+		// opens on, matching the framebuffer renderer across the handoff.
+		vector.FillCircle(screen, float32(w)/2, float32(yLogo+46), 1, theme.accent, true)
+		return
+	}
 
 	if s.shutdown {
 		s.drawShutdownLogo(screen, w, yLogo, logoSize, t)
@@ -1331,19 +1337,25 @@ func drawBootSplashCPU(dst *image.RGBA, w, h int, faceLogo, faceSub *cpuFont, sp
 	splash.mu.Unlock()
 
 	if hasStatus {
-		const pw, ph = 256, 38
-		px0 := (w - pw) / 2
-		py0 := h - 72
-		fillRoundedRectRGBA(dst, px0, py0, px0+pw, py0+ph, ph/2, theme.surface)
-		mw := faceSub.width(msg)
-		faceSub.draw(dst, msg, float64(px0)+(float64(pw)-mw)/2, float64(py0+7), theme.text)
-		if pct >= 0 {
-			bx0, by0, bx1, by1 := px0+24, py0+27, px0+pw-24, py0+32
-			fillRoundedRectRGBA(dst, bx0, by0, bx1, by1, 2, theme.surfaceMuted)
-			fw := int(float64(bx1-bx0) * pct)
-			if fw > 4 {
-				fillRoundedRectRGBA(dst, bx0, by0, bx0+fw, by1, 2, theme.accent)
-			}
+		drawStatusPillCPU(dst, w, h, faceSub, msg, pct)
+	}
+}
+
+// drawStatusPillCPU renders the bottom progress pill with the CPU rasterizer,
+// matching the Ebiten pill drawn by splashState.drawBootLogo.
+func drawStatusPillCPU(dst *image.RGBA, w, h int, faceSub *cpuFont, msg string, pct float64) {
+	const pw, ph = 256, 38
+	px0 := (w - pw) / 2
+	py0 := h - 72
+	fillRoundedRectRGBA(dst, px0, py0, px0+pw, py0+ph, ph/2, theme.surface)
+	mw := faceSub.width(msg)
+	faceSub.draw(dst, msg, float64(px0)+(float64(pw)-mw)/2, float64(py0+7), theme.text)
+	if pct >= 0 {
+		bx0, by0, bx1, by1 := px0+24, py0+27, px0+pw-24, py0+32
+		fillRoundedRectRGBA(dst, bx0, by0, bx1, by1, 2, theme.surfaceMuted)
+		fw := int(float64(bx1-bx0) * pct)
+		if fw > 4 {
+			fillRoundedRectRGBA(dst, bx0, by0, bx0+fw, by1, 2, theme.accent)
 		}
 	}
 }
@@ -1584,4 +1596,192 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 		fb.close()
 	}
 	return true
+}
+
+// chargingScreenTimeout is how long the charger-idle screen waits for the power
+// key before the device returns to the off state. Plugging in a charger starts
+// the SoC, so without this the handheld would boot its whole OS just to charge.
+const chargingScreenTimeout = 5 * time.Second
+
+// bootSplashAudioWait bounds how long the boot animation waits for the audio
+// device before starting without its chime.
+const bootSplashAudioWait = 2500 * time.Millisecond
+
+// runChargingScreen draws the charger-idle screen and waits for the power key.
+// It runs from the initramfs, before OpenRC and the launcher exist, and returns
+// an exit code: 0 to continue booting, 1 when the caller should power off.
+func runChargingScreen() int {
+	disp, err := openInitramfsDisplay()
+	if err != nil {
+		// No display to draw on; fall back to a normal boot rather than
+		// powering off a device the user cannot see.
+		return 0
+	}
+	defer disp.close()
+
+	faceTitle, err := newCPUFont(fontTTF, 58, weightBold)
+	if err != nil {
+		return 0
+	}
+	faceSub, err := newCPUFont(fontTTF, 13, weightRegular)
+	if err != nil {
+		return 0
+	}
+
+	pct, hasPct := chargingBatteryPercent()
+	frame := image.NewRGBA(image.Rect(0, 0, disp.w, disp.h))
+	paint := func(t float64) {
+		draw.Draw(frame, frame.Bounds(), image.NewUniform(theme.bg), image.Point{}, draw.Src)
+		drawChargingScreenCPU(frame, disp.w, disp.h, faceTitle, faceSub, pct, hasPct, t)
+		disp.present(frame)
+	}
+	paint(0)
+
+	boot := make(chan bool, 1)
+	go func() { boot <- WaitForPowerKey(chargingScreenTimeout) }()
+	ticker := time.NewTicker(time.Second / 30)
+	defer ticker.Stop()
+	start := time.Now()
+	for {
+		select {
+		case pressed := <-boot:
+			if pressed {
+				return 0
+			}
+			return 1
+		case <-ticker.C:
+			paint(time.Since(start).Seconds())
+		}
+	}
+}
+
+// drawChargingScreenCPU renders the charger-idle screen in the bootsplash's
+// typography and palette: the wordmark, the pink accent bar, the battery level
+// and a pill telling the user how to continue.
+func drawChargingScreenCPU(dst *image.RGBA, w, h int, faceTitle, faceSub *cpuFont, pct int, hasPct bool, t float64) {
+	const titleSize = 58.0
+	title := "charging"
+	tw := faceTitle.width(title)
+	x := (float64(w) - tw) / 2
+	y := float64(h)/2 - 40
+
+	// The bootsplash's opening dot, pulsing so the screen reads as alive.
+	fillCircleRGBA(dst, float64(w)/2, y-34, 3.5+1.5*math.Sin(t*2.0), theme.accent)
+
+	faceTitle.draw(dst, title, x, y, theme.text)
+
+	// The pink macron bar the bootsplash stretches across the final "ē",
+	// here across the last three letters of the wordmark.
+	barTail := faceTitle.width("ing")
+	if barTail > 0 {
+		bx1 := int(x + tw)
+		bx0 := bx1 - int(barTail) - 3
+		by := int(y + titleSize*0.31)
+		fillRoundedRectRGBA(dst, bx0, by, bx1, by+7, 3, theme.accent)
+	}
+
+	if hasPct {
+		label := strconv.Itoa(pct) + "%"
+		lw := faceSub.width(label)
+		faceSub.draw(dst, label, (float64(w)-lw)/2, y+92, theme.text)
+	}
+
+	drawStatusPillCPU(dst, w, h, faceSub, "Press POWER to start", -1)
+}
+
+// runStatusScreen draws the boot splash with a progress pill fed by the status
+// FIFO. It runs from the initramfs while the SD card is expanded, so the first
+// boot shows the Minime wordmark instead of a black panel. It returns when the
+// writer closes the FIFO (the expansion is over) or after a hard timeout.
+func runStatusScreen(fifo string) int {
+	disp, err := openInitramfsDisplay()
+	if err != nil {
+		return 0
+	}
+	defer disp.close()
+
+	faceLogo, err := newCPUFont(fontTTF, 68, weightBold)
+	if err != nil {
+		return 0
+	}
+	faceSub, err := newCPUFont(fontTTF, 13, weightRegular)
+	if err != nil {
+		return 0
+	}
+
+	// The animation starts with the state: there is no audio device in the
+	// initramfs, and this screen is about progress, not the chime.
+	splash := &splashState{started: true, start: time.Now(), stopCh: make(chan struct{})}
+	done := make(chan struct{})
+	if fifo != "" {
+		go func() {
+			defer close(done)
+			f, err := os.Open(fifo)
+			if err != nil {
+				return
+			}
+			defer func() { _ = f.Close() }()
+			sc := bufio.NewScanner(f)
+			for sc.Scan() {
+				splash.applyStatusLine(sc.Text())
+			}
+		}()
+	} else {
+		close(done)
+	}
+
+	frame := image.NewRGBA(image.Rect(0, 0, disp.w, disp.h))
+	ticker := time.NewTicker(time.Second / 30)
+	defer ticker.Stop()
+	timeout := time.NewTimer(30 * time.Minute)
+	defer timeout.Stop()
+	for {
+		select {
+		case <-done:
+			return 0
+		case <-timeout.C:
+			return 0
+		case <-ticker.C:
+			t, _ := splash.Elapsed()
+			draw.Draw(frame, frame.Bounds(), image.NewUniform(theme.bg), image.Point{}, draw.Src)
+			drawBootSplashCPU(frame, disp.w, disp.h, faceLogo, faceSub, splash, t, true)
+			disp.present(frame)
+		}
+	}
+}
+
+// openInitramfsDisplay opens the DRM output for a pre-OpenRC screen. The panel
+// driver can probe slightly after /init starts, so the first attempt is retried
+// for a moment instead of letting the screen silently fall through.
+func openInitramfsDisplay() (*drmDumbDisplay, error) {
+	if runtime.GOOS != "linux" {
+		return nil, fmt.Errorf("no DRM on this platform")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		disp, err := openDRMDumbDisplay()
+		if err == nil {
+			return disp, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// chargingBatteryPercent reads the first usable battery level from the kernel's
+// power supplies; the initramfs has no platform service to ask.
+func chargingBatteryPercent() (int, bool) {
+	paths, _ := filepath.Glob("/sys/class/power_supply/*/capacity")
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if v, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && v >= 0 && v <= 100 {
+			return v, true
+		}
+	}
+	return 0, false
 }

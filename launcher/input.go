@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -875,4 +876,66 @@ var padBinds = map[ebiten.StandardGamepadButton]uint32{
 	ebiten.StandardGamepadButtonFrontBottomRight: DeviceIDJoypadR2,
 	ebiten.StandardGamepadButtonLeftStick:        DeviceIDJoypadL3,
 	ebiten.StandardGamepadButtonRightStick:       DeviceIDJoypadR3,
+}
+
+// WaitForPowerKey reports whether the power button is pressed on any evdev node
+// before timeout. The charger-idle screen runs from the initramfs, before the
+// input service exists, so it needs its own short listener: the power key is
+// the only input it cares about.
+func WaitForPowerKey(timeout time.Duration) bool {
+	if runtime.GOOS != "linux" {
+		time.Sleep(timeout)
+		return false
+	}
+	paths, _ := filepath.Glob("/dev/input/event*")
+	readers := make([]*os.File, 0, len(paths))
+	for _, path := range paths {
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		readers = append(readers, f)
+	}
+
+	pressed := make(chan struct{}, 1)
+	timedOut := make(chan struct{})
+	timer := time.AfterFunc(timeout, func() {
+		close(timedOut)
+		// Closing unblocks the readers; the process exits right after either
+		// outcome, so no further event is consumed.
+		for _, f := range readers {
+			_ = f.Close()
+		}
+	})
+	defer timer.Stop()
+	defer func() {
+		for _, f := range readers {
+			_ = f.Close()
+		}
+	}()
+
+	for _, f := range readers {
+		go func(f *os.File) {
+			var ev inputEvent
+			for {
+				if err := binary.Read(f, binary.LittleEndian, &ev); err != nil {
+					return
+				}
+				if ev.Type == evKey && ev.Code == keyPower && ev.Value == 1 {
+					select {
+					case pressed <- struct{}{}:
+					default:
+					}
+					return
+				}
+			}
+		}(f)
+	}
+
+	select {
+	case <-pressed:
+		return true
+	case <-timedOut:
+		return false
+	}
 }

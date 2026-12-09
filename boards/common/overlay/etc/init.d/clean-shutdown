@@ -14,5 +14,8 @@ start() {
         eerror "failed to write clean-shutdown marker"
         return 1
     fi
+    # The next power-on is a cold one, so the charger start check must not be
+    # suppressed by this session's marker.
+    rm -f /mnt/sdcard/.minime/.charger-session
     sync
 }

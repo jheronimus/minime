@@ -1,8 +1,20 @@
 #!/sbin/openrc-run
 # shellcheck disable=SC2034
-# minime: launch the Minime launcher service.
+# minime: run the Minime launcher under supervise-daemon.
+#
+# The launcher owns the panel, so a crash must not leave the handheld on a dead
+# framebuffer: the supervisor restarts it after a short delay, indefinitely.
 
 description="Minime Launcher"
+
+supervisor=supervise-daemon
+# Restart any exit, including a clean one: the only intended exits happen during
+# power transitions, and init stops this service before the respawn delay
+# elapses. A frozen launcher is killed after ten seconds.
+respawn_delay=3
+respawn_max=0
+retry="TERM/10/KILL"
+stopgroup=yes
 
 depend() {
     # No boot-runlevel dependencies: the initramfs already mounted
@@ -13,9 +25,7 @@ depend() {
     :
 }
 
-start() {
-    ebegin "Starting Minime"
-
+start_pre() {
     # OpenRC's localmount normally provides these; the launcher needs /run for
     # its splash FIFO and /tmp for core extraction. Mounting them here lets the
     # UI start while the rest of the boot runlevel is still coming up.
@@ -53,9 +63,8 @@ start() {
     if [ ! -x "$BIN" ] || { [ -x "/usr/bin/minime" ] && [ "/usr/bin/minime" -nt "$BIN" ]; }; then
         BIN="/usr/bin/minime"
     fi
-
     if [ ! -x "$BIN" ]; then
-        eend 1 "No minime binary found"
+        eerror "No minime binary found"
         return 1
     fi
 
@@ -68,24 +77,12 @@ start() {
     [ -d "${LOG_DIR}" ] || LOG_DIR="${LOGS_DIR}"
     mkdir -p "${LOG_DIR}" 2>/dev/null || true
 
-    (
-        cd /mnt/sdcard 2>/dev/null || true
-        "$BIN" </dev/console >>"${LOG_DIR}/minime.log" 2>&1
-    ) &
-    echo $! >/run/minime.pid
+    # The launcher opens the log itself (MINIME_LOG_FILE). supervise-daemon's
+    # stdout/stderr stay on /dev/null: the supervisor outlives the launcher
+    # during shutdown, and a log file it holds would keep the FAT card from
+    # being unmounted.
+    export MINIME_LOG_FILE="${LOG_DIR}/minime.log"
 
-    eend 0
-}
-
-stop() {
-    ebegin "Stopping Minime"
-
-    if [ -f /run/minime.pid ]; then
-        pid="$(cat /run/minime.pid)"
-        pkill -P "$pid" 2>/dev/null || true
-        kill "$pid" 2>/dev/null || true
-        rm -f /run/minime.pid
-    fi
-
-    eend 0
+    command="$BIN"
+    directory="/mnt/sdcard"
 }

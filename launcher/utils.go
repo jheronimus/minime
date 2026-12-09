@@ -130,6 +130,10 @@ func releaseCardForShutdown() {
 	}
 	// Nothing useful can be logged after this point, and a held log file is
 	// enough to keep the card from unmounting.
+	if launcherLog != nil {
+		_ = launcherLog.Close()
+		launcherLog = nil
+	}
 	_ = syscall.Close(1)
 	_ = syscall.Close(2)
 }
