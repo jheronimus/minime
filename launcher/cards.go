@@ -489,8 +489,8 @@ func (a *app) raiseSettingsPrompt(sys, data Card, d settingsDecision) {
 				Body:    "Reboot the device to take effect?",
 				Actions: []string{"Reboot", "Later"},
 				onAnswer: func(choice int) {
-					if choice == 0 && a.platform != nil {
-						a.platform.Reboot()
+					if choice == 0 {
+						a.requestRestart()
 					}
 				},
 			}
