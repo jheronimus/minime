@@ -1,6 +1,6 @@
 module github.com/jheronimus/minime
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/ebitengine/oto/v3 v3.5.1
