@@ -211,9 +211,21 @@ build_tinykernel() {
     apk_file="${apk_dir}/tinykernel-${tk_ver}-r${tk_rel}.apk"
     stamp_file="${apk_dir}/.tinykernel-${tk_ver}-r${tk_rel}.sha256"
 
-    # A cached kernel is only valid for the exact APKBUILD that produced it;
-    # a restored CI cache otherwise serves a package built from older inputs.
-    tk_hash="$(find "${MINIME_ROOT}/aports/tinykernel" -type f -exec sha256sum {} + |
+    # A cached kernel is only valid for the exact inputs that produced it; a
+    # restored CI cache otherwise serves a package built from older sources.
+    # The board config fragments, DTB list, kernel patch series and embedded
+    # firmware are all kernel build inputs (CONFIG_EXTRA_FIRMWARE is packed
+    # into the Image), so they belong in the hash alongside the APKBUILD.
+    tk_hash="$(find \
+        "${MINIME_ROOT}/aports/tinykernel" \
+        "${MINIME_ROOT}/boards/common/tiny-base.config" \
+        "${MINIME_ROOT}/boards/common/tiny-panfrost.config" \
+        "${MINIME_ROOT}/boards/common/firmware" \
+        "${MINIME_ROOT}/boards/${BOARD}/tiny-${BOARD}.config" \
+        "${MINIME_ROOT}/boards/${BOARD}/dtbs" \
+        "${MINIME_ROOT}/boards/${BOARD}/firmware" \
+        "${MINIME_ROOT}/boards/${BOARD}/patches/linux" \
+        -type f -exec sha256sum {} + 2>/dev/null |
         LC_ALL=C sort -k2 | sha256sum | awk '{print $1}')"
 
     need_build=1

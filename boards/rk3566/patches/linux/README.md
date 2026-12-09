@@ -1,9 +1,10 @@
 # Linux Kernel Patches for RK3566 Handhelds
 
-These patches are applied to the mainline Linux kernel (pinned to `7.3.7` by `aports/tinykernel/APKBUILD`) during both the Alpine and Buildroot compilation processes.
+These patches are applied to the mainline Linux kernel (pinned to `7.3.8` by `aports/tinykernel/APKBUILD`) during both the Alpine and Buildroot compilation processes.
 
 ## 7.3.x Audit
-All patches in this directory apply to the 7.3.7 tarball strictly (fuzz 0). The
+All patches in this directory apply to the 7.3.8 tarball strictly (fuzz 0), and
+the 7.3.8 bump needed no rebasing. The
 Bluetooth simple-pairing patch was rebased for the
 `test_bit(HCI_CONN_ENCRYPT, conn->flags)` signature change in 7.3.6, and the
 AW87391 patch for the `SND_SOC_AW88399_LIB` Kconfig block inserted in 7.3.7.

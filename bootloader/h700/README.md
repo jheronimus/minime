@@ -18,6 +18,11 @@ Either run `task bootloader BOARD=h700`, or dispatch the manual
 `out/`. The script clones and builds from source, so no U-Boot toolchain is
 needed for ordinary image builds.
 
+Any change to `config/*.defconfig` or to `boards/h700/patches/uboot/` needs
+these blobs rebuilt. The OTA update package only carries `.minime/*` files, not
+the U-Boot at SD offset 8K, so a bootloader change reaches a device only by
+flashing a new raw image.
+
 Pinned versions:
 
 - U-Boot `v2026.10` — the version the suspend stub and the DRAM resume
@@ -47,9 +52,11 @@ bootloader is what makes the transition reachable at all.
 
 Applied from `boards/h700/patches/uboot/`:
 
-- `0001-axp717-charge-only-boot.patch` — do not power on from a charger-only
-  plug-in when `CONFIG_AXP_DISABLE_BOOT_ON_POWERON` is set.
 - `0002-sunxi-mmc-stabilization-delay.patch` — 20 ms post-reset delay for SD
   cards that need longer to stabilise.
+
+`CONFIG_AXP_DISABLE_BOOT_ON_POWERON` is intentionally not set: a charger
+plug-in must reach the initramfs, which draws the charging screen and waits
+for the power key instead of powering off inside U-Boot.
 
 The LPDDR3 `tpr6` fix is no longer carried: v2026.10 mainlined it.

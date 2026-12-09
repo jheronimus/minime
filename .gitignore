@@ -54,3 +54,6 @@ local-repo/
 # directory unless the directory itself is un-ignored first.
 !bootloader/
 !bootloader/**
+
+# Local upstream code references for study
+reference/

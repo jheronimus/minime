@@ -11,7 +11,7 @@
 # vendored patch series in boards/*/patches/linux/ is written against it.
 # Bump it only together with re-auditing the series.
 pkgname=tinykernel
-pkgver=7.3.7
+pkgver=7.3.8
 pkgrel=1
 pkgdesc="Minimal Linux kernel + DTBs for the Minime launcher"
 url="https://github.com/jheronimus/minime"
@@ -37,7 +37,7 @@ makedepends="
 source="
 	https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-${pkgver}.tar.xz
 "
-sha512sums="059559fee90cab22a85530deb5c336633be7f710691bf242e05082d48820b8e56c9335cf2e0c87dbadf5fd562fd0c0a2aa2f539931129dc4437e53bf56ace0d6  linux-7.3.7.tar.xz"
+sha512sums="0cd5712702e22cd123864b41c585f70f20ad02c3439b0a35fb29097b8b54e9426f8431ce254ffefcf6a67f0a82c4916267dac587fca595d0c5675017cd271f4d  linux-7.3.8.tar.xz"
 
 : "${DTB_BOARD:=rk3566}"
 case "$DTB_BOARD" in
