@@ -1598,10 +1598,19 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 	return true
 }
 
-// chargingScreenTimeout is how long the charger-idle screen waits for the power
-// key before the device returns to the off state. Plugging in a charger starts
-// the SoC, so without this the handheld would boot its whole OS just to charge.
+// chargingScreenTimeout is how long the charger-idle screen stays lit before
+// the panel is dimmed. The process itself keeps running while the charger is
+// connected: the AXP717 only starts the SoC on a VBUS low-to-high edge, so
+// powering off with the cable still in and hoping the next (possibly quick)
+// replug produces one can leave the device dark until the cable is pulled for
+// several seconds. Staying up in the initramfs keeps the charging screen
+// available without booting the OS.
 const chargingScreenTimeout = 5 * time.Second
+
+// chargingScreenPowerDelay is how long the screen keeps running after the
+// charger is pulled before the device powers off. The delay covers a quick
+// unplug/replug, which should only light the screen again.
+const chargingScreenPowerDelay = 2 * time.Second
 
 // bootSplashAudioWait bounds how long the boot animation waits for the audio
 // device before starting without its chime.
@@ -1611,82 +1620,205 @@ const bootSplashAudioWait = 2500 * time.Millisecond
 // It runs from the initramfs, before OpenRC and the launcher exist, and returns
 // an exit code: 0 to continue booting, 1 when the caller should power off.
 func runChargingScreen() int {
+	bootProfile("charging.drm.begin")
 	disp, err := openInitramfsDisplay()
 	if err != nil {
 		// No display to draw on; fall back to a normal boot rather than
 		// powering off a device the user cannot see.
+		bootProfile("charging.drm.failed")
 		return 0
 	}
+	bootProfile("charging.drm.done")
 	defer disp.close()
 
 	faceTitle, err := newCPUFont(fontTTF, 58, weightBold)
 	if err != nil {
 		return 0
 	}
-	faceSub, err := newCPUFont(fontTTF, 13, weightRegular)
+	// The hint is set in the wordmark's own face at a small size, not a
+	// separate UI font.
+	faceHint, err := newCPUFont(fontTTF, 13, weightBold)
 	if err != nil {
 		return 0
 	}
 
-	pct, hasPct := chargingBatteryPercent()
 	frame := image.NewRGBA(image.Rect(0, 0, disp.w, disp.h))
 	paint := func(t float64) {
 		draw.Draw(frame, frame.Bounds(), image.NewUniform(theme.bg), image.Point{}, draw.Src)
-		drawChargingScreenCPU(frame, disp.w, disp.h, faceTitle, faceSub, pct, hasPct, t)
+		drawChargingScreenCPU(frame, disp.w, disp.h, faceTitle, faceHint, t)
 		disp.present(frame)
 	}
 	paint(0)
+	bootProfile("charging.first-frame")
 
 	boot := make(chan bool, 1)
-	go func() { boot <- WaitForPowerKey(chargingScreenTimeout) }()
-	ticker := time.NewTicker(time.Second / 30)
-	defer ticker.Stop()
-	start := time.Now()
+	go func() { boot <- WaitForPowerKey(24 * time.Hour) }()
+
+	// The charger state replaces the old timeout power-off. A kernel without a
+	// USB power supply must keep the old behaviour instead of staying on
+	// forever, so the fallback below only applies when none is ever found.
+	online, seen := usbPowerOnline()
+	usbSeen := seen
+
+	paintTick := time.NewTicker(time.Second / 30)
+	sensorTick := time.NewTicker(time.Second / 4)
+	defer paintTick.Stop()
+	defer sensorTick.Stop()
+	litAt := time.Now()
+	dimmed := false
+	var unpluggedAt time.Time
+
 	for {
 		select {
 		case pressed := <-boot:
 			if pressed {
+				if dimmed {
+					setPanelBacklight(true)
+				}
 				return 0
 			}
 			return 1
-		case <-ticker.C:
-			paint(time.Since(start).Seconds())
+		case now := <-sensorTick.C:
+			cur, found := usbPowerOnline()
+			usbSeen = usbSeen || found
+			if !found && !usbSeen {
+				if now.Sub(litAt) >= chargingScreenTimeout {
+					return 1
+				}
+				continue
+			}
+			if cur && !online && dimmed {
+				// The charger came back while the screen idled dark: light
+				// it again and replay the animation.
+				unpluggedAt = time.Time{}
+				litAt = now
+				dimmed = false
+				setPanelBacklight(true)
+				paint(0)
+			}
+			online = cur
+			if online {
+				unpluggedAt = time.Time{}
+				if !dimmed && now.Sub(litAt) >= chargingScreenTimeout {
+					setPanelBacklight(false)
+					dimmed = true
+				}
+				continue
+			}
+			if unpluggedAt.IsZero() {
+				unpluggedAt = now
+			} else if now.Sub(unpluggedAt) >= chargingScreenPowerDelay {
+				return 1
+			}
+		case now := <-paintTick.C:
+			if online && !dimmed {
+				paint(now.Sub(litAt).Seconds())
+			}
 		}
 	}
 }
 
+// usbPowerOnline reports whether a USB or mains supply is connected and whether
+// the kernel exposes one at all. The initramfs has no platform service, so the
+// power-supply class is the only source.
+func usbPowerOnline() (online, present bool) {
+	dirs, _ := filepath.Glob("/sys/class/power_supply/*")
+	for _, dir := range dirs {
+		typ, err := os.ReadFile(filepath.Join(dir, "type"))
+		if err != nil {
+			continue
+		}
+		switch strings.TrimSpace(string(typ)) {
+		case "USB", "USB_C", "Mains":
+		default:
+			continue
+		}
+		present = true
+		val, err := os.ReadFile(filepath.Join(dir, "online"))
+		if err == nil && strings.TrimSpace(string(val)) == "1" {
+			online = true
+		}
+	}
+	return online, present
+}
+
+// setPanelBacklight lights the panel (at its maximum) or switches it off. The
+// idle charger screen dims it so a device left on the charger does not keep the
+// panel lit for hours; the initramfs has no platform service to do this.
+func setPanelBacklight(on bool) {
+	paths, _ := filepath.Glob("/sys/class/backlight/*/brightness")
+	for _, p := range paths {
+		value := "0"
+		if on {
+			max, err := os.ReadFile(filepath.Join(filepath.Dir(p), "max_brightness"))
+			if err != nil {
+				continue
+			}
+			value = strings.TrimSpace(string(max))
+		}
+		_ = os.WriteFile(p, []byte(value), 0o644)
+	}
+}
+
 // drawChargingScreenCPU renders the charger-idle screen in the bootsplash's
-// typography and palette: the wordmark, the pink accent bar, the battery level
-// and a pill telling the user how to continue.
-func drawChargingScreenCPU(dst *image.RGBA, w, h int, faceTitle, faceSub *cpuFont, pct int, hasPct bool, t float64) {
-	const titleSize = 58.0
-	title := "charging"
+// typography and palette: the wordmark with the accent dot hopping into place
+// over its dotless "ı", and a plain hint telling the user how to continue.
+func drawChargingScreenCPU(dst *image.RGBA, w, h int, faceTitle, faceHint *cpuFont, t float64) {
+	// Dotless i: the accent dot is the only dot in the word, and it is what
+	// animates. "charging" is set with U+0131 in its place.
+	title := "chargıng"
 	tw := faceTitle.width(title)
 	x := (float64(w) - tw) / 2
 	y := float64(h)/2 - 40
 
-	// The bootsplash's opening dot, pulsing so the screen reads as alive.
-	fillCircleRGBA(dst, float64(w)/2, y-34, 3.5+1.5*math.Sin(t*2.0), theme.accent)
-
 	faceTitle.draw(dst, title, x, y, theme.text)
 
-	// The pink macron bar the bootsplash stretches across the final "ē",
-	// here across the last three letters of the wordmark.
-	barTail := faceTitle.width("ing")
-	if barTail > 0 {
-		bx1 := int(x + tw)
-		bx0 := bx1 - int(barTail) - 3
-		by := int(y + titleSize*0.31)
-		fillRoundedRectRGBA(dst, bx0, by, bx1, by+7, 3, theme.accent)
+	if dotX, dotA, hop := chargingDot(faceTitle, x, t); dotA > 0 {
+		// The dot sits where the dot of an i would: just above the x-height.
+		fillCircleRGBA(dst, dotX, y+12+hop, 4, withAlpha(theme.accent, dotA))
 	}
 
-	if hasPct {
-		label := strconv.Itoa(pct) + "%"
-		lw := faceSub.width(label)
-		faceSub.draw(dst, label, (float64(w)-lw)/2, y+92, theme.text)
-	}
+	const hint = "Press POWER to start"
+	hw := faceHint.width(hint)
+	faceHint.draw(dst, hint, (float64(w)-hw)/2, float64(h-64), theme.textMuted)
+}
 
-	drawStatusPillCPU(dst, w, h, faceSub, "Press POWER to start", -1)
+// chargingDot places the accent dot at time t: it fades in over the "a" after a
+// short delay, hops across "r" and "g", and comes to rest over the dotless
+// "ı", which is where the word's only dot belongs.
+func chargingDot(faceTitle *cpuFont, x, t float64) (dotX, alpha, hop float64) {
+	letter := func(prefix, glyph string) float64 {
+		return x + faceTitle.width(prefix) + faceTitle.width(glyph)/2
+	}
+	stops := []struct {
+		at float64
+		x  float64
+	}{
+		{0.30, letter("ch", "a")},
+		{0.95, letter("cha", "r")},
+		{1.60, letter("charg", "g")},
+		{2.25, letter("charg", "ı")},
+	}
+	if t < stops[0].at {
+		return 0, 0, 0
+	}
+	alpha = min(1.0, (t-stops[0].at)/0.10)
+	dotX = stops[0].x
+	for i := 1; i < len(stops); i++ {
+		from, to := stops[i-1], stops[i]
+		if t < to.at {
+			if t <= to.at-0.20 {
+				dotX = from.x
+				break
+			}
+			p := easeOutCubic((t - (to.at - 0.20)) / 0.20)
+			dotX = from.x + (to.x-from.x)*p
+			hop = -6 * math.Sin(math.Pi*p)
+			break
+		}
+		dotX = to.x
+	}
+	return dotX, alpha, hop
 }
 
 // runStatusScreen draws the boot splash with a progress pill fed by the status
@@ -1768,20 +1900,4 @@ func openInitramfsDisplay() (*drmDumbDisplay, error) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-}
-
-// chargingBatteryPercent reads the first usable battery level from the kernel's
-// power supplies; the initramfs has no platform service to ask.
-func chargingBatteryPercent() (int, bool) {
-	paths, _ := filepath.Glob("/sys/class/power_supply/*/capacity")
-	for _, p := range paths {
-		data, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		if v, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && v >= 0 && v <= 100 {
-			return v, true
-		}
-	}
-	return 0, false
 }
