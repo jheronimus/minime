@@ -1,12 +1,13 @@
 # Linux Kernel Patches for H700 Handhelds
 
-These patches are applied to the mainline Linux kernel (pinned to `7.3.7` by `aports/tinykernel/APKBUILD`) during both the Alpine and Buildroot compilation processes.
+These patches are applied to the mainline Linux kernel (pinned to `7.3.8` by `aports/tinykernel/APKBUILD`) during both the Alpine and Buildroot compilation processes.
 
 ## Source Reference
 The hardware and board support patches are sourced from the **[ROCKNIX/distribution](https://github.com/ROCKNIX/distribution)** project.
 
 ## 7.3.x Audit
-All patches in this directory apply to the 7.3.7 tarball strictly (fuzz 0).
+All patches in this directory apply to the 7.3.8 tarball strictly (fuzz 0);
+the 7.3.8 bump needed no rebasing.
 `0005`, `0006` and the old `0008`/`0009` PWM pair were re-synced from
 ROCKNIX's current H700 series: the HDMI-LCD series dropped its now-mainlined
 SRAM binding hunk and two stale contexts were rebased; `0006` was rebased for

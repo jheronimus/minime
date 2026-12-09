@@ -2,19 +2,20 @@
 
 Single source of truth for kernel patch triage. Machine-checkable facts below
 were produced by applying each board series in order to a pristine
-`linux-7.3.7.tar.xz` with strict fuzz 0, and, where a forward hunk failed,
+`linux-7.3.8.tar.xz` with strict fuzz 0, and, where a forward hunk failed,
 testing whether the patch was already present (reverse apply). Rocknix applies
-its series fuzzily; this repo applies strictly.
+its series fuzzily; this repo applies strictly. The 7.3.8 bump was verified on
+2026-12-10 and needed no patch changes.
 
 ## Foundation
 
 - Alpine: `v3.25` (`3.25.0`, released 2026-12-03) — `scripts/build-components.sh`,
   `scripts/check-packages.sh`, `container/Dockerfile`.
-- Kernel: `7.3.7` — `aports/tinykernel/APKBUILD`.
+- Kernel: `7.3.8` — `aports/tinykernel/APKBUILD`.
 - `task validate` and `scripts/check-packages.sh` pass against v3.25: all 80
   Alpine package names used by `packages.txt` still exist.
 
-## Board series status against 7.3.7 (strict, fuzz 0)
+## Board series status against 7.3.8 (strict, fuzz 0)
 
 | Board  | Patches | Strict | Rebased | Built |
 |--------|---------|--------|---------|-------|
@@ -22,7 +23,7 @@ its series fuzzily; this repo applies strictly.
 | RK3566 | 39      | 39     | 3       | yes   |
 | RK3326 | 9       | 9      | 2       | no    |
 
-- **No carried patch is already mainlined in 7.3.7.** None reverse-applied.
+- **No carried patch is already mainlined in 7.3.8.** None reverse-applied.
 - **H700**: `0005-rg35xx-enable-HDMI-LCD` refreshed from Rocknix's updated
   series (the `dt-bindings: sram: ... H616 SRAM C` hunk is now mainlined and was
   dropped there) and two stale contexts rebased; `0006-Update-sun8i_tcon_top`

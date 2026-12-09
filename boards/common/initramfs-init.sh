@@ -175,7 +175,13 @@ pmic_booted_by_charger() {
         esac
         dev="${node%/of_node/compatible}"
         dump="/sys/kernel/debug/regmap/${dev##*/}/registers"
-        [ -r "$dump" ] || continue
+        if [ ! -r "$dump" ]; then
+            # A kernel without CONFIG_DEBUG_FS builds no regmap view, and
+            # then a charger start can never be recognised. Say so instead of
+            # silently booting.
+            log_card "WARNING: no regmap dump for ${compat##*,} at $dump; charger starts cannot be detected"
+            continue
+        fi
         line="$(grep -m 1 -E "^0*${reg}:" "$dump" 2>/dev/null)" || continue
         value="${line#*:}"
         value="${value# }"
@@ -304,6 +310,9 @@ if [ "$CHARGER_BOOT" -eq 1 ] && [ ! -f "$CHARGER_SESSION" ]; then
                 log_card "[INITRAMFS] No power key, powering off"
                 unmount_system 2>/dev/null || true
                 sync
+                # Every charger-only session ends here, so leave the card
+                # clean instead of relying on the next boot's FAT fsck.
+                umount /mnt/sdcard 2>/dev/null || true
                 poweroff -f
                 exec sh
                 ;;
