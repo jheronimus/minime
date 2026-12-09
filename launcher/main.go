@@ -34,10 +34,13 @@ func main() {
 	stop, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
-	settings, cards, platform := bootPlatform()
-	defer func() { _ = platform.Close() }()
-
+	settings := bootSettings()
+	// Audio warms up first: the boot splash starts its clock and its chime
+	// together only once the codec is open, so overlapping the card and
+	// platform probe with the codec power-up shortens the idle first frame.
 	audio := bootAudio(settings)
+	cards, platform := bootPlatform(settings)
+	defer func() { _ = platform.Close() }()
 
 	// The splash owns the screen while the services start: the pre-Ebiten DRM
 	// splash runs build itself once it is up, and the Ebiten boot splash is
@@ -104,10 +107,33 @@ func main() {
 	}
 }
 
+// launcherLog is the per-boot log file the launcher opens for itself. With the
+// service running under supervise-daemon, the supervisor's stdio cannot point at
+// the card (it would keep the FAT volume busy at shutdown, when the supervisor
+// outlives the launcher), so the launcher owns the descriptor and closes it in
+// releaseCardForShutdown.
+var launcherLog *os.File
+
+// initLogging points stderr at the per-boot log the init script names, so crash
+// output survives the boot and the supervisor can keep its own stdio closed.
+func initLogging() {
+	path := os.Getenv("MINIME_LOG_FILE")
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	launcherLog = f
+	os.Stderr = f
+}
+
 // initRuntime prepares the process: it moves into the persistent app root and
 // fixes the musl process-name pointers before any GL/DRM call, then makes sure
 // the directory layout exists and no stale ROM extraction is left behind.
 func initRuntime() {
+	initLogging()
 	bootProfile("main.start")
 	preferRuntimeCache()
 	if runtime.GOOS == "linux" {
@@ -145,15 +171,20 @@ func preferRuntimeCache() {
 	_ = os.Setenv("XDG_CACHE_HOME", dir)
 }
 
-// bootPlatform loads the persisted settings and probes both the hardware and
-// the SD slots. The boot card is mounted by the initramfs; cards inserted later
-// are picked up by the monitor's slot poll.
-func bootPlatform() (*SettingsStore, *CardManager, *PlatformService) {
+// bootSettings loads the persisted settings and applies the saved interface
+// theme. It runs before anything that needs the theme or the user's volume.
+func bootSettings() *SettingsStore {
 	bootProfile("settings.load.begin")
 	settings := NewSettingsStore(DefaultSettingsPath())
 	useTheme(interfaceThemes[themeIndexByName(settings.Snapshot().InterfaceTheme)].theme)
 	bootProfile("settings.load.done")
+	return settings
+}
 
+// bootPlatform probes the hardware and both SD slots. The boot card is mounted
+// by the initramfs; cards inserted later are picked up by the monitor's slot
+// poll.
+func bootPlatform(settings *SettingsStore) (*CardManager, *PlatformService) {
 	cards := NewCardManager(appRoot())
 	bootProfile("cards.probe.begin")
 	cards.Probe()
@@ -167,7 +198,7 @@ func bootPlatform() (*SettingsStore, *CardManager, *PlatformService) {
 	platform := NewPlatformService()
 	platform.BindSettings(settings)
 	bootProfile("platform.init.done")
-	return settings, cards, platform
+	return cards, platform
 }
 
 // audioBoot is the background audio warm-up. The codec powers up on the first

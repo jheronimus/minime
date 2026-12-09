@@ -117,6 +117,110 @@ try_system_card() {
     return 0
 }
 
+# --- System image -----------------------------------------------------------
+
+SYSTEM_MOUNTED=0
+
+# mount_system mounts the immutable system image once. The charging screen and
+# the SD expansion both need /usr/bin/minime before switch_root, and the rest of
+# the boot mounts the same image, so the state is tracked here.
+mount_system() {
+    [ "$SYSTEM_MOUNTED" -eq 1 ] && return 0
+    mkdir -p /mnt/system
+    mount -t erofs -o loop,ro "$1" /mnt/system 2>/dev/null || return 1
+    SYSTEM_MOUNTED=1
+}
+
+unmount_system() {
+    [ "$SYSTEM_MOUNTED" -eq 1 ] || return 0
+    umount /mnt/system 2>/dev/null || return 1
+    SYSTEM_MOUNTED=0
+}
+
+# stage_boot_ui copies the launcher out of the system image into RAM so the
+# initramfs can paint Minime's screens without chrooting. The binary is static
+# apart from the musl loader, which the initramfs already carries, and the copy
+# lets the card be unmounted or reformatted under a running screen.
+stage_boot_ui() {
+    [ -x /tmp/minime ] && return 0
+    [ -f /mnt/system/usr/bin/minime ] || return 1
+    cp -a /mnt/system/usr/bin/minime /tmp/minime || return 1
+    [ -x /tmp/minime ] || chmod +x /tmp/minime 2>/dev/null || return 1
+}
+
+# pmic_booted_by_charger reports whether the PMIC started the SoC because USB
+# power arrived instead of because the power key was pressed. The reason is
+# latched in a PMIC register and read through the kernel's regmap view in
+# debugfs, so no userspace I2C tool is needed. The chips and bits come from the
+# mainline PMIC drivers:
+#   x-powers,axp717  0x20 power-on status: bit 2 is VBUS power-on, bit 0 the
+#                    power key (a charger start has VBUS and no key bit)
+#   rockchip,rk817   0xf5 on-source: bit 7 is the plug-in event (RK809 shares)
+pmic_booted_by_charger() {
+    for node in /sys/bus/i2c/devices/*/of_node/compatible; do
+        [ -r "$node" ] || continue
+        compat="$(cat "$node" 2>/dev/null)"
+        case "$compat" in
+            *x-powers,axp717*)
+                reg=20
+                mask=05
+                want=04
+                ;;
+            *rockchip,rk817* | *rockchip,rk809*)
+                reg=f5
+                mask=80
+                want=80
+                ;;
+            *) continue ;;
+        esac
+        dev="${node%/of_node/compatible}"
+        dump="/sys/kernel/debug/regmap/${dev##*/}/registers"
+        [ -r "$dump" ] || continue
+        line="$(grep -m 1 -E "^0*${reg}:" "$dump" 2>/dev/null)" || continue
+        value="${line#*:}"
+        value="${value# }"
+        value="${value%% *}"
+        [ -n "$value" ] || continue
+        log_card "[INITRAMFS] PMIC ${compat}: power-on ${reg}=0x${value}"
+        [ $((0x${value} & 0x${mask})) -eq $((0x${want})) ]
+        return $?
+    done
+    return 1
+}
+
+# --- Boot status screen -----------------------------------------------------
+
+STATUS_FIFO=/run/minime-status.fifo
+STATUS_UI_PID=""
+
+# start_status_ui paints the boot splash from the launcher binary staged in RAM
+# and keeps its progress pill updated through a FIFO. Closing the FIFO (or
+# killing the process) ends the screen.
+start_status_ui() {
+    [ -x /tmp/minime ] || return 1
+    mkdir -p /run
+    rm -f "$STATUS_FIFO"
+    mkfifo "$STATUS_FIFO" 2>/dev/null || return 1
+    /tmp/minime --splash-status --status-fifo "$STATUS_FIFO" >/dev/null 2>&1 &
+    STATUS_UI_PID=$!
+    # Opened read-write so the shell never blocks waiting for the reader to
+    # appear; closing this descriptor is what ends the screen (EOF).
+    exec 3<>"$STATUS_FIFO"
+    printf 'STATUS Preparing your device…\n' >&3 2>/dev/null || true
+}
+
+status_note() {
+    [ -n "$STATUS_UI_PID" ] || return 0
+    printf '%s\n' "$*" >&3 2>/dev/null || true
+}
+
+stop_status_ui() {
+    [ -n "$STATUS_UI_PID" ] || return 0
+    exec 3>&- 2>/dev/null || true
+    wait "$STATUS_UI_PID" 2>/dev/null || true
+    STATUS_UI_PID=""
+}
+
 mkdir -p /mnt/sdcard
 
 # bootdev_card resolves the partition U-Boot actually booted from. boot.scr
@@ -162,6 +266,54 @@ if [ -z "$CARD_DEV" ]; then
     exec sh
 fi
 log_card "[INITRAMFS] Initialized persistent logging on $CARD_DEV"
+
+# Plugging in a charger powers the SoC on. When the PMIC says that is why the
+# device started, show the charging screen instead of the launcher: pressing
+# POWER continues the boot, and without it the device returns to the off state
+# once the message has been up long enough to read. The check runs before the
+# data card, the DDR3 swap and the first-boot probe so a charger start never
+# triggers a reboot of its own.
+#
+# A warm reboot does not clear the PMIC's power-on register (the RK817 keeps
+# it across PSCI resets), so a charger start that POWER already released is
+# remembered on the card for the rest of the power session. clean-shutdown
+# removes the marker, which makes the next power-off start a cold one again.
+CHARGER_SESSION="/mnt/sdcard/.minime/.charger-session"
+mount -t debugfs none /sys/kernel/debug 2>/dev/null || true
+if pmic_booted_by_charger; then
+    CHARGER_BOOT=1
+else
+    CHARGER_BOOT=0
+    # A power-key start begins a new power session; a marker left behind by an
+    # unclean power-off must not suppress the next charger screen.
+    rm -f "$CHARGER_SESSION" 2>/dev/null || true
+fi
+if [ "$CHARGER_BOOT" -eq 1 ] && [ ! -f "$CHARGER_SESSION" ]; then
+    log_card "[INITRAMFS] Powered on by charger, blocking boot"
+    if mount_system /mnt/sdcard/.minime/system && stage_boot_ui; then
+        # Exit codes: 0 boots on, 1 means the message timed out. Anything else
+        # means the screen could not run at all, and booting normally is safer
+        # than powering off a device whose UI just failed.
+        /tmp/minime --charging
+        case $? in
+            0)
+                log_card "[INITRAMFS] Power key pressed, continuing boot"
+                touch "$CHARGER_SESSION" 2>/dev/null || true
+                ;;
+            1)
+                log_card "[INITRAMFS] No power key, powering off"
+                unmount_system 2>/dev/null || true
+                sync
+                poweroff -f
+                exec sh
+                ;;
+            *) log_card "WARNING: charging screen failed, booting normally" ;;
+        esac
+    else
+        log_card "WARNING: no system image for the charging screen, booting normally"
+    fi
+    unmount_system 2>/dev/null || true
+fi
 
 # Mount the secondary data card (TF2). It is data only: nothing on it is ever
 # executed or used as a system image. Only a FAT volume labelled "roms" is
@@ -245,6 +397,22 @@ if [ -f /mnt/sdcard/.minime/config/first_boot_expand ]; then
         log_card "ERROR: failed to mount staging tmpfs at $STAGE"
         exec sh
     fi
+
+    # The expansion runs before the launcher exists, so the boot splash is
+    # painted from the launcher binary staged in RAM while the card is rebuilt.
+    # The image is unmounted now: the staged copy is what the chroot uses.
+    UI_READY=0
+    if mount_system /mnt/sdcard/.minime/system && stage_boot_ui; then
+        UI_READY=1
+    fi
+    unmount_system || {
+        log_card "ERROR: failed to release the system image before expansion"
+        exec sh
+    }
+    if [ "$UI_READY" -eq 1 ]; then
+        start_status_ui
+    fi
+
     echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
     log_card "[INITRAMFS] Staging FAT contents into $STAGE..."
     if ! CP_OUT="$(cp -a /mnt/sdcard/. "$STAGE"/ 2>&1)"; then
@@ -264,15 +432,16 @@ if [ -f /mnt/sdcard/.minime/config/first_boot_expand ]; then
     # complexity. We mount the EROFS system image from the staged copy (it must
     # survive the reformat) and run them via chroot with the device nodes,
     # proc, and sysfs bind-mounted.
-    mkdir -p /mnt/system
-    if ! mount -t erofs -o loop,ro "$STAGE/.minime/system" /mnt/system 2>/dev/null; then
+    if ! mount_system "$STAGE/.minime/system"; then
         log_card "ERROR: failed to mount /mnt/system for partition expansion"
+        stop_status_ui
         exec sh
     fi
     mount --bind /dev /mnt/system/dev
     mount --bind /proc /mnt/system/proc
     mount --bind /sys /mnt/system/sys
 
+    status_note 'STATUS Preparing your device…|0.30'
     PARTED_OUT="$(chroot /mnt/system parted -s -f "$DISK_DEV" resizepart "$PART_NUM" 100% 2>&1)"
     PARTED_RC=$?
     chroot /mnt/system partprobe "$DISK_DEV" 2>/dev/null || true
@@ -285,28 +454,34 @@ if [ -f /mnt/sdcard/.minime/config/first_boot_expand ]; then
 
     if [ "$PARTED_RC" -ne 0 ]; then
         log_card "ERROR: failed to expand partition $PART_NUM on $DISK_DEV"
+        stop_status_ui
         exec sh
     fi
 
     # Wipe and recreate FAT32 at the full resized partition size.
     log_card "[INITRAMFS] Recreating FAT32 on $CARD_DEV..."
+    status_note 'STATUS Preparing your device…|0.55'
     MKFS_OUT="$(chroot /mnt/system mkfs.vfat -F 32 -s 32 -n minime "$CARD_DEV" 2>&1)"
     MKFS_RC=$?
     log_card "[INITRAMFS] mkfs.vfat output: ${MKFS_OUT} (exit ${MKFS_RC})"
     if [ "$MKFS_RC" -ne 0 ]; then
         log_card "ERROR: failed to recreate $CARD_DEV"
+        stop_status_ui
         exec sh
     fi
 
     mount -t vfat "$CARD_DEV" /mnt/sdcard 2>/dev/null || {
         log_card "ERROR: failed to remount recreated $CARD_DEV"
+        stop_status_ui
         exec sh
     }
 
     echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
     log_card "[INITRAMFS] Restoring staged FAT contents..."
+    status_note 'STATUS Preparing your device…|0.80'
     if ! RESTORE_OUT="$(cp -a "$STAGE"/. /mnt/sdcard/ 2>&1)"; then
         log_card "ERROR: failed to restore FAT contents: ${RESTORE_OUT}"
+        stop_status_ui
         exec sh
     fi
     echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
@@ -323,13 +498,15 @@ if [ -f /mnt/sdcard/.minime/config/first_boot_expand ]; then
     sync
 
     log_card "[INITRAMFS] Partition recreation successful. Rebooting..."
+    status_note 'STATUS Preparing your device…|1.0'
+    sleep 1
+    stop_status_ui
     umount /mnt/sdcard 2>/dev/null || true
     reboot -f
 fi
 
 log_card "[INITRAMFS] Mounting EROFS system image..."
-mkdir -p /mnt/system
-if ! mount -t erofs -o loop,ro /mnt/sdcard/.minime/system /mnt/system; then
+if ! mount_system /mnt/sdcard/.minime/system; then
     log_card "ERROR: failed to mount /mnt/sdcard/.minime/system"
     exec sh
 fi
