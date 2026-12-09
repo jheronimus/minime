@@ -49,6 +49,10 @@ type Menu struct {
 	input    *InputService
 	wifi     WiFiBackend
 	bt       BluetoothBackend
+
+	// onRestart restarts the device through the launcher's clean path (shutdown
+	// splash, card released, init unmounts it). Nil falls back to a plain reboot.
+	onRestart func()
 	// monitor supplies the controller-presence context for the volume entry.
 	monitor *MonitorService
 
@@ -1411,7 +1415,10 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 			m.mu.Lock()
 			m.upProgress = UpdateProgress{Phase: "reboot", Message: "Rebooting now", Percent: -1}
 			m.mu.Unlock()
-			if m.platform != nil {
+			switch {
+			case m.onRestart != nil:
+				m.onRestart()
+			case m.platform != nil:
 				m.platform.Reboot()
 			}
 		}()

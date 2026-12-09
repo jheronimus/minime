@@ -51,6 +51,11 @@ func HandleCLI(args []string) (opts cliOptions, handled bool, code int) {
 		fmt.Fprintf(os.Stderr, "[update] failed: %v\n", err)
 		return opts, true, 1
 	}
-	rebootDevice()
+	// Restart through the same path as the menu: shutdown splash first, then the
+	// launcher releases the card so init can unmount it cleanly.
+	if err := PowerOff(nil, true); err != nil {
+		fmt.Fprintf(os.Stderr, "[update] restart failed: %v\n", err)
+		return opts, true, 1
+	}
 	return opts, true, 0
 }

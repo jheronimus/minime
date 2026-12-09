@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -55,29 +56,39 @@ func main() {
 	var splash *splashState
 	var splashStop chan struct{}
 	if opts.Shutdown {
-		build()
-		if runPreEbitenSplash(true, audio.soundsNow, "", nil) {
-			platform.Poweroff()
-			return
-		}
-		_, sfx, err := audio.wait()
-		if err != nil {
+		// Same path as the menu's Power Off, just without a running app: the
+		// shutdown splash plays and the card is released before the power state
+		// changes.
+		if err := PowerOff(audio.soundsNow, false); err != nil {
 			fatal(err)
 		}
-		splash = newShutdownSplash(sfx)
-	} else {
-		// The boot splash is painted through fbdev while Ebiten initializes
-		// on the main goroutine. Both renderers share the splash clock, so
-		// the handoff does not restart or desynchronize the animation.
-		splash = newBootSplash(audio.soundsNow, splashFIFOPath())
-		splashStop = make(chan struct{})
-		go runFramebufferSplash(splash, splashStop)
+		return
 	}
+
+	// The boot splash is painted through fbdev while Ebiten initializes
+	// on the main goroutine. Both renderers share the splash clock, so
+	// the handoff does not restart or desynchronize the animation.
+	splash = newBootSplash(audio.soundsNow, splashFIFOPath())
+	splashStop = make(chan struct{})
+	go runFramebufferSplash(splash, splashStop)
 	build()
 	a.splash = splash
 	a.splashStop = splashStop
 
+	// Registered before the Close above so it runs after it: the services and
+	// the session have to be gone before the card can be released, and the
+	// shutdown splash needs the display back from Ebiten either way.
+	defer func() {
+		req := a.power.Load()
+		if req == powerNone {
+			return
+		}
+		if err := PowerOff(audio.soundsNow, req == powerRestart); err != nil {
+			fatal(fmt.Errorf("power: %w", err))
+		}
+	}()
 	defer a.Close()
+
 	a.bootMode()
 
 	bootProfile("ebiten.run.begin")
@@ -346,6 +357,13 @@ type app struct {
 	// first frame, so the two renderers never fight over the panel.
 	splashStop     chan struct{}
 	splashStopOnce sync.Once
+
+	// power holds a pending power transition. It ends the frame loop so main can
+	// run the shutdown splash and release the card. It is atomic because the
+	// update download and the low-battery timer can raise it from their own
+	// goroutine; closeOnce lets that same path close twice safely.
+	power     atomic.Int32
+	closeOnce sync.Once
 }
 
 // newApp creates the loop's app shell immediately and wires the services in
@@ -407,6 +425,7 @@ func (a *app) initServices() {
 	browser.SetScraper(scraper)
 
 	menu := NewMenu(a.platform, input, wifi, bt)
+	menu.onRestart = a.requestRestart
 	menu.BindAccounts(a.settings, scraper)
 	menu.SetMonitor(monitor)
 	menu.SetSounds(sfx)
@@ -438,7 +457,26 @@ func (a *app) stopFramebufferSplash() {
 	a.splashStopOnce.Do(func() { close(a.splashStop) })
 }
 
+// Pending power transitions. The loop ends on the next frame so main can run the
+// shutdown splash and release the card before init unmounts it.
+const (
+	powerNone int32 = iota
+	powerOff
+	powerRestart
+)
+
+// requestPowerOff asks for a clean shutdown; safe from a worker goroutine.
+func (a *app) requestPowerOff() { a.power.Store(powerOff) }
+
+// requestRestart asks for a clean restart, used by the update and card-settings
+// paths; safe from a worker goroutine.
+func (a *app) requestRestart() { a.power.Store(powerRestart) }
+
 func (a *app) Close() {
+	a.closeOnce.Do(a.close)
+}
+
+func (a *app) close() {
 	a.stopFramebufferSplash()
 	// A shutdown or a signal can end the loop before the background services
 	// finish; do not tear down half-built state.
@@ -803,8 +841,7 @@ func (a *app) checkLowBattery() bool {
 			return true
 		}
 		a.lowBatteryAt = time.Time{}
-		a.closeSession()
-		a.splash = newShutdownSplash(a.sfx)
+		a.requestPowerOff()
 		return true
 	}
 	if a.platform == nil {
@@ -864,6 +901,13 @@ func (a *app) update() error {
 		return ebiten.Termination
 	}
 
+	// A requested power-off or restart wins over everything else, including the
+	// low-battery countdown that raised it: main runs the shutdown splash.
+	if a.power.Load() != powerNone {
+		a.closeSession()
+		return ebiten.Termination
+	}
+
 	if a.checkLowBattery() {
 		return nil
 	}
@@ -877,17 +921,10 @@ func (a *app) update() error {
 			default:
 				return nil
 			}
-			isShutdown := a.splash.shutdown
 			bootProfile("splash.done")
 			a.stopFramebufferSplash()
 			a.splash.Close()
 			a.splash = nil
-			if isShutdown {
-				if a.platform != nil {
-					a.platform.Poweroff()
-				}
-				return ebiten.Termination
-			}
 		}
 		return nil
 	}
@@ -931,8 +968,7 @@ func (a *app) update() error {
 		case MenuActionQuitGame:
 			a.closeSession()
 		case MenuActionPoweroff:
-			a.closeSession()
-			a.splash = newShutdownSplash(a.sfx)
+			a.requestPowerOff()
 		}
 		return nil
 	}

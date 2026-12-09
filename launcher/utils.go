@@ -88,6 +88,52 @@ func RestartUI(session *GameSession, req *LaunchRequest) error {
 	return syscall.Exec(exe, os.Args, env)
 }
 
+// PowerOff shuts the machine down, or restarts it when restart is set. Both
+// endings share one path: the shutdown splash is drawn, the launcher lets go of
+// the files it keeps open on the card, and only then is the power state asked
+// for. init runs its shutdown runlevel afterwards, which flushes the FAT
+// volumes and unmounts them; going straight to rebootDevice or poweroffDevice
+// leaves the card mounted and dirty, and makes the initramfs fsck it next boot.
+// audioReady reports the shutdown jingle once the audio device is up, so the
+// animation is never held back by audio; nil plays it without sound.
+func PowerOff(audioReady func() (*SoundEffects, bool), restart bool) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	if audioReady == nil {
+		audioReady = func() (*SoundEffects, bool) { return nil, true }
+	}
+
+	// Ebiten has released the display by now, so the shutdown animation can own
+	// the framebuffer again.
+	runPreEbitenSplash(true, audioReady, "", nil)
+
+	releaseCardForShutdown()
+	_ = exec.Command("sync").Run()
+	if restart {
+		rebootDevice()
+	} else {
+		poweroffDevice()
+	}
+	return nil
+}
+
+// releaseCardForShutdown drops this process's references to the system card so
+// the shutdown runlevel can actually unmount it: the launcher's working
+// directory and its log file (stdout/stderr, opened by init.d/minime) both live
+// on the card, and either one keeps the FAT volume busy.
+func releaseCardForShutdown() {
+	if root := appRoot(); root != "." {
+		if wd, err := os.Getwd(); err == nil && (wd == root || strings.HasPrefix(wd, root+"/")) {
+			_ = os.Chdir("/")
+		}
+	}
+	// Nothing useful can be logged after this point, and a held log file is
+	// enough to keep the card from unmounting.
+	_ = syscall.Close(1)
+	_ = syscall.Close(2)
+}
+
 // appRoot returns the persistent app directory root: /mnt/sdcard on
 // handhelds, "." elsewhere.
 func appRoot() string {
