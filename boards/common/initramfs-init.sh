@@ -64,6 +64,10 @@ finish_card_mount() {
             fi
             return 1
         fi
+        # A clean shutdown ended the power session, so the reminder that this
+        # session already started from a charger must not suppress the next
+        # charger screen.
+        rm -f /mnt/sdcard/.minime/.charger-session 2>/dev/null || true
         sync
         log_card "[INITRAMFS] FAT fsck skipped after clean shutdown"
     else
@@ -275,10 +279,11 @@ log_card "[INITRAMFS] Initialized persistent logging on $CARD_DEV"
 
 # Plugging in a charger powers the SoC on. When the PMIC says that is why the
 # device started, show the charging screen instead of the launcher: pressing
-# POWER continues the boot, and without it the device returns to the off state
-# once the message has been up long enough to read. The check runs before the
-# data card, the DDR3 swap and the first-boot probe so a charger start never
-# triggers a reboot of its own.
+# POWER continues the boot, and without it the screen dims and the device stays
+# in the initramfs while the charger is connected, powering off only once the
+# cable has been out for a moment. The check runs before the data card, the
+# DDR3 swap and the first-boot probe so a charger start never triggers a reboot
+# of its own.
 #
 # A warm reboot does not clear the PMIC's power-on register (the RK817 keeps
 # it across PSCI resets), so a charger start that POWER already released is
@@ -297,10 +302,14 @@ fi
 if [ "$CHARGER_BOOT" -eq 1 ] && [ ! -f "$CHARGER_SESSION" ]; then
     log_card "[INITRAMFS] Powered on by charger, blocking boot"
     if mount_system /mnt/sdcard/.minime/system && stage_boot_ui; then
-        # Exit codes: 0 boots on, 1 means the message timed out. Anything else
-        # means the screen could not run at all, and booting normally is safer
-        # than powering off a device whose UI just failed.
-        /tmp/minime --charging
+        # Exit codes: 0 boots on, 1 means the charger is gone (or the screen
+        # timed out with no USB supply to watch). Anything else means the
+        # screen could not run at all, and booting normally is safer than
+        # powering off a device whose UI just failed.
+        # Keep the screen's boot-profile lines on the card: if a charger
+        # start shows no picture, the log says whether the DRM display was
+        # opened and a frame presented at all.
+        /tmp/minime --charging >>"${BOOT_LOG_DIR}/boot.log" 2>&1
         case $? in
             0)
                 log_card "[INITRAMFS] Power key pressed, continuing boot"
