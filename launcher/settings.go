@@ -226,12 +226,16 @@ func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 	if fresh {
 		title = "Settings Found on Data Card"
 	}
+	dir, delta := "newer", age
+	if delta < 0 {
+		dir, delta = "older", -delta
+	}
 	d := SyncDecision{
 		Fresh: fresh,
 		Age:   age,
 		Title: title,
-		Body: fmt.Sprintf("The data card's copy is %s.\nApply it? This is not reversible.",
-			describeAge(age)),
+		Body: fmt.Sprintf("The data card's copy is %s %s.\nApply it? This is not reversible.",
+			describeAge(delta), dir),
 	}
 	if !prompt(d) {
 		return false, nil
@@ -240,22 +244,6 @@ func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 		return false, err
 	}
 	return true, nil
-}
-
-// describeAge phrases the difference between the two settings copies.
-func describeAge(d time.Duration) string {
-	dir := "newer"
-	if d < 0 {
-		dir, d = "older", -d
-	}
-	switch {
-	case d < time.Hour:
-		return fmt.Sprintf("%s by %d min", dir, int(d.Minutes()))
-	case d < 48*time.Hour:
-		return fmt.Sprintf("%s by %d hours", dir, int(d.Hours()))
-	default:
-		return fmt.Sprintf("%s by %d days", dir, int(d.Hours()/24))
-	}
 }
 
 // newestFileTime returns the newest modification time and file count of a

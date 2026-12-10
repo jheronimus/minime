@@ -1861,10 +1861,9 @@ func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle, sa
 	}
 	caption := fmt.Sprintf("Slot %d · Empty", m.ssSlot+1)
 	if info.Exists {
-		caption = fmt.Sprintf("Slot %d · %s", m.ssSlot+1, relativeTime(info.ModTime))
+		caption = fmt.Sprintf("Slot %d · %s ago", m.ssSlot+1, describeAge(time.Since(info.ModTime)))
 	}
-	switch img := m.stateThumb(m.ssSlot); {
-	case img != nil:
+	if img := m.stateThumb(m.ssSlot); img != nil {
 		drawThumbnail(screen, r, ThumbnailOptions{
 			Image:   img,
 			Badge:   caption,
@@ -1872,14 +1871,10 @@ func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle, sa
 			Focused: true,
 			Filter:  ebiten.FilterNearest,
 		})
-	case info.Exists:
-		drawThumbnail(screen, r, ThumbnailOptions{Emblem: true, Title: fmt.Sprintf("Slot %d", m.ssSlot+1), Focused: true})
-	default:
-		drawThumbnail(screen, r, ThumbnailOptions{Emblem: true, Title: "Empty", Focused: true})
+	} else {
+		drawThumbnail(screen, r, ThumbnailOptions{Emblem: true, Title: caption, Focused: true})
 	}
-	drawText(screen, caption, float64(r.Min.X), float64(r.Max.Y+8),
-		TextOptions{Size: textSmall, Color: theme.menuTextMuted})
-	drawPageDots(screen, (r.Min.X+r.Max.X)/2, r.Max.Y+28, m.slotCount(save), m.ssSlot, true)
+	drawPageDots(screen, (r.Min.X+r.Max.X)/2, r.Max.Y+12, m.slotCount(save), m.ssSlot, true)
 }
 
 func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {

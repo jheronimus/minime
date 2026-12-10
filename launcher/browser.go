@@ -484,11 +484,6 @@ type Browser struct {
 	// navigate while it is up.
 	opts *gameOptions
 
-	// aHeld tracks a held A press: a quick tap launches on release, holding
-	// past holdOpenOptions opens the game options menu instead.
-	aHeld   bool
-	aHeldAt time.Time
-
 	// Carousel slide animation: cursor position the strip is gliding from.
 	slideFrom  int
 	slideStart time.Time
@@ -720,7 +715,7 @@ func (b *Browser) rescan() {
 
 // SeedInput re-arms the button state after another screen (the in-game menu, a
 // game session) hands control back, so buttons held through the handoff do not
-// register as presses — or, on release, as launches — in the browser.
+// register as presses in the browser.
 func (b *Browser) SeedInput() {
 	var mask uint32
 	if b.input != nil {
@@ -728,7 +723,6 @@ func (b *Browser) SeedInput() {
 	}
 	b.mu.Lock()
 	b.repeater.reset(mask)
-	b.aHeld = false
 	b.mu.Unlock()
 }
 
@@ -827,24 +821,16 @@ func (b *Browser) update(mask uint32) *LaunchRequest {
 	}
 
 	g := b.games[b.cursor]
-	// Start launches immediately; a quick tap on A launches on release, and
-	// holding A opens the game options menu instead.
+	// Start launches immediately, A launches, and Select opens the game
+	// options menu.
 	if pressed&(1<<DeviceIDJoypadStart) != 0 {
 		return b.beginLaunch(g)
 	}
 	if pressed&(1<<DeviceIDJoypadA) != 0 {
-		b.aHeldAt = time.Now()
-		b.aHeld = true
+		return b.beginLaunch(g)
 	}
-	if b.aHeld {
-		if mask&(1<<DeviceIDJoypadA) == 0 {
-			b.aHeld = false
-			return b.beginLaunch(g)
-		}
-		if time.Since(b.aHeldAt) >= holdOpenOptions {
-			b.aHeld = false
-			b.openGameOptions(g, mask)
-		}
+	if pressed&(1<<DeviceIDJoypadSelect) != 0 {
+		b.openGameOptions(g, mask)
 	}
 	return nil
 }
@@ -863,7 +849,6 @@ func (b *Browser) withPrompt(req *LaunchRequest) *LaunchRequest {
 	}
 	if p := newLaunchPrompt(req, saveDirFor(req)); p != nil {
 		b.prompt = p
-		b.aHeld = false // the prompt consumed the press
 		return nil
 	}
 	return req
@@ -912,7 +897,7 @@ func (b *Browser) drawPrompt(screen *ebiten.Image) {
 		Image:   p.thumb,
 		Emblem:  p.thumb == nil,
 		Title:   p.title,
-		Badge:   fmt.Sprintf("Saved %s · Slot %d", relativeTime(p.saved), p.slot+1),
+		Badge:   fmt.Sprintf("Saved %s ago · Slot %d", describeAge(time.Since(p.saved)), p.slot+1),
 		Scrim:   true,
 		Focused: true,
 		Filter:  ebiten.FilterNearest,
@@ -1038,7 +1023,7 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	} else {
 		drawKeyHints(screen, 16, h-32, []KeyHint{
 			{"A", "Launch"},
-			{"HOLD A", "Options"},
+			{"SELECT", "Edit"},
 			{"MENU", "Settings"},
 		}, false)
 	}
@@ -1120,7 +1105,6 @@ func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 			Scrim:     true,
 			Title:     g.Title,
 			Focused:   i == b.cursor,
-			Fit:       fitCover,
 			StyleSeed: g.System + "\x00" + g.Title,
 		}
 		if slot.state == artReady {
@@ -1193,7 +1177,6 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 		if slot.state == artReady {
 			if slot.img != nil {
 				opts.Image = slot.img
-				opts.Fit = fitCover
 			}
 			opts.Logo = slot.logo
 			opts.WheelTitle = slot.logo == nil

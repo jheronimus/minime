@@ -157,12 +157,9 @@ func TestBrowserSeedInputAfterSession(t *testing.T) {
 	b := &Browser{roots: []string{root}, input: input, dispatch: make(chan func(), 16)}
 	b.games = games
 
-	// A tap launches: press, then release.
-	if req := b.update(1 << DeviceIDJoypadA); req != nil {
-		t.Fatalf("press must not launch before release, got %+v", req)
-	}
-	if req := b.update(0); req == nil {
-		t.Fatal("tap did not launch")
+	// A launches on press.
+	if req := b.update(1 << DeviceIDJoypadA); req == nil {
+		t.Fatal("A did not launch")
 	}
 
 	// The session hands control back while A is still held from quitting.

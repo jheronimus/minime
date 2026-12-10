@@ -359,37 +359,28 @@ func TestBrowserLaunchVersionDefaults(t *testing.T) {
 	}
 }
 
-// TestBrowserHoldAOpensOptions covers the hold-A trigger: a tap launches on
-// release, holding past the threshold opens the game options menu instead.
-func TestBrowserHoldAOpensOptions(t *testing.T) {
+// TestBrowserSelectOpensOptions covers the Select trigger: Select opens the
+// game options menu, A still launches.
+func TestBrowserSelectOpensOptions(t *testing.T) {
 	b, o, _ := gameOptionsFixture(t)
 	b.games = []GameEntry{o.game}
 	b.opts = nil // drive the browser directly, not the open flow
 
-	// Tap: press then release launches.
-	if req := b.update(1 << DeviceIDJoypadA); req != nil {
-		t.Fatalf("press must not launch before release, got %+v", req)
+	// A launches.
+	if req := b.update(1 << DeviceIDJoypadA); req == nil || req.ROMPath != o.game.Versions[0].Path {
+		t.Fatalf("launch = %+v, want the original version", req)
 	}
-	req := b.update(0)
-	if req == nil || req.ROMPath != o.game.Versions[0].Path {
-		t.Fatalf("tap launch = %+v, want the original version", req)
-	}
+	b.opts = nil
 
-	// Hold: A kept down past the threshold opens the options menu.
-	if req := b.update(1 << DeviceIDJoypadA); req != nil {
-		t.Fatalf("press must not launch before release, got %+v", req)
-	}
-	b.mu.Lock()
-	b.aHeldAt = time.Now().Add(-holdOpenOptions)
-	b.mu.Unlock()
-	if req := b.update(1 << DeviceIDJoypadA); req != nil {
-		t.Fatalf("hold must not launch, got %+v", req)
+	// Select opens the options menu without launching.
+	if req := b.update(1 << DeviceIDJoypadSelect); req != nil {
+		t.Fatalf("select must not launch, got %+v", req)
 	}
 	b.mu.RLock()
 	open := b.opts != nil && b.opts.page == goMenu
 	b.mu.RUnlock()
 	if !open {
-		t.Fatal("holding A did not open the game options menu")
+		t.Fatal("select did not open the game options menu")
 	}
 }
 

@@ -780,8 +780,8 @@ func drawIcon(dst *ebiten.Image, name IconName, r image.Rectangle, o IconOptions
 type imageFit uint8
 
 const (
-	fitContain imageFit = iota
-	fitCover
+	fitCover imageFit = iota
+	fitContain
 	fitStretch
 )
 
@@ -798,7 +798,7 @@ type ThumbnailOptions struct {
 	Badge      string        // bottom-left scrim pill ("Saved 2h ago · Slot 1")
 	Scrim      bool          // bottom gradient fade; gates Logo/Title/Badge overlays
 	Focused    bool          // accent focus ring
-	Fit        imageFit      // default fitContain
+	Fit        imageFit      // default fitCover (crop to fill, aspect kept)
 	Filter     ebiten.Filter // default FilterLinear
 	Radius     float32       // 0: radiusCard for tall boxes, else radiusThumb
 }
