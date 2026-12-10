@@ -107,28 +107,6 @@ func main() {
 	}
 }
 
-// launcherLog is the per-boot log file the launcher opens for itself. With the
-// service running under supervise-daemon, the supervisor's stdio cannot point at
-// the card (it would keep the FAT volume busy at shutdown, when the supervisor
-// outlives the launcher), so the launcher owns the descriptor and closes it in
-// releaseCardForShutdown.
-var launcherLog *os.File
-
-// initLogging points stderr at the per-boot log the init script names, so crash
-// output survives the boot and the supervisor can keep its own stdio closed.
-func initLogging() {
-	path := os.Getenv("MINIME_LOG_FILE")
-	if path == "" {
-		return
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return
-	}
-	launcherLog = f
-	os.Stderr = f
-}
-
 // initRuntime prepares the process: it moves into the persistent app root and
 // fixes the musl process-name pointers before any GL/DRM call, then makes sure
 // the directory layout exists and no stale ROM extraction is left behind.
@@ -379,6 +357,10 @@ type app struct {
 	// stop is cancelled when the service asks the process to shut down.
 	stop context.Context
 
+	// dispatch carries functions posted by background workers (settings sync,
+	// update download) onto the main goroutine, drained once per Update.
+	dispatch chan func()
+
 	// audioBoot and ready let Ebiten start while the services are still being
 	// wired behind the splash; ready closes once initServices finishes.
 	audioBoot *audioBoot
@@ -418,6 +400,7 @@ func newApp(stop context.Context, platform *PlatformService, cards *CardManager,
 		cards:     cards,
 		audioBoot: audio,
 		ready:     make(chan struct{}),
+		dispatch:  make(chan func(), 16),
 	}
 	go a.initServices()
 	return a, nil
@@ -809,6 +792,24 @@ func (a *app) suspend() {
 	}
 }
 
+// onMain schedules fn to run on the next Update. Background workers post
+// results this way instead of mutating UI state the frame loop reads.
+func (a *app) onMain(fn func()) {
+	a.dispatch <- fn
+}
+
+// runDispatched applies the functions posted by background workers.
+func (a *app) runDispatched() {
+	for {
+		select {
+		case fn := <-a.dispatch:
+			fn()
+		default:
+			return
+		}
+	}
+}
+
 // pollMonitor drains the hotplug channel and applies each transition.
 func (a *app) pollMonitor() {
 	if a.monitor == nil {
@@ -942,6 +943,8 @@ func (a *app) update() error {
 	if a.checkLowBattery() {
 		return nil
 	}
+
+	a.runDispatched()
 
 	if a.splash != nil {
 		if a.splash.Update() {

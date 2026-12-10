@@ -46,6 +46,22 @@ func (c Card) BiosDir() string { return filepath.Join(c.Root, "bios") }
 // ConfigDir holds the settings replica.
 func (c Card) ConfigDir() string { return filepath.Join(c.Root, ".minime", "config") }
 
+// CheckDirs creates the card's directory layout: one roms folder per system
+// plus bios, saves and screenshots.
+func CheckDirs(root string) error {
+	for _, sys := range Systems {
+		if err := os.MkdirAll(filepath.Join(root, "roms", sys), 0755); err != nil {
+			return fmt.Errorf("create roms/%s: %w", sys, err)
+		}
+	}
+	for _, dir := range []string{"bios", "saves", "screenshots"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			return fmt.Errorf("create %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
 // dataCardState is what the second slot currently holds.
 type dataCardState int
 
@@ -424,7 +440,9 @@ func (a *app) raiseFormatPrompt() {
 			}
 			a.browser.SetRoots(a.cards.RomDirs())
 			if data, ok := a.cards.DataCard(); ok {
-				a.pushSettings(a.cards.System(), data)
+				if _, err := SyncSettings(a.cards.System(), data, nil); err != nil {
+					a.browser.SetStatus("Settings: " + err.Error())
+				}
 			}
 			a.settingsChecked = true
 			a.browser.SetStatus("Data card ready")
@@ -433,7 +451,8 @@ func (a *app) raiseFormatPrompt() {
 }
 
 // checkSettingsReplica reconciles the boot card's live settings with the data
-// card's mirror. It runs once per card change.
+// card's mirror. It runs once per card change, on its own goroutine: the
+// adoption prompt blocks until the user has answered.
 func (a *app) checkSettingsReplica() {
 	if a.settingsChecked {
 		return
@@ -442,67 +461,47 @@ func (a *app) checkSettingsReplica() {
 	if !ok {
 		return
 	}
-	sys := a.cards.System()
 	a.settingsChecked = true
-
-	if !isReplica(data) {
-		// An empty data card receives this card's settings. A card that already
-		// carries another system's settings is left alone: it may be a foreign
-		// system card, and overwriting it would be destructive.
-		if _, files, has := newestFileTime(data.ConfigDir()); !has || files == 0 {
-			a.pushSettings(sys, data)
+	go func() {
+		adopted, err := SyncSettings(a.cards.System(), data, a.promptSettingsSync)
+		if err != nil {
+			a.onMain(func() { a.browser.SetStatus("Settings: " + err.Error()) })
+			return
 		}
-		return
-	}
-
-	d, _ := compareSettings(sys, data)
-	if !d.pull {
-		a.pushSettings(sys, data)
-		return
-	}
-	a.raiseSettingsPrompt(sys, data, d)
+		if adopted {
+			a.onMain(a.confirmSettingsAdoption)
+		}
+	}()
 }
 
-// raiseSettingsPrompt asks whether to adopt the data card's settings. Applying
-// them is not reversible and only takes effect after a reboot, so the prompt
-// ends with a reboot question.
-func (a *app) raiseSettingsPrompt(sys, data Card, d settingsDecision) {
-	title := "Settings Found on Data Card"
-	if !d.fresh {
-		title = "Newer Settings on Data Card"
-	}
-	a.cardPrompted = true
+// promptSettingsSync asks whether to adopt the data card's settings. It blocks
+// until the user has answered, so it runs on the sync goroutine.
+func (a *app) promptSettingsSync(d SyncDecision) bool {
+	answer := make(chan int, 1)
+	a.onMain(func() {
+		a.cardPrompted = true
+		a.dialog = &dialog{
+			Title:    d.Title,
+			Body:     d.Body,
+			Actions:  []string{"Apply", "Keep This Card's"},
+			onAnswer: func(choice int) { answer <- choice },
+		}
+	})
+	return <-answer == 0
+}
+
+// confirmSettingsAdoption offers a reboot after the data card's settings were
+// applied: they only take effect on a fresh boot.
+func (a *app) confirmSettingsAdoption() {
 	a.dialog = &dialog{
-		Title:   title,
-		Body:    fmt.Sprintf("The data card's copy is %s.\nApply it? This is not reversible.", describeAge(d.age)),
-		Actions: []string{"Apply", "Keep This Card's"},
+		Title:   "Settings Applied",
+		Body:    "Reboot the device to take effect?",
+		Actions: []string{"Reboot", "Later"},
 		onAnswer: func(choice int) {
-			if choice != 0 {
-				return
-			}
-			if err := restoreSettings(sys, data); err != nil {
-				a.browser.SetStatus("Settings: " + err.Error())
-				return
-			}
-			a.dialog = &dialog{
-				Title:   "Settings Applied",
-				Body:    "Reboot the device to take effect?",
-				Actions: []string{"Reboot", "Later"},
-				onAnswer: func(choice int) {
-					if choice == 0 {
-						a.requestRestart()
-					}
-				},
+			if choice == 0 {
+				a.requestRestart()
 			}
 		},
-	}
-}
-
-// pushSettings mirrors the boot card's settings onto the data card so a reflash
-// can restore them.
-func (a *app) pushSettings(sys, data Card) {
-	if err := syncSettings(sys, data); err != nil {
-		a.browser.SetStatus("Settings mirror: " + err.Error())
 	}
 }
 

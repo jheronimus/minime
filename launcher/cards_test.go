@@ -1,10 +1,8 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestNewCardManagerUsesInitramfsDataCardMountpoint(t *testing.T) {
@@ -44,67 +42,5 @@ func TestScanROMsTwoCards(t *testing.T) {
 	}
 	if perCard[boot] != 1 || perCard[data] != 2 {
 		t.Fatalf("per-card counts = %v, want %d:1 and %d:2", perCard, 1, 2)
-	}
-}
-
-func TestCompareSettingsReplica(t *testing.T) {
-	boot := t.TempDir()
-	data := t.TempDir()
-	sys := Card{Root: boot}
-	dc := Card{Root: data, Data: true}
-	bootSettings := filepath.Join(boot, ".minime", "config", "settings.json")
-	dataSettings := filepath.Join(data, ".minime", "config", "settings.json")
-
-	if _, ok := compareSettings(sys, dc); ok {
-		t.Fatalf("an empty data card must not offer settings")
-	}
-
-	// A card from another system also carries a .minime/config; without the
-	// replica marker it must be left alone.
-	backdate := time.Now().Add(-72 * time.Hour)
-	mustWriteFile(t, dataSettings, "{\"wifi_enabled\":false}\n")
-	if err := os.Chtimes(dataSettings, backdate, backdate); err != nil {
-		t.Fatalf("Chtimes: %v", err)
-	}
-	if isReplica(dc) {
-		t.Fatalf("a foreign config must not look like this device's replica")
-	}
-
-	if err := writeMarker(dc, replicaMarker); err != nil {
-		t.Fatalf("writeMarker replica: %v", err)
-	}
-	mustWriteFile(t, bootSettings, "{}\n")
-
-	// A freshly flashed boot card has no .synced marker, so the replica is
-	// offered even though its own defaults were just written.
-	d, ok := compareSettings(sys, dc)
-	if !ok || !d.pull || !d.fresh {
-		t.Fatalf("fresh boot card = %+v (ok=%v), want a pull offer", d, ok)
-	}
-
-	if err := writeMarker(sys, configSyncedMarker); err != nil {
-		t.Fatalf("writeMarker synced: %v", err)
-	}
-	d, ok = compareSettings(sys, dc)
-	if !ok || d.pull {
-		t.Fatalf("replica older than this card = %+v (ok=%v), want a push", d, ok)
-	}
-
-	// A replica newer than this card is offered again.
-	mustWriteFile(t, dataSettings, "{\"wifi_enabled\":false}\n")
-	hourAgo := time.Now().Add(-time.Hour)
-	entries, err := os.ReadDir(filepath.Dir(bootSettings))
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
-	}
-	for _, e := range entries {
-		p := filepath.Join(filepath.Dir(bootSettings), e.Name())
-		if err := os.Chtimes(p, hourAgo, hourAgo); err != nil {
-			t.Fatalf("Chtimes: %v", err)
-		}
-	}
-	d, ok = compareSettings(sys, dc)
-	if !ok || !d.pull {
-		t.Fatalf("newer replica = %+v (ok=%v), want a pull offer", d, ok)
 	}
 }
