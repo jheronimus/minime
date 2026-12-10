@@ -87,11 +87,90 @@ type CardManager struct {
 
 	lastProbe time.Time
 	probing   atomic.Bool
+
+	// Slot watch loop and its consumers, wired by main before Watch starts:
+	// notify words the mount/removal toasts, onChange runs main's reactions on
+	// the UI goroutine, polling suspends probing while a game or splash owns
+	// the slot.
+	polling   atomic.Bool
+	notify    func(NoticeOptions)
+	onChange  func(state dataCardState, device string)
+	stopCh    chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
 }
 
 // NewCardManager returns a manager whose boot card is systemRoot.
 func NewCardManager(systemRoot string) *CardManager {
-	return &CardManager{system: Card{Root: systemRoot}, root: defaultDataCardRoot}
+	m := &CardManager{system: Card{Root: systemRoot}, root: defaultDataCardRoot, stopCh: make(chan struct{})}
+	m.polling.Store(true)
+	return m
+}
+
+// SetNotify wires the OSD hook for the slot toasts. It runs before Watch.
+func (m *CardManager) SetNotify(f func(NoticeOptions)) { m.notify = f }
+
+// SetOnChange wires the slot-transition consumer. It runs before Watch.
+func (m *CardManager) SetOnChange(f func(state dataCardState, device string)) { m.onChange = f }
+
+// SetPolling enables or disables slot probing. Main turns it off while a game
+// or splash owns the cards, matching the policy that cards never mount or
+// unmount under a running game.
+func (m *CardManager) SetPolling(on bool) { m.polling.Store(on) }
+
+// Watch polls the second slot once a second, words the mount/removal toasts
+// and reports transitions to onChange. The first tick surfaces a card that was
+// already mounted at boot, so the launcher offers its settings replica and
+// shows the library without waiting for a hotplug event.
+func (m *CardManager) Watch() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	m.wg.Go(m.watchLoop)
+}
+
+func (m *CardManager) watchLoop() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	primed := false
+	for {
+		select {
+		case <-m.stopCh:
+			return
+		case <-ticker.C:
+		}
+		if !m.polling.Load() {
+			continue
+		}
+		changed := m.Probe()
+		state, device := m.State()
+		if !primed {
+			primed = true
+			changed = state != dataCardAbsent
+		}
+		if !changed {
+			continue
+		}
+		if m.notify != nil && state != dataCardNeedsFormat {
+			n := NoticeOptions{Placement: noticeTopLeft}
+			if state == dataCardMounted {
+				n.Icon, n.Title, n.Subtitle = IconCheck, "SD Card Mounted", device
+			} else {
+				n.Title = "SD Card Removed"
+			}
+			m.notify(n)
+		}
+		if m.onChange != nil {
+			m.onChange(state, device)
+		}
+	}
+}
+
+// Close stops the slot watch loop. Safe to call more than once.
+func (m *CardManager) Close() error {
+	m.closeOnce.Do(func() { close(m.stopCh) })
+	m.wg.Wait()
+	return nil
 }
 
 // Cards returns the mounted roots, boot card first.
@@ -417,10 +496,9 @@ func unmountDir(path string) {
 
 // --- Card dialogs ---
 //
-// SD slot transitions arrive from monitor.go (EventSDCardMounted /
-// EventSDCardRemoved / EventSDCardNeedsFormat). The card layer answers them with
-// the format and settings-replica dialogs below; the dialog primitive itself
-// lives in ui.go.
+// The slot watch loop reports data-card transitions; the card layer answers
+// them with the format and settings-replica dialogs below. The dialog
+// primitive itself lives in ui.go.
 
 // raiseFormatPrompt offers to prepare an unusable card. Formatting erases the
 // card, so it always takes an explicit yes.

@@ -4,6 +4,7 @@ package main
 
 import (
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -69,13 +70,21 @@ func TestLowBatterySequence(t *testing.T) {
 	lowBatteryDeadline = 20 * time.Millisecond
 	t.Cleanup(func() { lowBatteryDeadline = old })
 
+	// The countdown fires on its own goroutine, so the consumer hooks and the
+	// test's reads share one mutex.
+	var mu sync.Mutex
 	var banked, notified, poweredOff int
 	var subtitle string
+	snapshot := func() (int, int, int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return banked, notified, poweredOff, subtitle
+	}
 	p := NewPower(PowerDeps{
 		OnMain:          func(fn func()) { fn() },
-		BankState:       func() string { banked++; return "State saved to slot 1. Powering off..." },
-		Notify:          func(o NoticeOptions) { notified++; subtitle = o.Subtitle },
-		PowerOffRequest: func() { poweredOff++ },
+		BankState:       func() string { mu.Lock(); banked++; mu.Unlock(); return "State saved to slot 1. Powering off..." },
+		Notify:          func(o NoticeOptions) { mu.Lock(); notified++; subtitle = o.Subtitle; mu.Unlock() },
+		PowerOffRequest: func() { mu.Lock(); poweredOff++; mu.Unlock() },
 	})
 	defer p.Close()
 
@@ -84,7 +93,7 @@ func TestLowBatterySequence(t *testing.T) {
 	p.battery = BatteryState{Percent: 50}
 	p.mu.Unlock()
 	p.checkLowBattery()
-	if banked != 0 || notified != 0 || p.ShuttingDown() {
+	if b, n, off, _ := snapshot(); b != 0 || n != 0 || off != 0 || p.ShuttingDown() {
 		t.Fatal("healthy battery triggered the low-battery sequence")
 	}
 
@@ -93,7 +102,7 @@ func TestLowBatterySequence(t *testing.T) {
 	p.battery = BatteryState{Percent: 1, Charging: true}
 	p.mu.Unlock()
 	p.checkLowBattery()
-	if banked != 0 || notified != 0 || p.ShuttingDown() {
+	if b, n, off, _ := snapshot(); b != 0 || n != 0 || off != 0 || p.ShuttingDown() {
 		t.Fatal("charging battery triggered the low-battery sequence")
 	}
 
@@ -103,15 +112,16 @@ func TestLowBatterySequence(t *testing.T) {
 	p.battery = BatteryState{Percent: 1}
 	p.mu.Unlock()
 	p.checkLowBattery()
-	if banked != 1 || notified != 1 || subtitle != "State saved to slot 1. Powering off..." {
-		t.Fatalf("low battery: banked=%d notified=%d subtitle=%q", banked, notified, subtitle)
+	b, n, _, sub := snapshot()
+	if b != 1 || n != 1 || sub != "State saved to slot 1. Powering off..." {
+		t.Fatalf("low battery: banked=%d notified=%d subtitle=%q", b, n, sub)
 	}
 	if !p.ShuttingDown() {
 		t.Fatal("low battery did not arm the shutdown gate")
 	}
 	armed := p.lowBatteryAt.Load()
 	p.checkLowBattery()
-	if banked != 1 || notified != 1 || p.lowBatteryAt.Load() != armed {
+	if b, n, _, _ := snapshot(); b != 1 || n != 1 || p.lowBatteryAt.Load() != armed {
 		t.Fatal("armed countdown retriggered")
 	}
 
@@ -119,13 +129,17 @@ func TestLowBatterySequence(t *testing.T) {
 	waitFired := func(count int) {
 		t.Helper()
 		deadline := time.Now().Add(time.Second)
-		for poweredOff <= count && time.Now().Before(deadline) {
+		for {
+			_, _, off, _ := snapshot()
+			if off > count || !time.Now().Before(deadline) {
+				break
+			}
 			time.Sleep(2 * time.Millisecond)
 		}
 	}
 	waitFired(0)
-	if poweredOff != 1 || p.ShuttingDown() {
-		t.Fatalf("deadline fire: poweredOff=%d gate=%v", poweredOff, p.ShuttingDown())
+	if _, _, off, _ := snapshot(); off != 1 || p.ShuttingDown() {
+		t.Fatalf("deadline fire: poweredOff=%d gate=%v", off, p.ShuttingDown())
 	}
 
 	// A still-empty battery rearms and fires again.
@@ -135,8 +149,8 @@ func TestLowBatterySequence(t *testing.T) {
 		t.Fatalf("rearm after fire: %d", armed2)
 	}
 	waitFired(1)
-	if poweredOff != 2 {
-		t.Fatalf("rearmed countdown fired %d times, want 2", poweredOff)
+	if _, _, off, _ := snapshot(); off != 2 {
+		t.Fatalf("rearmed countdown fired %d times, want 2", off)
 	}
 }
 
