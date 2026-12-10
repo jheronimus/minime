@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "image/jpeg"
@@ -103,8 +104,15 @@ var (
 // theme is the single active palette; screens never hardcode colors.
 var theme = lightTheme
 
+// themeVersion increments on every palette switch so retained surfaces (the
+// browser's cached frame) can detect the change and re-render.
+var themeVersion atomic.Uint64
+
 // useTheme switches the active Interface palette.
-func useTheme(t Theme) { theme = t }
+func useTheme(t Theme) {
+	theme = t
+	themeVersion.Add(1)
+}
 
 // interfaceThemes lists the palettes offered by the Interface row, in cycling
 // order. The first entry is the default; persisted names from removed

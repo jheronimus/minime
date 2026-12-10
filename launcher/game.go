@@ -776,6 +776,9 @@ func (s *GameSession) SwapDisk(index int) error {
 
 // Update implements ebiten.Game. Emulation runs on its own goroutine, so the app loop has nothing to advance here.
 func (s *GameSession) Update() error {
+	if s.prof.enabled && s.audioBuf != nil {
+		s.prof.noteAudio(s.audioBuf.Fill())
+	}
 	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
 		return ebiten.Termination
 	}

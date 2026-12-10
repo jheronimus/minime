@@ -217,6 +217,17 @@ func (q *frameQueue) Take() (Frame, bool) {
 	return q.slots[q.held], true
 }
 
+// Bytes reports the total RGBA capacity held by the queue's slots, for the perf report.
+func (q *frameQueue) Bytes() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := 0
+	for i := range q.slots {
+		n += cap(q.slots[i].RGBA)
+	}
+	return n
+}
+
 // Capture returns a private copy of the frame the presenter is showing. Used by the screenshot action, which must not race the producer reusing a slot.
 func (q *frameQueue) Capture() (Frame, bool) {
 	q.mu.Lock()
@@ -290,6 +301,15 @@ func (r *FrameRenderer) Present(screen *ebiten.Image, aspectRatio float64) {
 
 // HasFrame reports whether an upload has happened.
 func (r *FrameRenderer) HasFrame() bool { return r.cachedImage != nil }
+
+// Bytes reports the cached GPU image's pixel storage in bytes, for the perf report.
+func (r *FrameRenderer) Bytes() int {
+	if r.cachedImage == nil {
+		return 0
+	}
+	b := r.cachedImage.Bounds()
+	return b.Dx() * b.Dy() * 4
+}
 
 // Close releases the GPU texture backing the cached frame.
 func (r *FrameRenderer) Close() {
