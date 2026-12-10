@@ -1141,6 +1141,14 @@ func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 
+	if pressed&(1<<DeviceIDJoypadX) != 0 && st.Powered && m.cursor > 0 {
+		net := st.Networks[m.cursor-1]
+		if net.Known || net.Connected {
+			go func() { _ = m.wifi.ForgetNetwork(net.Path) }()
+		}
+		return MenuActionNone
+	}
+
 	if pressed&(1<<DeviceIDJoypadA) != 0 && st.Powered && st.ConnectingPath == "" {
 		net := st.Networks[m.cursor-1]
 		if net.Connected {
@@ -1205,11 +1213,17 @@ func (m *Menu) updateBT(pressed uint32) MenuAction {
 	m.cursor = moveCursor(m.cursor, pressed, totalRows, DeviceIDJoypadUp, DeviceIDJoypadDown)
 
 	if m.cursor == 0 {
-		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
+		if pressed&(1<<DeviceIDJoypadA) != 0 {
 			target := !st.Powered
 			m.persistBluetoothEnabled(target)
 			m.bt.SetPoweredAsync(target)
 		}
+		return MenuActionNone
+	}
+
+	if pressed&(1<<DeviceIDJoypadX) != 0 && st.Powered {
+		dev := st.Devices[m.cursor-1]
+		go func() { _ = m.bt.Unpair(dev.Path) }()
 		return MenuActionNone
 	}
 
@@ -1729,8 +1743,10 @@ func (m *Menu) footerHints() []KeyHint {
 	case menuPageAccounts:
 		return []KeyHint{{"A", "Edit"}, {"B", "Back"}}
 	case menuPageWiFi:
-		return []KeyHint{{"A", "Select"}, {"B", "Back"}}
-	case menuPageBT, menuPageInterface:
+		return []KeyHint{{"A", "Select"}, {"◀▶", "Toggle"}, {"X", "Forget"}, {"B", "Back"}}
+	case menuPageBT:
+		return []KeyHint{{"A", "Select"}, {"X", "Unpair"}, {"B", "Back"}}
+	case menuPageInterface:
 		return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Toggle"}}
 	case menuPageKeyTest:
 		return []KeyHint{{"START+SELECT", "Quit"}}
@@ -1901,21 +1917,22 @@ func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 	start, maxRows := scrollWindow(m.cursor-1, content.Dy()-pitchRow, pitchRow)
 	for i := start; i < len(st.Networks) && i-start < maxRows; i++ {
 		n := st.Networks[i]
-		lock := "[*]"
-		if n.Type == "open" {
-			lock = "[ ]"
+		var icons []IconName
+		if n.Type != "open" {
+			icons = append(icons, IconKey)
 		}
-		right := fmt.Sprintf("%s %ddBm", lock, n.Signal/100)
+		icons = append(icons, signalIcon(n.Signal))
+		right := ""
 		switch {
 		case st.ConnectingPath == n.Path:
 			right = "Connecting..."
 		case n.Connected:
 			right = "Connected"
 		case n.Known:
-			right = "Saved  " + right
+			right = "Saved"
 		}
 		drawRow(screen, rowRect(content, 1+i-start), RowOptions{
-			Label: n.SSID, Value: right, Selected: m.cursor == i+1, OnScrim: true,
+			Label: n.SSID, Value: right, ValueIcons: icons, Selected: m.cursor == i+1, OnScrim: true,
 		})
 	}
 }

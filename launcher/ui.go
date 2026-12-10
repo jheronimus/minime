@@ -13,6 +13,7 @@ import (
 	"image/color"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -698,6 +699,10 @@ const (
 	IconArrowRight         IconName = "arrow-big-right"
 	IconSymbols            IconName = "hash"
 	IconLetters            IconName = "case-sensitive"
+	IconKey                IconName = "key-round"
+	IconSignalLow          IconName = "signal-low"
+	IconSignalMedium       IconName = "signal-medium"
+	IconSignalHigh         IconName = "signal-high"
 )
 
 // batteryIcon picks the status-bar battery glyph for a charge level.
@@ -714,6 +719,19 @@ func batteryIcon(percent int, charging bool) IconName {
 		return IconBatteryMedium
 	default:
 		return IconBatteryFull
+	}
+}
+
+// signalIcon picks the Wi-Fi strength glyph for a dBm*100 reading (iwd
+// reports -6500 for -65 dBm), bucketed into weak/medium/strong.
+func signalIcon(signal int16) IconName {
+	switch {
+	case signal >= -6000:
+		return IconSignalHigh
+	case signal >= -7000:
+		return IconSignalMedium
+	default:
+		return IconSignalLow
 	}
 }
 
@@ -970,17 +988,18 @@ func drawScrimBadge(dst *ebiten.Image, r image.Rectangle, s string) {
 // buttons of prompts and dialogs (mockups 04/06).
 type RowOptions struct {
 	Label       string
-	Icon        IconName // leading glyph before the label
-	Value       string   // right-aligned secondary text
-	Stepper     bool     // ‹ value › around Value
-	Chevron     bool     // value ›
-	Checked     *bool    // radio state drawn before the label
-	Selected    bool     // accent pill fill with onAccent text
-	Destructive bool     // accent label (Quit Game)
-	Filled      bool     // muted pill fill when not selected
-	Centered    bool     // label centered: action button
-	Large       bool     // larger, semibold label
-	OnScrim     bool     // row sits on the full-screen menu backdrop
+	Icon        IconName   // leading glyph before the label
+	Value       string     // right-aligned secondary text
+	ValueIcons  []IconName // glyphs between Value and the right edge, keyed first
+	Stepper     bool       // ‹ value › around Value
+	Chevron     bool       // value ›
+	Checked     *bool      // radio state drawn before the label
+	Selected    bool       // accent pill fill with onAccent text
+	Destructive bool       // accent label (Quit Game)
+	Filled      bool       // muted pill fill when not selected
+	Centered    bool       // label centered: action button
+	Large       bool       // larger, semibold label
+	OnScrim     bool       // row sits on the full-screen menu backdrop
 }
 
 func drawRow(dst *ebiten.Image, r image.Rectangle, o RowOptions) {
@@ -1032,8 +1051,8 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, o RowOptions) {
 	drawText(dst, o.Label, float64(x), float64(vcenterY(r.Min.Y, h, size, weight)),
 		TextOptions{Size: size, Weight: weight, Color: labelColor})
 
+	vx := r.Max.X - padX
 	if o.Value != "" {
-		vx := r.Max.X - padX
 		if o.Stepper || o.Chevron {
 			drawIcon(dst, IconChevronRight, image.Rect(vx-12, rc-6, vx, rc+6), IconOptions{Color: valueColor})
 			vx -= 16
@@ -1044,6 +1063,17 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, o RowOptions) {
 		if o.Stepper {
 			drawIcon(dst, IconChevronLeft, image.Rect(vx-vw-6-12, rc-6, vx-vw-6, rc+6), IconOptions{Color: valueColor})
 		}
+	}
+
+	// Value icons sit left of the value text, or of the right edge when the
+	// row carries no value.
+	ix := vx
+	if o.Value != "" {
+		ix -= int(textWidth(o.Value, textSmall, weightRegular)) + 4
+	}
+	for _, icon := range slices.Backward(o.ValueIcons) {
+		drawIcon(dst, icon, image.Rect(ix-18, rc-9, ix, rc+9), IconOptions{Color: valueColor})
+		ix -= 22
 	}
 }
 
