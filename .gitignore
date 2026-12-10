@@ -57,3 +57,6 @@ local-repo/
 
 # Local upstream code references for study
 reference/
+
+# Built launcher binary
+/launcher/launcher
