@@ -165,6 +165,81 @@ func TestLibrarySetCorePersists(t *testing.T) {
 	}
 }
 
+func TestLibraryCoreOptionsPersistAcrossReconcile(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "roms")
+	game := GameEntry{Root: filepath.Dir(root), System: "gba", Title: "Metroid Fusion"}
+	if err := libraryReconcile(root, []GameEntry{game}); err != nil {
+		t.Fatalf("initial reconcile: %v", err)
+	}
+	if err := libraryUpdate(root, "gba", "Metroid Fusion", func(record *LibraryGame) {
+		record.CoreOptions = map[string]map[string]string{"mgba": {"color": "auto", "region": "pal"}}
+	}); err != nil {
+		t.Fatalf("set options: %v", err)
+	}
+
+	info, err := os.Stat(libraryPath(root))
+	if err != nil {
+		t.Fatalf("stat library: %v", err)
+	}
+	if err := libraryReconcile(root, []GameEntry{game}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	after, err := os.Stat(libraryPath(root))
+	if err != nil {
+		t.Fatalf("stat library: %v", err)
+	}
+	if !info.ModTime().Equal(after.ModTime()) {
+		t.Fatal("reconcile rewrote an unchanged library")
+	}
+
+	record := libraryRecord(root, "gba", "Metroid Fusion")
+	if got := record.CoreOptions["mgba"]["color"]; got != "auto" {
+		t.Fatalf("reconciled game option = %q, want auto", got)
+	}
+	if got := record.CoreOptions["mgba"]["region"]; got != "pal" {
+		t.Fatalf("reconciled game option = %q, want pal", got)
+	}
+}
+
+// TestLibraryUpdateSavesInPlaceMapEdits pins the deep copy in libraryUpdate:
+// promotion deletes keys from the nested map rather than replacing it.
+func TestLibraryUpdateSavesInPlaceMapEdits(t *testing.T) {
+	root := t.TempDir()
+	if err := libraryUpdate(root, "gba", "Game", func(record *LibraryGame) {
+		record.CoreOptions = map[string]map[string]string{"mgba": {"color": "auto", "region": "pal"}}
+	}); err != nil {
+		t.Fatalf("seed options: %v", err)
+	}
+	if err := libraryUpdate(root, "gba", "Game", func(record *LibraryGame) {
+		delete(record.CoreOptions["mgba"], "color")
+	}); err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+
+	options := libraryRecord(root, "gba", "Game").CoreOptions["mgba"]
+	if _, ok := options["color"]; ok {
+		t.Fatal("in-place deletion was not saved")
+	}
+	if got := options["region"]; got != "pal" {
+		t.Fatalf("untouched option = %q, want pal", got)
+	}
+}
+
+func TestLibraryRemoveDropsCoreOptions(t *testing.T) {
+	root := t.TempDir()
+	if err := libraryUpdate(root, "gba", "Game", func(record *LibraryGame) {
+		record.CoreOptions = map[string]map[string]string{"mgba": {"color": "auto"}}
+	}); err != nil {
+		t.Fatalf("set options: %v", err)
+	}
+	if err := libraryRemove(root, "gba", "Game"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if record := libraryRecord(root, "gba", "Game"); record.CoreOptions != nil {
+		t.Fatalf("options survived removal: %+v", record.CoreOptions)
+	}
+}
+
 // gameOptionsFixture builds a card with a two-version GBA game, a fake core
 // directory carrying two GBA cores, and a browser to post results through.
 func gameOptionsFixture(t *testing.T) (*Browser, *gameOptions, string) {

@@ -753,6 +753,20 @@ func nextEmptySlot(slots []SavestateSlot, after int) int {
 	return max(after+1, len(slots))
 }
 
+// previousStateSlot picks the preview after deleting the given slot: the
+// nearest preceding state, else the newest survivor, or -1 when none are left.
+func previousStateSlot(slots []SavestateSlot, deleted int) int {
+	for i := min(deleted-1, len(slots)-1); i >= 0; i-- {
+		if slots[i].Exists {
+			return i
+		}
+	}
+	if newest := newestSavestate(slots); newest != nil {
+		return newest.Slot
+	}
+	return -1
+}
+
 // newestSavestate returns the most recently written existing slot, or nil
 // when the game has no savestates.
 func newestSavestate(slots []SavestateSlot) *SavestateSlot {
@@ -1391,6 +1405,14 @@ func (a *app) loadStateSlot() {
 			Title:     "No Save States",
 			Placement: noticeTopLeft,
 		})
+		return
+	}
+	// Loading discards everything since the state was written, so the shortcut
+	// asks first; the menu hosts the prompt while the game stays paused.
+	if a.menu != nil {
+		a.session.Pause()
+		a.menu.Open(true, a.session.Title())
+		a.menu.PromptLoadState(slot)
 		return
 	}
 	if err := a.pausedForTouch(func() error { return a.session.LoadState(slot) }); err != nil {

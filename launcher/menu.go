@@ -34,6 +34,7 @@ const (
 	menuPageUpdateConfirm
 	menuPageUpdateProgress
 	menuPageGameSettings
+	menuPageEffects
 	menuPageAccounts
 	menuPageInterface
 	menuPageKeyTest
@@ -55,6 +56,9 @@ type Menu struct {
 	// coreOpts exposes the running core's options; nil when no game runs.
 	coreOpts CoreOptionsBackend
 
+	// effects exposes the running session's video effects; nil when no game runs.
+	effects *Effects
+
 	// savestates exposes the running game's savestate slots; nil when no game runs.
 	savestates SavestatesBackend
 
@@ -69,6 +73,7 @@ type Menu struct {
 	ssConfirmSlot   int
 	ssConfirmCursor int
 	ssConfirmResume bool
+	ssConfirmLoad   bool // the prompt restores a state instead of overwriting one
 
 	// accounts powers the Online accounts page; nil until bound.
 	settings *SettingsStore
@@ -107,9 +112,16 @@ type Menu struct {
 	oskReq oskRequest
 	kb     osk
 
-	// Game settings page snapshot, refreshed on entry and after each edit
-	gsItems   []CoreOption
-	gsShownAt time.Time // when the focused option's help text appeared
+	// Game settings page snapshot and its unsaved edits
+	gsItems      []CoreOption
+	gsShownAt    time.Time         // when the focused option's help text appeared
+	gsDraft      map[string]string // staged option changes, key → value
+	gsSavePrompt bool              // the save-scope dialog is up
+	gsSaveCursor int               // 0 = this game, 1 = always
+
+	// Effects page snapshot, refreshed on entry and after each edit
+	fxItems   []CoreOption
+	fxShownAt time.Time
 
 	// discs exposes the running core's disc tray; nil when no game runs.
 	discs DiscsBackend
@@ -119,16 +131,22 @@ type Menu struct {
 }
 
 // CoreOptionsBackend exposes the running core's options to the menu. It is
-// implemented by GameSession and nil while no game is running.
+// implemented by GameSession and nil while no game is running. The page edits
+// a local draft; ApplyOptions is the only call that reaches the core, so
+// abandoning an edit never changes the running game.
 type CoreOptionsBackend interface {
 	Options() []CoreOption
-	SetOption(key, value string)
-	ResetOption(key string)
+	ApplyOptions(values map[string]string, scope CoreOptionScope) error
 }
 
 // SetCoreOptions binds (or clears) the running core's options backend.
 func (m *Menu) SetCoreOptions(b CoreOptionsBackend) {
 	m.coreOpts = b
+}
+
+// SetEffects binds (or clears) the running session's video effects.
+func (m *Menu) SetEffects(e *Effects) {
+	m.effects = e
 }
 
 // SavestatesBackend exposes the running game's savestate slots to the menu. It
@@ -267,6 +285,10 @@ func (m *Menu) Close() {
 	if m.page == menuPageBT && m.bt != nil {
 		m.bt.StopDiscoveryAsync()
 	}
+	// Leaving the menu drops staged option edits: the running core only ever
+	// receives values the user explicitly saved.
+	m.gsDraft = nil
+	m.gsSavePrompt = false
 	m.open = false
 	m.repeater.reset(0)
 }
@@ -404,6 +426,8 @@ func (m *Menu) Update() MenuAction {
 		return MenuActionNone // install in flight: input locked until reboot
 	case menuPageGameSettings:
 		return m.updateGameSettings(pressed)
+	case menuPageEffects:
+		return m.updateEffects(pressed)
 	case menuPageAccounts:
 		return m.updateAccounts(pressed)
 	case menuPageInterface:
@@ -495,8 +519,8 @@ func (m *Menu) optionsItems() []mainItem {
 	return []mainItem{
 		{id: mainItemWiFi, label: "Wi-Fi", value: m.wifiValue()},
 		{id: mainItemBT, label: "Bluetooth", value: m.bluetoothValue()},
-		{id: mainItemGameSettings, label: "Core Options"},
-		{id: mainItemVideo, label: "Video Options"},
+		{id: mainItemGameSettings, label: "Emulation"},
+		{id: mainItemVideo, label: "Effects"},
 	}
 }
 
@@ -649,15 +673,6 @@ func (m *Menu) drawInterface(screen *ebiten.Image, w, h int) {
 	drawRow(screen, rowRect(content, 1), RowOptions{Label: "Interface Sounds", Value: soundsVal, Stepper: true, Selected: m.cursor == 1, OnScrim: true})
 }
 
-// showStub raises the "Not implemented yet" toast for a placeholder feature.
-func (m *Menu) showStub(feature string) {
-	m.osd.show(NoticeOptions{
-		Title:     "Not implemented yet",
-		Subtitle:  feature,
-		Placement: noticeBottomCenter,
-	})
-}
-
 func (m *Menu) updateMain(pressed uint32) MenuAction {
 	if m.isBusy() {
 		return MenuActionNone
@@ -719,7 +734,8 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 			m.sfx.PlayEnter()
 			m.enterOptions()
 		case mainItemVideo:
-			m.showStub("Video Options")
+			m.sfx.PlayEnter()
+			m.enterEffects()
 		case mainItemGameSettings:
 			m.sfx.PlayEnter()
 			m.enterGameSettings()
@@ -791,7 +807,8 @@ func (m *Menu) updateOptions(pressed uint32) MenuAction {
 		m.sfx.PlayEnter()
 		m.enterGameSettings()
 	case mainItemVideo:
-		m.showStub("Video Options")
+		m.sfx.PlayEnter()
+		m.enterEffects()
 	}
 	return MenuActionNone
 }
@@ -888,13 +905,20 @@ func (m *Menu) saveState(slot int) {
 	m.ssSlot = slot
 }
 
-// requestOverwrite raises the overwrite confirmation for an occupied slot.
-// resumeAfter is set when the prompt came from a shortcut outside the menu.
-func (m *Menu) requestOverwrite(slot int, resumeAfter bool) {
+// requestConfirm raises the savestate confirmation dialog. load selects the
+// load warning over the overwrite one; resumeAfter is set when the prompt came
+// from a shortcut outside the menu.
+func (m *Menu) requestConfirm(slot int, load, resumeAfter bool) {
 	m.ssConfirmSlot = slot
 	m.ssConfirmCursor = 0
 	m.ssConfirmResume = resumeAfter
+	m.ssConfirmLoad = load
 	m.sfx.PlayNav()
+}
+
+// requestOverwrite raises the overwrite confirmation for an occupied slot.
+func (m *Menu) requestOverwrite(slot int, resumeAfter bool) {
+	m.requestConfirm(slot, false, resumeAfter)
 }
 
 // PromptOverwriteSave asks whether to overwrite an occupied slot, resuming the
@@ -902,6 +926,13 @@ func (m *Menu) requestOverwrite(slot int, resumeAfter bool) {
 // the menu is opened solely to host the confirmation.
 func (m *Menu) PromptOverwriteSave(slot int) {
 	m.requestOverwrite(slot, true)
+}
+
+// PromptLoadState asks whether to restore a slot, warning that the current
+// progress is lost, and resumes the game once the prompt is answered. Used by
+// the shortcut load action.
+func (m *Menu) PromptLoadState(slot int) {
+	m.requestConfirm(slot, true, true)
 }
 
 // updateSaveConfirm routes the overwrite dialog: A overwrites, B cancels.
@@ -919,10 +950,20 @@ func (m *Menu) updateSaveConfirm(pressed uint32) MenuAction {
 	}
 
 	slot := m.ssConfirmSlot
+	load := m.ssConfirmLoad
 	resume := m.ssConfirmResume
 	m.ssConfirmSlot = -1
+	m.ssConfirmLoad = false
 	if confirmed {
-		m.saveState(slot)
+		if load {
+			if !m.restoreState(slot) {
+				// Keep the menu up so the failure is readable; the game stays
+				// paused until the player leaves.
+				return MenuActionNone
+			}
+		} else {
+			m.saveState(slot)
+		}
 	} else {
 		m.sfx.PlayBack()
 	}
@@ -933,7 +974,9 @@ func (m *Menu) updateSaveConfirm(pressed uint32) MenuAction {
 	return MenuActionNone
 }
 
-// deleteState removes the given savestate slot and refreshes the strip.
+// deleteState removes the given savestate slot and refreshes the strip. The
+// preview falls back to the preceding slot (or the newest survivor), so it
+// never lands on the hole the delete just left.
 func (m *Menu) deleteState(slot int) {
 	if slot < 0 || slot >= len(m.ssSlots) || !m.ssSlots[slot].Exists {
 		m.setStatus("No save to delete")
@@ -945,6 +988,20 @@ func (m *Menu) deleteState(slot int) {
 		m.setStatus(fmt.Sprintf("Deleted slot %d", slot+1))
 	}
 	m.refreshSavestates()
+	m.ssSlot = previousStateSlot(m.ssSlots, slot)
+}
+
+// restoreState loads a confirmed slot, reporting failures in the menu.
+func (m *Menu) restoreState(slot int) bool {
+	if m.savestates == nil {
+		m.setStatus("Save states unavailable")
+		return false
+	}
+	if err := m.savestates.LoadState(slot); err != nil {
+		m.setStatus("Load failed: " + err.Error())
+		return false
+	}
+	return true
 }
 
 // --- Online Accounts ---
@@ -1272,16 +1329,30 @@ func (m *Menu) enterGameSettings() {
 		return
 	}
 	m.gsItems = items
+	m.gsDraft = nil
+	m.gsSavePrompt = false
+	m.gsSaveCursor = 0
 	m.enterPage(menuPageGameSettings)
 	m.gsShownAt = time.Now()
 }
 
+// updateGameSettings edits a local draft. Values only reach the running core
+// when the user saves them from the scope prompt.
 func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
+	if m.gsSavePrompt {
+		return m.updateSaveScope(pressed)
+	}
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		if len(m.gsDraft) > 0 {
+			m.gsSavePrompt = true
+			m.gsSaveCursor = 0
+			m.sfx.PlayEnter()
+			return MenuActionNone
+		}
 		m.backToParent()
 		return MenuActionNone
 	}
-	if len(m.gsItems) == 0 {
+	if len(m.gsItems) == 0 || m.coreOpts == nil {
 		return MenuActionNone
 	}
 	m.cursor = min(m.cursor, len(m.gsItems)-1)
@@ -1293,8 +1364,9 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
 
 	opt := m.gsItems[m.cursor]
 	if pressed&(1<<DeviceIDJoypadX) != 0 {
-		m.coreOpts.ResetOption(opt.Key)
-		m.refreshGameSettings()
+		if opt.Value != opt.Default {
+			m.setDraftOption(m.cursor, opt.Default)
+		}
 		return MenuActionNone
 	}
 	if pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight|1<<DeviceIDJoypadA) != 0 && len(opt.Choices) > 1 {
@@ -1303,8 +1375,105 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
 			dir = -1
 		}
 		if next := cycleChoice(opt.Choices, opt.Value, dir); next != opt.Value {
-			m.coreOpts.SetOption(opt.Key, next)
-			m.refreshGameSettings()
+			m.setDraftOption(m.cursor, next)
+		}
+	}
+	return MenuActionNone
+}
+
+// setDraftOption stages one value without touching the running core.
+func (m *Menu) setDraftOption(index int, value string) {
+	if index < 0 || index >= len(m.gsItems) {
+		return
+	}
+	if m.gsDraft == nil {
+		m.gsDraft = make(map[string]string)
+	}
+	m.gsDraft[m.gsItems[index].Key] = value
+	m.gsItems[index].Value = value
+}
+
+// updateSaveScope routes the save-scope dialog: A saves, B returns to the
+// option list, X discards the staged changes.
+func (m *Menu) updateSaveScope(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
+		m.gsSaveCursor = 1 - m.gsSaveCursor
+		m.sfx.PlayNav()
+		return MenuActionNone
+	}
+	switch {
+	case pressed&(1<<DeviceIDJoypadX) != 0:
+		m.gsDraft = nil
+		m.gsSavePrompt = false
+		m.sfx.PlayBack()
+		m.backToParent()
+		m.setStatus("Changes discarded")
+	case pressed&(1<<DeviceIDJoypadB) != 0:
+		m.gsSavePrompt = false
+		m.sfx.PlayBack()
+	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
+		scope := CoreOptionsForGame
+		status := "Saved for this game"
+		if m.gsSaveCursor == 1 {
+			scope = CoreOptionsForCore
+			status = "Saved for this core"
+		}
+		if err := m.coreOpts.ApplyOptions(m.gsDraft, scope); err != nil {
+			m.setStatus("Save failed: " + err.Error())
+			return MenuActionNone
+		}
+		m.gsDraft = nil
+		m.gsSavePrompt = false
+		m.sfx.PlayEnter()
+		m.backToParent()
+		m.setStatus(status)
+	}
+	return MenuActionNone
+}
+
+// enterEffects snapshots the running session's video effects page.
+func (m *Menu) enterEffects() {
+	if m.effects == nil {
+		m.setStatus("No effects available")
+		return
+	}
+	items := m.effects.Options()
+	if len(items) == 0 {
+		m.setStatus("No effects available")
+		return
+	}
+	m.fxItems = items
+	m.enterPage(menuPageEffects)
+	m.fxShownAt = time.Now()
+}
+
+func (m *Menu) updateEffects(pressed uint32) MenuAction {
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.backToParent()
+		return MenuActionNone
+	}
+	if len(m.fxItems) == 0 || m.effects == nil {
+		return MenuActionNone
+	}
+	m.cursor = min(m.cursor, len(m.fxItems)-1)
+	prev := m.cursor
+	m.cursor = moveCursor(m.cursor, pressed, len(m.fxItems), DeviceIDJoypadUp, DeviceIDJoypadDown)
+	if m.cursor != prev {
+		m.fxShownAt = time.Now() // restart the help scroll for the new option
+	}
+
+	opt := m.fxItems[m.cursor]
+	if pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight|1<<DeviceIDJoypadA) != 0 && len(opt.Choices) > 1 {
+		dir := 1
+		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+			dir = -1
+		}
+		if next := cycleChoice(opt.Choices, opt.Value, dir); next != opt.Value {
+			m.effects.SetOption(opt.Key, next)
+			// The row set changes with the mode (Scale Factor only exists for
+			// Native, Bezel only when art exists), so rebuild the snapshot.
+			m.fxItems = m.effects.Options()
+			m.cursor = min(m.cursor, max(0, len(m.fxItems)-1))
 		}
 	}
 	return MenuActionNone
@@ -1387,15 +1556,6 @@ func (m *Menu) drawDisks(screen *ebiten.Image, w, h int) {
 			Label: fmt.Sprintf("Disc %d", i+1), Value: value, Checked: &on, Selected: m.cursor == i, OnScrim: true,
 		})
 	}
-}
-
-// refreshGameSettings re-snapshots the options after an edit, keeping the cursor.
-func (m *Menu) refreshGameSettings() {
-	if m.coreOpts == nil {
-		return
-	}
-	m.gsItems = m.coreOpts.Options()
-	m.cursor = min(m.cursor, max(0, len(m.gsItems)-1))
 }
 
 // cycleChoice returns the choice after (dir 1) or before (dir -1) the current
@@ -1495,6 +1655,8 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		m.drawOSK(screen, w, h)
 	case menuPageGameSettings:
 		m.drawGameSettings(screen, w, h)
+	case menuPageEffects:
+		m.drawEffects(screen, w, h)
 	case menuPageAccounts:
 		m.drawAccounts(screen, w, h)
 	case menuPageInterface:
@@ -1534,7 +1696,9 @@ func (m *Menu) cardTitle() string {
 	case menuPageUpdateProgress:
 		return "Updating System"
 	case menuPageGameSettings:
-		return "Core Options"
+		return "Emulation"
+	case menuPageEffects:
+		return "Effects"
 	case menuPageAccounts:
 		return "Online Accounts"
 	case menuPageInterface:
@@ -1552,11 +1716,16 @@ func (m *Menu) footerHints() []KeyHint {
 	if m.ssConfirmSlot >= 0 {
 		return []KeyHint{{"A", "Select"}, {"B", "Cancel"}}
 	}
+	if m.gsSavePrompt {
+		return []KeyHint{{"A", "Save"}, {"B", "Back"}, {"X", "Discard"}}
+	}
 	switch m.page {
 	case menuPageOSK:
 		return []KeyHint{{"A", "Type"}, {"B", "Cancel"}}
 	case menuPageGameSettings:
 		return []KeyHint{{"◀▶", "Change"}, {"X", "Default"}, {"B", "Back"}}
+	case menuPageEffects:
+		return []KeyHint{{"◀▶", "Change"}, {"B", "Back"}}
 	case menuPageAccounts:
 		return []KeyHint{{"A", "Edit"}, {"B", "Back"}}
 	case menuPageWiFi:
@@ -1678,11 +1847,11 @@ func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle, sa
 	)
 	r := image.Rect(content.Max.X-thumbW, content.Min.Y, content.Max.X, content.Min.Y+thumbH)
 
-	if !save && len(m.ssSlots) == 0 {
+	if m.ssSlot < 0 || (!save && len(m.ssSlots) == 0) {
 		drawThumbnail(screen, r, ThumbnailOptions{Emblem: true, Title: "No saves found", Focused: true})
 		return
 	}
-	if m.ssSlot < 0 || m.ssSlot >= m.slotCount(save) {
+	if m.ssSlot >= m.slotCount(save) {
 		return
 	}
 
@@ -1807,13 +1976,21 @@ func (m *Menu) drawOSK(screen *ebiten.Image, w, h int) {
 	m.kb.draw(screen, r, m.oskReq.masked)
 }
 
-// drawSaveConfirm asks whether an occupied savestate slot may be overwritten.
+// drawSaveConfirm confirms overwriting an occupied slot or loading a state.
 func (m *Menu) drawSaveConfirm(screen *ebiten.Image) {
 	d := dialog{
 		Title:    "Overwrite Save?",
 		Body:     fmt.Sprintf("Slot %d already has a save state.", m.ssConfirmSlot+1),
 		Actions:  []string{"Overwrite", "Cancel"},
 		Selected: m.ssConfirmCursor,
+	}
+	if m.ssConfirmLoad {
+		d = dialog{
+			Title:    "Load Save State?",
+			Body:     fmt.Sprintf("Slot %d will replace the current game.\nProgress since it was saved will be lost.", m.ssConfirmSlot+1),
+			Actions:  []string{"Load", "Cancel"},
+			Selected: m.ssConfirmCursor,
+		}
 	}
 	d.draw(screen)
 }
@@ -1864,19 +2041,36 @@ func (m *Menu) drawUpdateProgress(screen *ebiten.Image, w, h int) {
 }
 
 func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
+	m.drawChoicePage(screen, w, h, m.gsItems, m.gsShownAt, "No core options")
+	if m.gsSavePrompt {
+		d := dialog{
+			Title:    "Save Settings",
+			Body:     "Apply these settings to this game only, or always for this core?\nAlways applies to every game and system using this emulator.",
+			Actions:  []string{"This Game", "Always"},
+			Selected: m.gsSaveCursor,
+		}
+		d.draw(screen)
+	}
+}
+
+func (m *Menu) drawEffects(screen *ebiten.Image, w, h int) {
+	m.drawChoicePage(screen, w, h, m.fxItems, m.fxShownAt, "No effects available")
+}
+
+// drawChoicePage renders a scrolling option list with the focused option's
+// help text in the bottom band. Core options and Effects share the shape.
+func (m *Menu) drawChoicePage(screen *ebiten.Image, w, h int, items []CoreOption, shownAt time.Time, empty string) {
 	content := m.drawScreen(screen, w, h)
-	if len(m.gsItems) == 0 {
-		drawText(screen, "No core options", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
+	if len(items) == 0 {
+		drawText(screen, empty, float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
 			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	// The focused option's help text keeps the bottom band; the list scrolls in
-	// the space above it.
 	help := image.Rect(content.Min.X, content.Max.Y-46, content.Max.X, content.Max.Y)
 	list := image.Rect(content.Min.X, content.Min.Y, content.Max.X, help.Min.Y-8)
 	start, maxRows := scrollWindow(m.cursor, list.Dy(), pitchRow)
-	for i := start; i < len(m.gsItems) && i-start < maxRows; i++ {
-		opt := m.gsItems[i]
+	for i := start; i < len(items) && i-start < maxRows; i++ {
+		opt := items[i]
 		value := choiceLabel(opt, opt.Value)
 		if opt.Value != opt.Default {
 			value += " *"
@@ -1885,21 +2079,21 @@ func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
 			Label: opt.Label, Value: value, Selected: m.cursor == i, OnScrim: true,
 		})
 	}
-	m.drawOptionHelp(screen, help)
+	m.drawOptionHelp(screen, help, items, shownAt)
 }
 
 // drawOptionHelp shows the focused option's description in the band below the
-// list, scrolling a line at a time so long core help strings can be read
-// without leaving the page.
-func (m *Menu) drawOptionHelp(screen *ebiten.Image, r image.Rectangle) {
-	if m.cursor < 0 || m.cursor >= len(m.gsItems) {
+// list, scrolling a line at a time so long help strings can be read without
+// leaving the page.
+func (m *Menu) drawOptionHelp(screen *ebiten.Image, r image.Rectangle, items []CoreOption, shownAt time.Time) {
+	if m.cursor < 0 || m.cursor >= len(items) {
 		return
 	}
-	desc := m.gsItems[m.cursor].Description
+	desc := items[m.cursor].Description
 	if desc == "" || r.Dy() < 16 {
 		return
 	}
-	drawAutoScrollText(screen, r, desc, time.Since(m.gsShownAt), AutoScrollOptions{Color: theme.menuTextMuted})
+	drawAutoScrollText(screen, r, desc, time.Since(shownAt), AutoScrollOptions{Color: theme.menuTextMuted})
 }
 
 // choiceLabel returns the display label of the active value, falling back to

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,35 @@ type LibraryGame struct {
 	Version      string       `json:"version,omitempty"` // chosen ROM, relative to roms/<system>
 	Core         string       `json:"core,omitempty"`    // chosen libretro core, overriding the system default
 	ScrapeStatus ScrapeStatus `json:"scrape_status"`
+
+	// CoreOptions holds this game's core option overrides, keyed by core name.
+	// Core settings saved for every game live in settings.json instead.
+	CoreOptions map[string]map[string]string `json:"core_options,omitempty"`
+}
+
+// clone returns a copy whose CoreOptions maps are independent of g's. The
+// library compares records before and after an edit to skip no-op writes, and
+// a shallow copy would share the nested maps being mutated.
+func (g LibraryGame) clone() LibraryGame {
+	c := g
+	if g.CoreOptions != nil {
+		c.CoreOptions = make(map[string]map[string]string, len(g.CoreOptions))
+		for core, options := range g.CoreOptions {
+			c.CoreOptions[core] = maps.Clone(options)
+		}
+	}
+	return c
+}
+
+// libraryGameEqual reports whether two records carry the same data. LibraryGame
+// is no longer comparable because CoreOptions holds maps.
+func libraryGameEqual(a, b LibraryGame) bool {
+	return a.System == b.System &&
+		a.Title == b.Title &&
+		a.Version == b.Version &&
+		a.Core == b.Core &&
+		a.ScrapeStatus == b.ScrapeStatus &&
+		maps.EqualFunc(a.CoreOptions, b.CoreOptions, maps.Equal)
 }
 
 // Library is one card's game library, stored as library.json beside the ROM
@@ -138,9 +168,9 @@ func libraryUpdate(romsDir, system, title string, fn func(*LibraryGame)) error {
 	} else {
 		record = LibraryGame{System: system, Title: title, ScrapeStatus: ScrapeStatusPending}
 	}
-	before := record
+	before := record.clone()
 	fn(&record)
-	if record == before {
+	if libraryGameEqual(record, before) {
 		return nil
 	}
 	if idx >= 0 {
@@ -245,7 +275,7 @@ func libraryReconcile(romsDir string, games []GameEntry) error {
 		}
 		return strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title))
 	})
-	if slices.Equal(lib.Games, current) {
+	if slices.EqualFunc(lib.Games, current, libraryGameEqual) {
 		return nil
 	}
 	lib.Games = current

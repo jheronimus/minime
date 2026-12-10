@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -29,8 +30,10 @@ type SessionConfig struct {
 	CorePath  string
 	ROMPath   string
 	Title     string
+	System    string // system folder, used to pick bezel artwork
 	SystemDir string
 	SaveDir   string
+	RomsDir   string // card's roms/ folder; game-scoped settings live in its library
 	Video     *Video
 	Input     *InputService
 	Audio     *Audio
@@ -45,6 +48,7 @@ type GameSession struct {
 	video        *Video
 	input        *InputService
 	renderer     FrameRenderer
+	effects      *Effects
 	frame        *FrameController
 
 	audio       *Audio
@@ -53,9 +57,12 @@ type GameSession struct {
 	videoConv   VideoConverter
 	prof        *frameProfiler
 
-	fps     float64
-	saveDir string
-	tempDir string
+	fps       float64
+	saveDir   string
+	tempDir   string
+	system    string // roms/ folder name
+	gameTitle string // clean title, the identity that joins all versions
+	romsDir   string
 
 	// The core runs on its own goroutine and hands finished frames to the app
 	// loop through frames; aspect is published for the presenter because the
@@ -168,10 +175,6 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		displayTitle = parseBaseTitle(filepath.Base(cfg.ROMPath))
 	}
 	coreID := coreName(cfg.CorePath)
-	var persistedOptions map[string]string
-	if cfg.Settings != nil {
-		persistedOptions = cfg.Settings.Snapshot().CoreOptions[coreID]
-	}
 	s := &GameSession{
 		title:            title,
 		displayTitle:     displayTitle,
@@ -182,10 +185,13 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		audioBuf:         NewAudioBuffer(),
 		saveDir:          cfg.SaveDir,
 		tempDir:          tempDir,
+		system:           cfg.System,
+		gameTitle:        displayTitle,
+		romsDir:          cfg.RomsDir,
 		coreName:         coreID,
 		settings:         cfg.Settings,
 		coreOptions:      make(map[string]string),
-		persistedOptions: persistedOptions,
+		persistedOptions: persistedCoreOptions(cfg.Settings, cfg.RomsDir, cfg.System, displayTitle, coreID),
 		prof:             newFrameProfiler(),
 		frames:           newFrameQueue(),
 	}
@@ -404,6 +410,17 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 
 	s.renderer.prof = s.prof
 
+	panelW, panelH := defaultWidth, defaultHeight
+	// Bezel art belongs to the handheld panel. A hotplug re-execs the launcher,
+	// so the HDMI state captured here stays valid for the whole session.
+	internal := true
+	if cfg.Video != nil {
+		panelW, panelH = cfg.Video.PanelSize()
+		internal = !cfg.Video.HDMI()
+	}
+	s.effects = NewEffects(cfg.Settings, cfg.System, panelW, panelH, internal)
+	s.renderer.effects = s.effects
+
 	s.frame = NewFrameController(FrameConfig{
 		Core:     core,
 		Input:    cfg.Input,
@@ -443,6 +460,9 @@ func (s *GameSession) Run() error {
 	}
 	return nil
 }
+
+// Effects exposes the session's video effects to the menu.
+func (s *GameSession) Effects() *Effects { return s.effects }
 
 // Title returns the clean display title of the running ROM.
 func (s *GameSession) Title() string {
@@ -606,18 +626,95 @@ func (s *GameSession) optionValue(key, def string) string {
 	return def
 }
 
-// SetOption applies an option change to the running core and persists it for
-// this core. Unknown keys are ignored.
-func (s *GameSession) SetOption(key, value string) {
-	if _, known := s.coreOptions[key]; !known {
-		return
+// CoreOptionScope selects where a saved core-option change is persisted.
+type CoreOptionScope int
+
+const (
+	// CoreOptionsForGame applies the change to this game only, across all of
+	// its versions. It lives in the card's library.json.
+	CoreOptionsForGame CoreOptionScope = iota
+	// CoreOptionsForCore applies the change to every game using this core,
+	// regardless of system. It lives in settings.json.
+	CoreOptionsForCore
+)
+
+// persistedCoreOptions merges the overrides that apply when this game's core
+// declares its options: per-core settings first, then this game's overrides on
+// top. The game identity is the clean title, so every version resolves to the
+// same record.
+func persistedCoreOptions(settings *SettingsStore, romsDir, system, title, coreID string) map[string]string {
+	merged := make(map[string]string)
+	if settings != nil {
+		maps.Copy(merged, settings.Snapshot().CoreOptions[coreID])
 	}
-	s.coreOptions[key] = value
+	if romsDir != "" && title != "" {
+		if lib, err := loadLibrary(romsDir); err == nil {
+			if record, ok := lib.game(system, title); ok {
+				maps.Copy(merged, record.CoreOptions[coreID])
+			}
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
+// ApplyOptions persists the staged changes at the chosen scope and then hands
+// them to the running core. Nothing reaches the core before this call: the
+// Emulation page edits a draft, so an abandoned edit is simply dropped.
+// Unknown keys are ignored.
+func (s *GameSession) ApplyOptions(values map[string]string, scope CoreOptionScope) error {
+	changed := make(map[string]string, len(values))
+	for key, value := range values {
+		if _, known := s.coreOptions[key]; known {
+			changed[key] = value
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+
+	switch scope {
+	case CoreOptionsForGame:
+		if err := s.persistGameOptions(changed); err != nil {
+			return err
+		}
+	case CoreOptionsForCore:
+		if err := s.persistCoreOptions(changed); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown core option scope %d", scope)
+	}
+
+	maps.Copy(s.coreOptions, changed)
 	s.optionsChanged = true
-	if s.persistedOptions == nil {
-		s.persistedOptions = make(map[string]string)
+	return nil
+}
+
+// persistGameOptions stores overrides in the game's library record.
+func (s *GameSession) persistGameOptions(values map[string]string) error {
+	if s.romsDir == "" || s.gameTitle == "" {
+		return errors.New("no game library to store settings in")
 	}
-	s.persistedOptions[key] = value
+	return libraryUpdate(s.romsDir, s.system, s.gameTitle, func(record *LibraryGame) {
+		if record.CoreOptions == nil {
+			record.CoreOptions = make(map[string]map[string]string)
+		}
+		options := record.CoreOptions[s.coreName]
+		if options == nil {
+			options = make(map[string]string)
+			record.CoreOptions[s.coreName] = options
+		}
+		maps.Copy(options, values)
+	})
+}
+
+// persistCoreOptions stores overrides in settings.json and removes the same
+// keys from this game's record, so an earlier game-only choice cannot shadow
+// the new always-on value.
+func (s *GameSession) persistCoreOptions(values map[string]string) error {
 	if s.settings != nil {
 		if err := s.settings.Update(func(cfg *Settings) {
 			if cfg.CoreOptions == nil {
@@ -628,36 +725,29 @@ func (s *GameSession) SetOption(key, value string) {
 				overrides = make(map[string]string)
 				cfg.CoreOptions[s.coreName] = overrides
 			}
-			overrides[key] = value
+			maps.Copy(overrides, values)
 		}); err != nil {
-			fmt.Fprintf(os.Stderr, "settings: persist core option %s/%s: %v\n", s.coreName, key, err)
+			return fmt.Errorf("persist core options: %w", err)
 		}
 	}
-}
-
-// ResetOption restores an option's default and clears its persisted override.
-// Unknown keys are ignored.
-func (s *GameSession) ResetOption(key string) {
-	if _, known := s.coreOptions[key]; !known {
-		return
+	if s.romsDir == "" || s.gameTitle == "" {
+		return nil
 	}
-	for _, def := range s.optionDefs {
-		if def.Key == key {
-			s.coreOptions[key] = def.Default
-			s.optionsChanged = true
-			break
+	return libraryUpdate(s.romsDir, s.system, s.gameTitle, func(record *LibraryGame) {
+		options := record.CoreOptions[s.coreName]
+		if options == nil {
+			return
 		}
-	}
-	delete(s.persistedOptions, key)
-	if s.settings != nil {
-		if err := s.settings.Update(func(cfg *Settings) {
-			if overrides := cfg.CoreOptions[s.coreName]; overrides != nil {
-				delete(overrides, key)
-			}
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "settings: reset core option %s/%s: %v\n", s.coreName, key, err)
+		for key := range values {
+			delete(options, key)
 		}
-	}
+		if len(options) == 0 {
+			delete(record.CoreOptions, s.coreName)
+		}
+		if len(record.CoreOptions) == 0 {
+			record.CoreOptions = nil
+		}
+	})
 }
 
 // --- DiscsBackend, consumed by the menu ---
@@ -758,6 +848,9 @@ func (s *GameSession) Close() error {
 		s.audioPlayer.PauseAndStopReading()
 	}
 	s.renderer.Close()
+	if s.effects != nil {
+		s.effects.Close()
+	}
 	if s.core != nil {
 		s.core.UnloadGame()
 		s.core.Deinit()
