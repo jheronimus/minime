@@ -57,6 +57,7 @@ type WiFiBackend interface {
 	ScanAsync()
 	PrewarmScan()
 	Connect(net WiFiNetwork, passphrase string) error
+	ForgetNetwork(path dbus.ObjectPath) error
 	DropNetwork(path dbus.ObjectPath)
 	Close() error
 }
@@ -138,16 +139,17 @@ func diffBluetoothDevices(old, next []BluetoothDevice) (added, removed []Bluetoo
 // --- Linux iwd D-Bus client ---
 
 const (
-	iwdService      = "net.connman.iwd"
-	iwdAgentMgrPath = "/net/connman/iwd"
-	iwdAgentPath    = dbus.ObjectPath("/org/minime/iwd_agent")
-	iwdDeviceIface  = "net.connman.iwd.Device"
-	iwdStationIface = "net.connman.iwd.Station"
-	iwdNetworkIface = "net.connman.iwd.Network"
-	iwdAgentIface   = "net.connman.iwd.Agent"
-	iwdAgentMgr     = "net.connman.iwd.AgentManager"
-	dbusPropsIface  = "org.freedesktop.DBus.Properties"
-	dbusObjMgrIface = "org.freedesktop.DBus.ObjectManager"
+	iwdService           = "net.connman.iwd"
+	iwdAgentMgrPath      = "/net/connman/iwd"
+	iwdAgentPath         = dbus.ObjectPath("/org/minime/iwd_agent")
+	iwdDeviceIface       = "net.connman.iwd.Device"
+	iwdStationIface      = "net.connman.iwd.Station"
+	iwdNetworkIface      = "net.connman.iwd.Network"
+	iwdKnownNetworkIface = "net.connman.iwd.KnownNetwork"
+	iwdAgentIface        = "net.connman.iwd.Agent"
+	iwdAgentMgr          = "net.connman.iwd.AgentManager"
+	dbusPropsIface       = "org.freedesktop.DBus.Properties"
+	dbusObjMgrIface      = "org.freedesktop.DBus.ObjectManager"
 )
 
 type iwdOrderedNetwork struct {
@@ -386,6 +388,29 @@ func (c *iwdClient) DropNetwork(path dbus.ObjectPath) {
 	c.mu.Unlock()
 }
 
+// ForgetNetwork removes the network's known-network profile from iwd; iwd
+// disconnects it first if it is the active connection.
+func (c *iwdClient) ForgetNetwork(path dbus.ObjectPath) error {
+	c.mu.RLock()
+	conn := c.conn
+	c.mu.RUnlock()
+	if conn == nil || path == "" {
+		return nil
+	}
+
+	obj := conn.Object(iwdService, path)
+	var known dbus.ObjectPath
+	if err := iwdCall(obj, dbusPropsIface+".Get", 0, iwdNetworkIface, "KnownNetwork").Store(&known); err != nil {
+		return err
+	}
+	if err := iwdCall(conn.Object(iwdService, known), iwdKnownNetworkIface+".Forget", 0).Err; err != nil {
+		return err
+	}
+	c.DropNetwork(path)
+	c.refreshObjects()
+	return nil
+}
+
 func (c *iwdClient) Close() error {
 	c.closeOnce.Do(func() {
 		close(c.stopCh)
@@ -599,6 +624,21 @@ func (s *stubWiFi) DropNetwork(path dbus.ObjectPath) {
 	s.mu.Unlock()
 }
 
+func (s *stubWiFi) ForgetNetwork(path dbus.ObjectPath) error {
+	s.mu.Lock()
+	for i := range s.state.Networks {
+		if s.state.Networks[i].Path == path {
+			s.state.Networks[i].Known = false
+			if s.state.Networks[i].Connected {
+				s.state.Networks[i].Connected = false
+				s.state.ConnectedSSID = ""
+			}
+		}
+	}
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *stubWiFi) Close() error { return nil }
 
 // BluetoothKind classifies supported Bluetooth peripherals.
@@ -652,6 +692,7 @@ type BluetoothBackend interface {
 	StopDiscoveryAsync()
 	Connect(path dbus.ObjectPath) error
 	Disconnect(path dbus.ObjectPath) error
+	Unpair(path dbus.ObjectPath) error
 	DropDevice(path dbus.ObjectPath)
 	Close() error
 }
@@ -917,6 +958,24 @@ func (c *bluezClient) DropDevice(path dbus.ObjectPath) {
 		return d.Path == path
 	})
 	c.mu.Unlock()
+}
+
+// Unpair removes the device from the adapter; BlueZ disconnects it first if
+// it is connected.
+func (c *bluezClient) Unpair(path dbus.ObjectPath) error {
+	c.mu.RLock()
+	conn := c.conn
+	adapter := c.adapterPath
+	c.mu.RUnlock()
+	if conn == nil || adapter == "" {
+		return nil
+	}
+	if err := conn.Object(bluezService, adapter).Call(bluezAdapterIface+".RemoveDevice", 0, path).Err; err != nil {
+		return err
+	}
+	c.DropDevice(path)
+	c.refreshObjects()
+	return nil
 }
 
 func (c *bluezClient) Close() error {
@@ -1188,6 +1247,11 @@ func (s *stubBluetooth) DropDevice(path dbus.ObjectPath) {
 		return d.Path == path
 	})
 	s.mu.Unlock()
+}
+
+func (s *stubBluetooth) Unpair(path dbus.ObjectPath) error {
+	s.DropDevice(path)
+	return nil
 }
 
 func (s *stubBluetooth) Close() error { return nil }

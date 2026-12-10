@@ -1,5 +1,7 @@
 # minimē
 
+![](.assets/system1.png)
+
 A frontend for retro handhelds written in Go/ebiten inspired by "mini" consoles (think NES Classic or Turbografx-16 Mini). The goal is to do few things, but do them well — minime aims to be an appliance firmware rather than a full OS.
 
 Minimē is designed for small romsets (30-50 games). There are no filters, playlists or folders — all games are a single list, so you can jump into any game as fast as possible.
