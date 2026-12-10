@@ -189,6 +189,10 @@ type inputNode struct {
 	port     int
 
 	mask atomic.Uint32
+	// volChord marks the held volume keys whose press fired the brightness
+	// chord, so their repeats keep that action. Touched only by the node's
+	// own listener goroutine.
+	volChord atomic.Uint32
 	// xboxModifier is set while Select is held on an Xbox-style pad.
 	xboxModifier atomic.Bool
 
@@ -861,7 +865,9 @@ func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 
 // processVolumeKey maps the volume rocker to its standalone volume action and
 // to its Menu+Volume brightness chord, tracking the virtual volume bit so the
-// chord matcher sees the key as held.
+// chord matcher sees the key as held. Repeats keep the action the key's press
+// chose, so releasing Menu mid-hold never turns a brightness hold into a
+// volume hold (or the reverse).
 func (is *InputService) processVolumeKey(n *inputNode, ev inputEvent) {
 	bit := uint32(1) << ActionVolumeUp
 	action, chord := ShortcutVolumeUp, ShortcutBrightnessUp
@@ -873,6 +879,7 @@ func (is *InputService) processVolumeKey(n *inputNode, ev inputEvent) {
 	switch ev.Value {
 	case 0:
 		n.mask.And(^bit)
+		n.volChord.And(^bit)
 	case 1:
 		menu := is.menuHeld()
 		n.mask.Or(bit)
@@ -880,6 +887,7 @@ func (is *InputService) processVolumeKey(n *inputNode, ev inputEvent) {
 		if menu {
 			is.menuChorded.Store(true)
 			fired = chord
+			n.volChord.Or(bit)
 		}
 		if hotkeyLog() {
 			fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d menu=%v -> %s\n",
@@ -887,11 +895,13 @@ func (is *InputService) processVolumeKey(n *inputNode, ev inputEvent) {
 		}
 		is.emit(fired)
 	default:
-		// Key repeat keeps a standalone volume hold moving, but never repeats
-		// the brightness chord.
-		if !is.menuHeld() {
-			is.emit(action)
+		// Key repeat keeps a held volume key moving at evdev's repeat rate,
+		// whichever action its press started.
+		fired := action
+		if n.volChord.Load()&bit != 0 {
+			fired = chord
 		}
+		is.emit(fired)
 	}
 }
 
