@@ -675,6 +675,11 @@ func (a *app) closeSession() {
 	a.session = nil
 	a.currentLaunch = nil
 	a.paused = false
+	// Buttons held while quitting (the A that confirmed Quit Game) must not
+	// surface as presses, or releases, in the browser.
+	if a.browser != nil {
+		a.browser.SeedInput()
+	}
 	ebiten.SetTPS(60)
 }
 

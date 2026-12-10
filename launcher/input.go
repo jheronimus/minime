@@ -188,8 +188,7 @@ type inputNode struct {
 	scheme   InputScheme
 	port     int
 
-	mask        atomic.Uint32
-	menuChorded atomic.Bool
+	mask atomic.Uint32
 	// xboxModifier is set while Select is held on an Xbox-style pad.
 	xboxModifier atomic.Bool
 
@@ -221,6 +220,10 @@ type InputService struct {
 	// published holds the per-port RetroPad mask for the emulation goroutine.
 	published [4]atomic.Uint32
 	prevMask  uint32 // desktop poll state, app-goroutine confined
+	// menuChorded is set while a Menu chord is in progress, so releasing Menu
+	// does not open the menu. It lives on the service, not the node, because
+	// chords span nodes: the volume rocker is its own evdev device.
+	menuChorded atomic.Bool
 	// sticks reports whether the built-in controls expose clickable sticks.
 	// The key tester hides L3/R3 on stickless boards.
 	sticks bool
@@ -661,7 +664,7 @@ func (is *InputService) pollMask(prev, raw uint32) uint32 {
 	if menuNow && !menuBefore {
 		// Menu pressed while another shortcut key is held is a chord
 		// modifier press, never "open the menu".
-		is.fallback.menuChorded.Store(raw&shortcutKeys != 0)
+		is.menuChorded.Store(raw&shortcutKeys != 0)
 	}
 
 	newly := raw &^ prev
@@ -672,7 +675,7 @@ func (is *InputService) pollMask(prev, raw uint32) uint32 {
 		if menuBefore {
 			// Using any button while Menu is held is a chord, so the menu
 			// must not open on release.
-			is.fallback.menuChorded.Store(true)
+			is.menuChorded.Store(true)
 		}
 		// A chord needs Menu to be held from a previous poll; keys pressed
 		// in the same poll as Menu never fire it.
@@ -681,7 +684,7 @@ func (is *InputService) pollMask(prev, raw uint32) uint32 {
 		}
 	}
 
-	if menuBefore && !menuNow && !is.fallback.menuChorded.Swap(false) {
+	if menuBefore && !menuNow && !is.menuChorded.Swap(false) {
 		is.emit(ShortcutMenu)
 	}
 	return raw
@@ -692,6 +695,23 @@ func (is *InputService) emit(ev ShortcutAction) {
 	case is.events <- ev:
 	default:
 	}
+}
+
+// menuHeld reports whether the Menu modifier is held on any input node. The
+// volume rocker is its own evdev device, so the modifier can be held on a
+// different node than the key completing the chord.
+func (is *InputService) menuHeld() bool {
+	if is.fallback.mask.Load()&(1<<ActionMenu) != 0 {
+		return true
+	}
+	is.mu.Lock()
+	defer is.mu.Unlock()
+	for _, n := range is.nodes {
+		if n.mask.Load()&(1<<ActionMenu) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (is *InputService) listenNode(n *inputNode) {
@@ -813,13 +833,13 @@ func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 	if ev.Value == 1 {
 		if btn == ActionMenu {
 			// A Menu press starts a fresh chord unless another shortcut key
-			// is already held: then it is a chord modifier press.
-			n.menuChorded.Store(prev&shortcutKeys != 0)
-		} else if prev&(1<<ActionMenu) != 0 {
+			// is already held on any node: then it is a chord modifier press.
+			is.menuChorded.Store(is.RawState()&shortcutKeys != 0)
+		} else if is.menuHeld() {
 			// Any button used while Menu is held is a chord, so the menu
 			// must not open on release. Matching chords fire their action.
-			n.menuChorded.Store(true)
-			if s, ok := shortcutForPress(prev, 1<<btn); ok {
+			is.menuChorded.Store(true)
+			if s, ok := shortcutForPress(prev|(1<<ActionMenu), 1<<btn); ok {
 				if hotkeyLog() {
 					fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d -> %s\n", ev.Code, ev.Value, s.Label)
 				}
@@ -831,7 +851,7 @@ func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 	}
 
 	n.mask.And(^(1 << btn))
-	if btn == ActionMenu && !n.menuChorded.Swap(false) {
+	if btn == ActionMenu && !is.menuChorded.Swap(false) {
 		if hotkeyLog() {
 			fmt.Fprintf(os.Stderr, "input: ev code=%d value=%d -> Menu\n", ev.Code, ev.Value)
 		}
@@ -854,11 +874,11 @@ func (is *InputService) processVolumeKey(n *inputNode, ev inputEvent) {
 	case 0:
 		n.mask.And(^bit)
 	case 1:
-		menu := n.mask.Load()&(1<<ActionMenu) != 0
+		menu := is.menuHeld()
 		n.mask.Or(bit)
 		fired := action
 		if menu {
-			n.menuChorded.Store(true)
+			is.menuChorded.Store(true)
 			fired = chord
 		}
 		if hotkeyLog() {
@@ -869,7 +889,7 @@ func (is *InputService) processVolumeKey(n *inputNode, ev inputEvent) {
 	default:
 		// Key repeat keeps a standalone volume hold moving, but never repeats
 		// the brightness chord.
-		if n.mask.Load()&(1<<ActionMenu) == 0 {
+		if !is.menuHeld() {
 			is.emit(action)
 		}
 	}
