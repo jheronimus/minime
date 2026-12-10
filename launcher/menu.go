@@ -1419,7 +1419,7 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 			case m.onRestart != nil:
 				m.onRestart()
 			case m.platform != nil:
-				m.platform.Reboot()
+				rebootDevice()
 			}
 		}()
 	}

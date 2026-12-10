@@ -28,7 +28,10 @@ func TestSettingsPersistence(t *testing.T) {
 	defer func() { _ = ps.Close() }()
 	ps.BindSettings(s1)
 	ps.SetVolume(65)
-	_ = ps.SetBrightness(7)
+
+	power := NewPower(PowerDeps{Settings: s1})
+	defer power.Close()
+	_ = power.SetBrightness(7)
 
 	s2 := NewSettingsStore(path)
 	snap := s2.Snapshot()
@@ -48,8 +51,10 @@ func TestSettingsPersistence(t *testing.T) {
 	ps2 := NewPlatformService()
 	defer func() { _ = ps2.Close() }()
 	ps2.BindSettings(s2)
-	if ps2.Volume() != 65 || ps2.Brightness() != 7 {
-		t.Fatalf("expected restored vol=65 bright=7, got %d/%d", ps2.Volume(), ps2.Brightness())
+	power2 := NewPower(PowerDeps{Settings: s2})
+	defer power2.Close()
+	if ps2.Volume() != 65 || power2.Brightness() != 7 {
+		t.Fatalf("expected restored vol=65 bright=7, got %d/%d", ps2.Volume(), power2.Brightness())
 	}
 }
 
