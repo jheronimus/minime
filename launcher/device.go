@@ -10,45 +10,33 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-// BatteryState reports current battery capacity and charging status.
-type BatteryState struct {
-	Percent  int  // 0-100, or -1 if unavailable
-	Charging bool // true if on AC mains or USB power
-}
-
 // SystemState holds a snapshot of detected hardware capabilities.
 type SystemState struct {
-	Battery       BatteryState
 	DisplayWidth  int
 	DisplayHeight int
-	Brightness    int
-	MaxBrightness int
 	Volume        int // 0-100
 }
 
-// PlatformService manages device hardware discovery and power controls.
+// PlatformService manages device hardware discovery and audio controls.
+// Battery, backlight, suspend and the lid live in power.go; display probing
+// moves to the video domain in a later step.
 type PlatformService struct {
-	mu            sync.RWMutex
-	state         SystemState
-	backlightPath string
-	mixerControl  string
-	settings      *SettingsStore
-	stopCh        chan struct{}
-	closeOnce     sync.Once
-	volCh         chan int
-	wg            sync.WaitGroup
+	mu           sync.RWMutex
+	state        SystemState
+	mixerControl string
+	settings     *SettingsStore
+	stopCh       chan struct{}
+	closeOnce    sync.Once
+	volCh        chan int
+	wg           sync.WaitGroup
 
 	// codecMuted is set by the device service while Bluetooth or HDMI owns
 	// the output, so volume changes never unmute the silent codec path.
 	codecMuted atomic.Bool
-
-	// batteryWarned logs the gauge/voltage mismatch once.
-	batteryWarned bool
 }
 
 // NewPlatformService initializes hardware discovery and background monitoring.
@@ -57,14 +45,8 @@ func NewPlatformService() *PlatformService {
 		stopCh: make(chan struct{}),
 		volCh:  make(chan int, 1),
 		state: SystemState{
-			Battery: BatteryState{
-				Percent:  100,
-				Charging: true,
-			},
 			DisplayWidth:  640,
 			DisplayHeight: 480,
-			Brightness:    10,
-			MaxBrightness: 10,
 			Volume:        100,
 		},
 	}
@@ -73,19 +55,15 @@ func NewPlatformService() *PlatformService {
 		return ps
 	}
 
-	ps.state.Battery.Percent = -1
 	ps.probeDisplay()
-	ps.probeBacklight()
-	ps.probeBattery()
 	ps.probeAudioMixer()
 
-	ps.wg.Go(ps.pollSysfsLoop)
 	if ps.mixerControl != "" {
 		ps.wg.Go(ps.volumeWorker)
 	}
 
 	if hotkeyLog() {
-		fmt.Fprintf(os.Stderr, "device: mixerControl=%q backlightPath=%q\n", ps.mixerControl, ps.backlightPath)
+		fmt.Fprintf(os.Stderr, "device: mixerControl=%q\n", ps.mixerControl)
 		if ps.mixerControl == "" {
 			fmt.Fprintln(os.Stderr, "device: no mixer control found — volume keys will not change audio")
 		}
@@ -117,17 +95,13 @@ func (ps *PlatformService) Volume() int {
 	return ps.state.Volume
 }
 
-// BindSettings restores persisted volume/brightness (if set) and saves future changes.
+// BindSettings restores the persisted volume (if set) and saves future changes.
 func (ps *PlatformService) BindSettings(s *SettingsStore) {
 	if s == nil {
 		return
 	}
-	snap := s.Snapshot()
-	if snap.Volume != nil {
-		ps.SetVolume(*snap.Volume)
-	}
-	if snap.Brightness != nil {
-		_ = ps.SetBrightness(*snap.Brightness)
+	if v := s.Snapshot().Volume; v != nil {
+		ps.SetVolume(*v)
 	}
 	ps.mu.Lock()
 	ps.settings = s
@@ -232,91 +206,6 @@ func (ps *PlatformService) AdjustVolume(increase bool) {
 	ps.SetVolume(ps.Volume() + step)
 }
 
-// Brightness returns the current backlight level.
-func (ps *PlatformService) Brightness() int {
-	ps.mu.RLock()
-	defer ps.mu.RUnlock()
-	return ps.state.Brightness
-}
-
-// SetBrightness sets the display backlight level.
-func (ps *PlatformService) SetBrightness(val int) error {
-	ps.mu.Lock()
-	maxB := ps.state.MaxBrightness
-	if maxB > 0 && val > maxB {
-		val = maxB
-	}
-	if val < 1 {
-		val = 1
-	}
-	ps.state.Brightness = val
-	path := ps.backlightPath
-	settings := ps.settings
-	ps.mu.Unlock()
-
-	if settings != nil {
-		_ = settings.Update(func(s *Settings) {
-			s.Brightness = new(val)
-		})
-	}
-
-	if runtime.GOOS != "linux" || path == "" {
-		return nil
-	}
-
-	return os.WriteFile(path, []byte(strconv.Itoa(val)+"\n"), 0644)
-}
-
-// AdjustBrightness steps the display backlight by 10%.
-func (ps *PlatformService) AdjustBrightness(increase bool) {
-	ps.mu.RLock()
-	cur := ps.state.Brightness
-	maxB := ps.state.MaxBrightness
-	ps.mu.RUnlock()
-
-	step := max(1, maxB/10)
-	target := cur + step
-	if !increase {
-		target = cur - step
-	}
-	_ = ps.SetBrightness(target)
-}
-
-// Suspend triggers kernel suspend-to-RAM or suspend-to-idle.
-func (ps *PlatformService) Suspend() error {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	if err := os.WriteFile("/sys/power/state", []byte("mem\n"), 0644); err == nil {
-		return nil
-	}
-	return os.WriteFile("/sys/power/state", []byte("freeze\n"), 0644)
-}
-
-// Reboot reboots the device; a no-op off Linux.
-func (ps *PlatformService) Reboot() {
-	rebootDevice()
-}
-
-// Poweroff powers off the device; a no-op off Linux.
-func (ps *PlatformService) Poweroff() {
-	poweroffDevice()
-}
-
-// rebootDevice is the power-layer reboot primitive, also used by the CLI
-// update path before a full platform service exists.
-func rebootDevice() {
-	if runtime.GOOS == "linux" {
-		_ = exec.Command("reboot").Run()
-	}
-}
-
-func poweroffDevice() {
-	if runtime.GOOS == "linux" {
-		_ = exec.Command("poweroff").Run()
-	}
-}
-
 // unmuteCodecOutputs switches the codec's output stages on after the audio
 // server has configured the card. PipeWire's UCM route writes the Speaker
 // DAPM switch off while it probes the device, which leaves the sink running
@@ -387,128 +276,6 @@ func (ps *PlatformService) probeDisplay() {
 	}
 }
 
-// probeBacklight discovers the backlight device. Like the mixer control, the
-// chosen path is fixed during initialization and immutable afterwards, so
-// SetBrightness may read it under the state mutex alone.
-func (ps *PlatformService) probeBacklight() {
-	entries, err := filepath.Glob("/sys/class/backlight/*")
-	if err != nil || len(entries) == 0 {
-		return
-	}
-
-	dir := entries[0]
-	ps.backlightPath = filepath.Join(dir, "brightness")
-
-	if maxStr, err := readTrimmed(filepath.Join(dir, "max_brightness")); err == nil {
-		if val, err := strconv.Atoi(maxStr); err == nil && val > 0 {
-			ps.mu.Lock()
-			ps.state.MaxBrightness = val
-			ps.mu.Unlock()
-		}
-	}
-
-	if curStr, err := readTrimmed(ps.backlightPath); err == nil {
-		if val, err := strconv.Atoi(curStr); err == nil && val > 0 {
-			ps.mu.Lock()
-			ps.state.Brightness = val
-			ps.mu.Unlock()
-		}
-	}
-}
-
-func (ps *PlatformService) probeBattery() {
-	supplies, err := filepath.Glob("/sys/class/power_supply/*")
-	if err != nil || len(supplies) == 0 {
-		return
-	}
-
-	capacity := -1
-	voltageUV := -1
-	charging := false
-
-	for _, supply := range supplies {
-		typ, _ := readTrimmed(filepath.Join(supply, "type"))
-		if typ == "Battery" {
-			if capStr, err := readTrimmed(filepath.Join(supply, "capacity")); err == nil {
-				if val, err := strconv.Atoi(capStr); err == nil && val >= 0 && val <= 100 {
-					capacity = val
-				}
-			}
-			if vStr, err := readTrimmed(filepath.Join(supply, "voltage_now")); err == nil {
-				if val, err := strconv.Atoi(vStr); err == nil && val > 0 {
-					voltageUV = val
-				}
-			}
-			if status, err := readTrimmed(filepath.Join(supply, "status")); err == nil {
-				if status == "Charging" || status == "Full" {
-					charging = true
-				}
-			}
-		}
-		if typ == "Mains" || typ == "USB" {
-			if online, err := readTrimmed(filepath.Join(supply, "online")); err == nil && online == "1" {
-				charging = true
-			}
-		}
-	}
-
-	// The AXP717 gauge (H700 boards) is register-based and reports a stale
-	// capacity when its boot-time OCV sampling never ran. Cross-check against
-	// the cell voltage: a near-empty reading on a healthy cell is a gauge
-	// misread, so derive the percent from the voltage instead. Under load the
-	// voltage sags, which keeps this override conservative; a genuinely empty
-	// battery stays reported as empty.
-	if voltageUV > 0 && capacity >= 0 && capacity <= 5 {
-		if pct := liionPercent(voltageUV); pct > capacity {
-			if !ps.batteryWarned {
-				ps.batteryWarned = true
-				fmt.Fprintf(os.Stderr, "battery: capacity %d%% inconsistent with %.2fV, using voltage estimate %d%%\n",
-					capacity, float64(voltageUV)/1e6, pct)
-			}
-			capacity = pct
-		}
-	} else if capacity < 0 && voltageUV > 0 {
-		capacity = liionPercent(voltageUV)
-	}
-
-	ps.mu.Lock()
-	ps.state.Battery.Percent = capacity
-	ps.state.Battery.Charging = charging
-	ps.mu.Unlock()
-}
-
-// liionPercent maps a single-cell Li-ion voltage to a conservative charge
-// percent (empty ≈ 3.3V, full ≈ 4.2V). The low end is deliberately
-// pessimistic so low-battery shutdown still triggers in time.
-func liionPercent(uv int) int {
-	switch mv := uv / 1000; {
-	case mv >= 4100:
-		return 100
-	case mv >= 4020:
-		return 90
-	case mv >= 3950:
-		return 80
-	case mv >= 3900:
-		return 70
-	case mv >= 3850:
-		return 60
-	case mv >= 3800:
-		return 50
-	case mv >= 3750:
-		return 40
-	case mv >= 3700:
-		return 30
-	case mv >= 3650:
-		return 20
-	case mv >= 3550:
-		return 10
-	case mv >= 3450:
-		return 5
-	default:
-		return 1
-	}
-}
-
 func (ps *PlatformService) probeAudioMixer() {
 	// Discover the mixer control via amixer. The card layout differs between
 	// the supported SoCs (Line Out on H700, Master on RK3566), so try the known
@@ -535,20 +302,6 @@ func (ps *PlatformService) probeAudioMixer() {
 					ps.mu.Unlock()
 				}
 			}
-		}
-	}
-}
-
-func (ps *PlatformService) pollSysfsLoop() {
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ps.stopCh:
-			return
-		case <-ticker.C:
-			ps.probeBattery()
 		}
 	}
 }

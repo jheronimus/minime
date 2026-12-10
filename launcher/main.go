@@ -82,7 +82,7 @@ func main() {
 	// the session have to be gone before the card can be released, and the
 	// shutdown splash needs the display back from Ebiten either way.
 	defer func() {
-		req := a.power.Load()
+		req := a.powerReq.Load()
 		if req == powerNone {
 			return
 		}
@@ -305,6 +305,7 @@ func initMusl() {
 // dialog, OSD). Behavior lives in the domain modules; this type routes.
 type app struct {
 	platform *PlatformService
+	power    *Power
 	input    *InputService
 	audio    *AudioService
 	browser  *Browser
@@ -322,9 +323,6 @@ type app struct {
 	// screenshotRequested is set by the Menu+B chord and fulfilled in Draw,
 	// after the whole frame (including menus and OSD chrome) is composited.
 	screenshotRequested bool
-	// lowBatteryAt schedules the graceful power-off after the low-battery
-	// message has been visible long enough to read.
-	lowBatteryAt time.Time
 
 	// restartForDisplay is set when HDMI is plugged or unplugged. Ebiten's
 	// GBM backend has no runtime output switch, so the launcher re-executes
@@ -371,11 +369,11 @@ type app struct {
 	splashStop     chan struct{}
 	splashStopOnce sync.Once
 
-	// power holds a pending power transition. It ends the frame loop so main can
+	// powerReq holds a pending power transition. It ends the frame loop so main can
 	// run the shutdown splash and release the card. It is atomic because the
 	// update download and the low-battery timer can raise it from their own
 	// goroutine; closeOnce lets that same path close twice safely.
-	power     atomic.Int32
+	powerReq  atomic.Int32
 	closeOnce sync.Once
 }
 
@@ -402,6 +400,19 @@ func newApp(stop context.Context, platform *PlatformService, cards *CardManager,
 		ready:     make(chan struct{}),
 		dispatch:  make(chan func(), 16),
 	}
+	a.power = NewPower(PowerDeps{
+		Settings: settings,
+		// A closed lid means sleep only when the handheld screen is still the
+		// display; on HDMI the device keeps running on the TV.
+		HDMIActive: func() bool {
+			return a.monitor != nil && a.monitor.State().HDMI
+		},
+		OnMain:          a.onMain,
+		FrozenPlayback:  a.withFrozenPlayback,
+		BankState:       a.bankStateForPowerOff,
+		Notify:          a.osd.show,
+		PowerOffRequest: a.requestPowerOff,
+	})
 	go a.initServices()
 	return a, nil
 }
@@ -480,11 +491,11 @@ const (
 )
 
 // requestPowerOff asks for a clean shutdown; safe from a worker goroutine.
-func (a *app) requestPowerOff() { a.power.Store(powerOff) }
+func (a *app) requestPowerOff() { a.powerReq.Store(powerOff) }
 
 // requestRestart asks for a clean restart, used by the update and card-settings
 // paths; safe from a worker goroutine.
-func (a *app) requestRestart() { a.power.Store(powerRestart) }
+func (a *app) requestRestart() { a.powerReq.Store(powerRestart) }
 
 func (a *app) Close() {
 	a.closeOnce.Do(a.close)
@@ -511,6 +522,9 @@ func (a *app) close() {
 	}
 	if a.monitor != nil {
 		_ = a.monitor.Close()
+	}
+	if a.power != nil {
+		a.power.Close()
 	}
 	if a.input != nil {
 		_ = a.input.Close()
@@ -733,7 +747,7 @@ func (a *app) pollGlobalHotkeys() {
 					a.requestSystemScreenshot()
 				}
 			case ShortcutSuspend:
-				a.suspend()
+				a.power.Suspend()
 			}
 		default:
 			return
@@ -764,32 +778,45 @@ func (a *app) adjustVolume(up bool) {
 
 // adjustBrightness steps the panel backlight and shows its OSD pill.
 func (a *app) adjustBrightness(up bool) {
-	if a.platform == nil {
-		return
-	}
-	a.platform.AdjustBrightness(up)
-	hotkeyDebug("brightness -> %d", a.platform.Brightness())
+	a.power.AdjustBrightness(up)
+	hotkeyDebug("brightness -> %d", a.power.Brightness())
 	a.osd.show(NoticeOptions{
 		Icon:      IconSun,
 		Title:     "Brightness",
-		Value:     a.platform.Brightness(),
-		Max:       a.platform.State().MaxBrightness,
+		Value:     a.power.Brightness(),
+		Max:       a.power.MaxBrightness(),
 		Placement: noticeTopRight,
 	})
 }
 
-// suspend freezes playback around the hardware suspend call.
-func (a *app) suspend() {
-	if a.platform == nil {
-		return
-	}
+// withFrozenPlayback pauses session audio around fn, used by the power domain
+// around hardware suspend so the DAC does not hold the codec awake.
+func (a *app) withFrozenPlayback(fn func()) {
 	if a.session != nil {
 		a.session.PauseAudio()
 	}
-	_ = a.platform.Suspend()
+	fn()
 	if a.session != nil {
 		a.session.ResumeAudio()
 	}
+}
+
+// bankStateForPowerOff banks the running game before a power-off and returns
+// the OSD subtitle describing the outcome. It runs on the main goroutine.
+func (a *app) bankStateForPowerOff() string {
+	subtitle := "Powering off..."
+	if a.session != nil {
+		a.session.Pause()
+		slot := nextEmptySlot(a.session.Slots(), a.session.ActiveStateSlot())
+		err := a.pausedForTouch(func() error { return a.session.SaveStateSlot(slot) })
+		if err != nil {
+			subtitle = "Could not save state. Powering off..."
+		} else {
+			a.session.SetActiveStateSlot(slot)
+			subtitle = fmt.Sprintf("State saved to slot %d. Powering off...", slot+1)
+		}
+	}
+	return subtitle
 }
 
 // onMain schedules fn to run on the next Update. Background workers post
@@ -841,11 +868,7 @@ func (a *app) handleMonitorEvent(ev MonitorEvent) {
 		}
 	case EventAudioRouteChanged:
 	case EventLidClosed:
-		// A closed lid means sleep only when the handheld screen is still the
-		// display; on HDMI the device keeps running on the TV.
-		if a.monitor != nil && !a.monitor.State().HDMI {
-			a.suspend()
-		}
+		a.power.LidClosed(true)
 	case EventSDCardMounted:
 		a.applyCardChange()
 		// A card can carry newer settings; reconcile once per insertion.
@@ -862,48 +885,11 @@ func (a *app) handleMonitorEvent(ev MonitorEvent) {
 	}
 }
 
-// checkLowBattery handles a critically low battery: bank the running game,
-// show a readable message, then power off through the normal shutdown splash.
-// It returns true while the countdown owns the frame so nothing overwrites the
-// message or races the save.
+// checkLowBattery holds the frame while the power domain's low-battery
+// countdown runs, so nothing overwrites its message or races the session save
+// before the power-off request fires.
 func (a *app) checkLowBattery() bool {
-	now := time.Now()
-	if !a.lowBatteryAt.IsZero() {
-		if now.Before(a.lowBatteryAt) {
-			return true
-		}
-		a.lowBatteryAt = time.Time{}
-		a.requestPowerOff()
-		return true
-	}
-	if a.platform == nil {
-		return false
-	}
-	bat := a.platform.State().Battery
-	if bat.Charging || bat.Percent < 0 || bat.Percent > 1 {
-		return false
-	}
-
-	a.lowBatteryAt = now.Add(4 * time.Second)
-	subtitle := "Powering off..."
-	if a.session != nil {
-		a.session.Pause()
-		slot := nextEmptySlot(a.session.Slots(), a.session.ActiveStateSlot())
-		err := a.pausedForTouch(func() error { return a.session.SaveStateSlot(slot) })
-		if err != nil {
-			subtitle = "Could not save state. Powering off..."
-		} else {
-			a.session.SetActiveStateSlot(slot)
-			subtitle = fmt.Sprintf("State saved to slot %d. Powering off...", slot+1)
-		}
-	}
-	a.osd.show(NoticeOptions{
-		Title:     "Battery Low",
-		Subtitle:  subtitle,
-		Placement: noticeTopCenter,
-		Duration:  4 * time.Second,
-	})
-	return true
+	return a.power.ShuttingDown()
 }
 
 // gameplayActive reports whether in-game shortcuts should act: a session is
@@ -935,7 +921,7 @@ func (a *app) update() error {
 
 	// A requested power-off or restart wins over everything else, including the
 	// low-battery countdown that raised it: main runs the shutdown splash.
-	if a.power.Load() != powerNone {
+	if a.powerReq.Load() != powerNone {
 		a.closeSession()
 		return ebiten.Termination
 	}
@@ -1154,8 +1140,8 @@ func (a *app) drawLauncherChrome(screen *ebiten.Image) {
 			}
 		}
 	}
-	if a.platform != nil {
-		bat := a.platform.State().Battery
+	if a.power != nil {
+		bat := a.power.Battery()
 		s.Battery = bat.Percent
 		s.Charging = bat.Charging
 	}
@@ -1175,5 +1161,3 @@ func (a *app) Layout(w, h int) (int, int) {
 	}
 	return w, h
 }
-
-// appRoot returns the persistent app directory root: /mnt/sdcard on handhelds, "." elsewhere.
