@@ -25,6 +25,8 @@ const (
 	audioRingMask       = audioBufferCapacity - 1
 	// Target watermark is 64ms of latency at 48kHz stereo.
 	targetWatermark = 12288
+	// Jitter buffer each core's oto player requests, in milliseconds.
+	audioPlayerBufferMS = 60
 )
 
 // AudioRoute is the active audio output. Wired headphones outrank Bluetooth,
@@ -196,7 +198,7 @@ func (a *Audio) NewPlayer(r io.Reader) *oto.Player {
 		return nil
 	}
 	p := a.ctx.NewPlayer(r)
-	p.SetBufferSize(outputSampleRate * 4 * 60 / 1000)
+	p.SetBufferSize(outputSampleRate * 4 * audioPlayerBufferMS / 1000)
 	return p
 }
 
@@ -803,6 +805,13 @@ func (ab *AudioBuffer) pushFrame(left, right int16) {
 
 	ab.tail = (ab.tail + 4) & audioRingMask
 	ab.size += 4
+}
+
+// Fill reports ring occupancy as a percentage of capacity, for the perf report.
+func (ab *AudioBuffer) Fill() int {
+	ab.mutex.Lock()
+	defer ab.mutex.Unlock()
+	return ab.size * 100 / len(ab.data)
 }
 
 // Read implements io.Reader, supplying PCM bytes to the audio device player.

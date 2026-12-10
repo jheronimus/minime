@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -305,7 +306,7 @@ func (m *CardManager) FormatPending() error {
 	dev := m.device
 	m.mu.RUnlock()
 	if dev == "" {
-		return fmt.Errorf("no card in the second slot")
+		return errors.New("no card in the second slot")
 	}
 	unmountDir(m.root)
 	bin, err := exec.LookPath("mkfs.vfat")

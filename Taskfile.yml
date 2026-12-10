@@ -161,6 +161,11 @@ tasks:
           fi
         fi
 
+  bench:
+    desc: Run Go benchmarks with memory stats
+    cmds:
+      - go test -run='^$' -bench=. -benchmem ./launcher
+
   validate:
     desc: Validate Go and shell code (formatting, vet, tests, linters, shellcheck, board checks)
     cmds:

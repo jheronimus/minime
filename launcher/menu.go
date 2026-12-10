@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"image"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -200,7 +201,7 @@ func (m *Menu) volumeItem() mainItem {
 	if m.audio != nil {
 		level = m.audio.VolumeLevel()
 	}
-	return mainItem{id: mainItemVolume, label: "Sound Volume", value: fmt.Sprintf("%d", level), stepper: true}
+	return mainItem{id: mainItemVolume, label: "Sound Volume", value: strconv.Itoa(level), stepper: true}
 }
 
 // changeVolume steps the menu volume and shows the usual volume pill.

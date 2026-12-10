@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -240,7 +241,7 @@ var _ directDisplay = (*drmDumbDisplay)(nil)
 func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 	cardPath := findConnectedDRMCard()
 	if cardPath == "" {
-		return nil, fmt.Errorf("no DRM card found")
+		return nil, errors.New("no DRM card found")
 	}
 	f, err := os.OpenFile(cardPath, os.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -259,7 +260,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 	}
 	if res.countConnectors == 0 || res.countCRTCs == 0 {
 		_ = f.Close()
-		return nil, fmt.Errorf("no DRM connectors/CRTCs")
+		return nil, errors.New("no DRM connectors/CRTCs")
 	}
 
 	connIDs := make([]uint32, res.countConnectors)
@@ -332,7 +333,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 		if connectorErr != nil {
 			return nil, fmt.Errorf("no connected DRM mode: %w", connectorErr)
 		}
-		return nil, fmt.Errorf("no connected DRM mode")
+		return nil, errors.New("no connected DRM mode")
 	}
 
 	create := drmModeCreateDumb{
@@ -503,7 +504,7 @@ func openFramebufferConsole() (*framebufferConsole, error) {
 		}
 		return &framebufferConsole{f: f, buf: buf, w: w, h: h, stride: stride, bpp: bpp, xoff: xoff, yoff: yoff}, nil
 	}
-	return nil, fmt.Errorf("no usable framebuffer console")
+	return nil, errors.New("no usable framebuffer console")
 }
 
 func readSysInt(path string) (int, error) {
@@ -1739,7 +1740,7 @@ func runStatusScreen(fifo string) int {
 // retried for a moment instead of letting the screen silently fall through.
 func openInitramfsDisplay() (*drmDumbDisplay, error) {
 	if runtime.GOOS != "linux" {
-		return nil, fmt.Errorf("no DRM on this platform")
+		return nil, errors.New("no DRM on this platform")
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {

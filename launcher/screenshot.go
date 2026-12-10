@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -45,7 +46,7 @@ func nextScreenshotPath(dir string) (string, error) {
 // writeScreenshotPNG encodes frame into path via a temp file and rename.
 func writeScreenshotPNG(path string, frame Frame) error {
 	if frame.Width <= 0 || frame.Height <= 0 || len(frame.RGBA) < frame.Width*frame.Height*4 {
-		return fmt.Errorf("invalid screenshot frame")
+		return errors.New("invalid screenshot frame")
 	}
 	img := image.NewRGBA(image.Rect(0, 0, frame.Width, frame.Height))
 	copy(img.Pix, frame.RGBA[:frame.Width*frame.Height*4])
@@ -75,7 +76,7 @@ func writeScreenshotPNG(path string, frame Frame) error {
 func (s *GameSession) Screenshot() (string, error) {
 	frame, ok := s.frames.Capture()
 	if !ok {
-		return "", fmt.Errorf("no frame to capture")
+		return "", errors.New("no frame to capture")
 	}
 	dir := gameScreenshotDir(filepath.Dir(s.saveDir), s.title)
 	path, err := nextScreenshotPath(dir)

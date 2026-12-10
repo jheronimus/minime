@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -393,6 +394,9 @@ func parsePlaylistRefs(path, ext string) []string {
 			}
 		}
 	}
+	if scanner.Err() != nil {
+		return nil
+	}
 	return refs
 }
 
@@ -511,6 +515,14 @@ type Browser struct {
 	artJobs    chan artJob
 	artReady   chan artResult
 
+	// canvas caches the settled launcher frame so an idle Draw costs one
+	// blit instead of re-issuing every primitive's draw calls. dirty latches
+	// a re-render; it is atomic because watchers and the scraper mutate art
+	// state off the app goroutine.
+	canvas   *ebiten.Image
+	dirty    atomic.Bool
+	themeVer uint64
+
 	watcher *fsnotify.Watcher
 	stopCh  chan struct{}
 	wg      sync.WaitGroup
@@ -528,6 +540,7 @@ func NewBrowser(romsDir string, input *InputService) *Browser {
 		stopCh:   make(chan struct{}),
 	}
 	b.rescan()
+	b.dirty.Store(true)
 
 	if w, err := fsnotify.NewWatcher(); err == nil {
 		b.watcher = w
@@ -589,6 +602,9 @@ func (b *Browser) Close() error {
 		_ = b.watcher.Close()
 	}
 	b.wg.Wait()
+	if b.canvas != nil {
+		b.canvas.Deallocate()
+	}
 	return nil
 }
 
@@ -670,6 +686,7 @@ func (b *Browser) saveRootFor(path string) (string, bool) {
 }
 
 func (b *Browser) rescan() {
+	defer b.dirty.Store(true)
 	b.mu.RLock()
 	roots := slices.Clone(b.roots)
 	b.mu.RUnlock()
@@ -723,6 +740,7 @@ func (b *Browser) SetHDMIMode(on bool) {
 	b.mu.Lock()
 	b.hdmi = on
 	b.mu.Unlock()
+	b.dirty.Store(true)
 }
 
 // SetStatus sets a brief status/error message shown at the bottom of the browser.
@@ -730,6 +748,7 @@ func (b *Browser) SetStatus(msg string) {
 	b.mu.Lock()
 	b.status = msg
 	b.mu.Unlock()
+	b.dirty.Store(true)
 }
 
 // Update processes navigation input and returns a LaunchRequest if a game is chosen.
@@ -760,7 +779,17 @@ func (b *Browser) update(mask uint32) *LaunchRequest {
 	if b.prompt != nil {
 		return b.updatePrompt(mask)
 	}
+
+	// A finished slide renders its resting frame once, then the cache takes over.
+	if !b.slideStart.IsZero() && time.Since(b.slideStart) >= slideDuration {
+		b.slideStart = time.Time{}
+		b.dirty.Store(true)
+	}
+
 	pressed := b.pollButtons(mask)
+	if pressed != 0 {
+		b.dirty.Store(true)
+	}
 
 	if len(b.games) == 0 {
 		return nil
@@ -983,10 +1012,11 @@ func (b *Browser) coreFor(romsDir, system, title string) (string, error) {
 	return ResolveCorePath(system)
 }
 
-// Draw renders the full-screen game carousel or the version picker.
+// Draw presents the launcher. The settled grid or carousel is cached in
+// canvas and blitted as a single image; the options flow, launch prompt and
+// slide animation redraw every frame, and any state change latches dirty for
+// one re-render.
 func (b *Browser) Draw(screen *ebiten.Image) {
-	screen.Fill(theme.bg)
-
 	b.drainArt()
 
 	b.mu.RLock()
@@ -995,8 +1025,38 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	w := screen.Bounds().Dx()
 	h := screen.Bounds().Dy()
 
+	// Transient screens (options, prompt, slide) draw every frame straight to
+	// the screen and keep dirty latched, so the first settled frame re-renders
+	// instead of blitting a canvas that never saw them.
+	if b.opts != nil || b.prompt != nil || !b.slideStart.IsZero() {
+		b.dirty.Store(true)
+		b.themeVer = themeVersion.Load()
+		b.render(screen, w, h)
+		return
+	}
+
+	resize := b.canvas == nil || b.canvas.Bounds().Dx() != w || b.canvas.Bounds().Dy() != h
+	themeChanged := b.themeVer != themeVersion.Load()
+	if resize || themeChanged || b.dirty.Swap(false) {
+		if resize {
+			if b.canvas != nil {
+				b.canvas.Deallocate()
+			}
+			b.canvas = ebiten.NewImage(w, h)
+		}
+		b.themeVer = themeVersion.Load()
+		b.render(b.canvas, w, h)
+	}
+	screen.DrawImage(b.canvas, nil)
+}
+
+// render draws the whole launcher frame into dst: options flow, status line,
+// empty state, grid or carousel, and the launch prompt.
+func (b *Browser) render(dst *ebiten.Image, w, h int) {
+	dst.Fill(theme.bg)
+
 	if b.opts != nil {
-		b.opts.draw(screen, w, h, b.ensureArt(b.opts.game, nil, 0, 0))
+		b.opts.draw(dst, w, h, b.ensureArt(b.opts.game, nil, 0, 0))
 		return
 	}
 
@@ -1007,9 +1067,9 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 			r := []rune(s)
 			s = string(r[:max(1, len(r)*int(w-32)/int(tw))])
 		}
-		drawText(screen, s, 16, float64(h-26), TextOptions{Size: textSmall, Color: theme.textMuted})
+		drawText(dst, s, 16, float64(h-26), TextOptions{Size: textSmall, Color: theme.textMuted})
 	} else {
-		drawKeyHints(screen, 16, h-32, []KeyHint{
+		drawKeyHints(dst, 16, h-32, []KeyHint{
 			{"A", "Play"},
 			{"SELECT", "Edit"},
 			{"MENU", "Settings"},
@@ -1022,21 +1082,21 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 		messageHeight := textHeight("No games found", titleSize, weightSemiBold) +
 			8 + textHeight("Add games to roms/<system> to get started", subtitleSize, weightRegular)
 		y := float64((h - int(messageHeight)) / 2)
-		drawText(screen, "No games found", float64(w/2), y,
+		drawText(dst, "No games found", float64(w/2), y,
 			TextOptions{Size: titleSize, Weight: weightSemiBold, Color: theme.text, Align: alignCenter})
-		drawText(screen, "Add games to roms/<system> to get started", float64(w/2),
+		drawText(dst, "Add games to roms/<system> to get started", float64(w/2),
 			y+textHeight("No games found", titleSize, weightSemiBold)+8,
 			TextOptions{Size: subtitleSize, Color: theme.textMuted, Align: alignCenter})
 		return
 	}
 
 	if b.hdmi {
-		b.drawGrid(screen, w, h)
+		b.drawGrid(dst, w, h)
 	} else {
-		b.drawCarousel(screen, w, h)
+		b.drawCarousel(dst, w, h)
 	}
 	if b.prompt != nil {
-		b.drawPrompt(screen)
+		b.drawPrompt(dst)
 	}
 }
 
@@ -1253,6 +1313,7 @@ func (b *Browser) drainArt() {
 				if res.logo != nil {
 					slot.logo = ebiten.NewImageFromImage(res.logo)
 				}
+				b.dirty.Store(true)
 			}
 			b.artMu.Unlock()
 		default:
@@ -1399,6 +1460,7 @@ func (b *Browser) invalidateRootArt(root string) {
 		}
 	}
 	b.artMu.Unlock()
+	b.dirty.Store(true)
 }
 
 // InvalidateArt drops the cached artwork for a game so the next Draw reloads it from disk. Called by the scraper when new art has landed. A title can exist on both cards, so every matching entry is dropped.
@@ -1411,6 +1473,7 @@ func (b *Browser) InvalidateArt(system, title string) {
 		}
 	}
 	b.artMu.Unlock()
+	b.dirty.Store(true)
 }
 
 // artKey identifies a game in the artwork cache, per card.

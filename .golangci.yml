@@ -8,8 +8,12 @@ linters:
     - errorlint
     - gocritic
     - govet
+    - intrange
+    - makezero
     - misspell
     - modernize
+    - perfsprint
+    - prealloc
     - revive
     - staticcheck
     - tagalign

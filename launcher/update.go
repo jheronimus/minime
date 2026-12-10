@@ -217,7 +217,7 @@ func ApplyUpdate(ctx context.Context, rootDir string, update Update, progress fu
 	}
 
 	if _, err := os.Stat(filepath.Join(rootDir, ".minime", "manifest.json")); err != nil {
-		return fmt.Errorf("install incomplete: .minime/manifest.json missing")
+		return errors.New("install incomplete: .minime/manifest.json missing")
 	}
 	_ = os.Remove(archivePath)
 
