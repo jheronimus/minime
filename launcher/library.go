@@ -289,10 +289,6 @@ func libraryReconcile(romsDir string, games []GameEntry) error {
 // and deletes the game, through the ui.go primitives, the osk keyboard and
 // the scraper's interactive search.
 
-// holdOpenOptions is how long A must be held in the browser before the game
-// options menu opens instead of launching the game.
-const holdOpenOptions = 600 * time.Millisecond
-
 // goPage is one screen of the game options flow. Back navigation walks the
 // pages in reverse: preview → matches → keyboard → menu.
 type goPage uint8
@@ -681,17 +677,6 @@ func (o *gameOptions) currentCoreIndex() int {
 	return 0
 }
 
-// scrapeStatusValue words the scrape state on the options menu.
-func scrapeStatusValue(status ScrapeStatus) string {
-	switch status {
-	case ScrapeStatusScraped:
-		return "Scraped"
-	case ScrapeStatusUnmatched:
-		return "Unmatched"
-	}
-	return ""
-}
-
 // --- Draw ---
 
 // draw renders the open page over the browser.
@@ -753,7 +738,7 @@ func (o *gameOptions) drawMenu(screen *ebiten.Image, w, h int, thumb *artSlot) {
 		case rowCore:
 			drawRow(screen, row, RowOptions{Label: "Core", Value: coreDisplayName(o.chosenCore()), Chevron: true, Filled: true, Selected: i == o.cursor})
 		case rowRescrape:
-			drawRow(screen, row, RowOptions{Label: "Rescrape", Value: scrapeStatusValue(o.rec.ScrapeStatus), Filled: true, Selected: i == o.cursor})
+			drawRow(screen, row, RowOptions{Label: "Rescrape", Filled: true, Selected: i == o.cursor})
 		case rowDelete:
 			drawRow(screen, row, RowOptions{Label: "Delete", Destructive: true, Filled: true, Selected: i == o.cursor})
 		}

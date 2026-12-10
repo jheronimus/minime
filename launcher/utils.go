@@ -25,20 +25,34 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// relativeTime formats t as a short age ("just now", "2m ago", "3h ago",
-// "1d ago") for badges and captions.
-func relativeTime(t time.Time) string {
-	d := time.Since(t)
+// describeAge buckets a duration into words ("45 seconds", "3 hours",
+// "2 days", "5 weeks", "4 months", "1 year"), shared by the age captions and
+// the settings sync wording.
+func describeAge(d time.Duration) string {
 	switch {
 	case d < time.Minute:
-		return "just now"
+		return plural(max(1, int(d.Seconds())), "second")
 	case d < time.Hour:
-		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+		return plural(int(d.Minutes()), "minute")
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(d.Hours()))
+		return plural(int(d.Hours()), "hour")
+	case d < 7*24*time.Hour:
+		return plural(int(d.Hours()/24), "day")
+	case d < 30*24*time.Hour:
+		return plural(int(d.Hours()/(7*24)), "week")
+	case d < 365*24*time.Hour:
+		return plural(int(d.Hours()/(30*24)), "month")
 	default:
-		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+		return plural(int(d.Hours()/(365*24)), "year")
 	}
+}
+
+// plural joins a count with its unit, singular for one.
+func plural(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit
+	}
+	return fmt.Sprintf("%d %ss", n, unit)
 }
 
 // copyFile replaces dst with the contents of src, restoring the source mode.
