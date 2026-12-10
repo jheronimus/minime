@@ -28,7 +28,6 @@ Romhacks are grouped together with the main game. In order for this to work, the
 - Supports Bluetooth: gamepads and headphones.
 - Supports big picture mode via HDMI (UI needs refinement).
 - Automatically backs up settings to the second SD card. Quick restore on reflashes. Does not include save states.  
-
   
 ### Planned  
   
