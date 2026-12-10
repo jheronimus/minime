@@ -2,8 +2,15 @@ package main
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ebitengine/oto/v3"
 )
@@ -19,21 +26,129 @@ const (
 	targetWatermark = 12288
 )
 
-// AudioService manages the shared audio context (48 kHz 16-bit stereo). On
-// handhelds it runs through PipeWire's Pulse compatibility layer, so the graph
-// can move the stream between the codec, HDMI and Bluetooth without recreating
-// the context.
-type AudioService struct {
-	ctx *oto.Context
+// AudioRoute is the active audio output. Wired headphones outrank Bluetooth,
+// which outranks HDMI; the onboard speakers are the fallback.
+type AudioRoute int
+
+const (
+	AudioRouteSpeakers AudioRoute = iota
+	AudioRouteHeadphones
+	AudioRouteBluetooth
+	AudioRouteHDMI
+)
+
+// String returns a short label for logs and notices.
+func (r AudioRoute) String() string {
+	switch r {
+	case AudioRouteHeadphones:
+		return "Headphones"
+	case AudioRouteBluetooth:
+		return "Bluetooth"
+	case AudioRouteHDMI:
+		return "HDMI"
+	default:
+		return "Speakers"
+	}
 }
 
-// NewAudioService initializes the audio output device.
-func NewAudioService() (*AudioService, error) {
+// chooseAudioRoute applies the fixed output priority.
+func chooseAudioRoute(headphones, bluetooth, hdmi bool) AudioRoute {
+	switch {
+	case headphones:
+		return AudioRouteHeadphones
+	case bluetooth:
+		return AudioRouteBluetooth
+	case hdmi:
+		return AudioRouteHDMI
+	default:
+		return AudioRouteSpeakers
+	}
+}
+
+// Audio owns the process's single oto context (48 kHz 16-bit stereo), the ALSA
+// mixer volume and the output route. On handhelds it runs through PipeWire's
+// Pulse compatibility layer, so the graph can move the stream between the
+// codec, HDMI and Bluetooth without recreating the context.
+type Audio struct {
+	ctx *oto.Context
+
+	mu           sync.RWMutex
+	volume       int
+	mixerControl string
+	settings     *SettingsStore
+	stopCh       chan struct{}
+	closeOnce    sync.Once
+	volCh        chan int
+	wg           sync.WaitGroup
+	// codecMuted keeps the codec path silent while Bluetooth or HDMI owns the
+	// output, so volume changes never unmute a route that is not audible.
+	codecMuted atomic.Bool
+
+	// Route state. notify is wired once the app shell exists; route toasts
+	// then fire from the monitor's poll goroutine.
+	notify       func(NoticeOptions)
+	appliedRoute AudioRoute
+	appliedBT    string
+	hasApplied   bool
+}
+
+// NewAudio initializes the audio output device, the mixer and the persisted
+// volume level. The launcher may start before PipeWire, so callers retry when
+// this fails instead of failing the whole boot.
+func NewAudio(settings *SettingsStore, notify func(NoticeOptions)) (*Audio, error) {
+	a := &Audio{
+		stopCh:   make(chan struct{}),
+		volCh:    make(chan int, 1),
+		volume:   100,
+		notify:   notify,
+		settings: settings,
+	}
 	ctx, err := openAudioContext()
 	if err != nil {
 		return nil, err
 	}
-	return &AudioService{ctx: ctx}, nil
+	a.ctx = ctx
+
+	if runtime.GOOS == "linux" {
+		a.probeAudioMixer()
+		if a.mixerControl != "" {
+			a.wg.Go(a.volumeWorker)
+		}
+		if hotkeyLog() {
+			fmt.Fprintf(os.Stderr, "audio: mixerControl=%q\n", a.mixerControl)
+			if a.mixerControl == "" {
+				fmt.Fprintln(os.Stderr, "audio: no mixer control found — volume keys will not change audio")
+			}
+		}
+		// PipeWire's UCM route leaves the Speaker DAPM switch off on this
+		// codec; re-enable it before the first interface sound, then make the
+		// launcher's saved level authoritative over PipeWire's own restore.
+		unmuteCodecOutputs()
+		applyPulseSinkVolume(settings)
+	}
+	a.restoreVolume()
+	return a, nil
+}
+
+// Close terminates the volume worker. Safe to call more than once.
+func (a *Audio) Close() error {
+	a.closeOnce.Do(func() { close(a.stopCh) })
+	a.wg.Wait()
+	return nil
+}
+
+// SetNotify wires the OSD hook for route-change toasts. It runs before the
+// monitor starts, so Route never races it.
+func (a *Audio) SetNotify(f func(NoticeOptions)) { a.notify = f }
+
+// restoreVolume applies the persisted mixer level over the hardware default.
+func (a *Audio) restoreVolume() {
+	if a.settings == nil {
+		return
+	}
+	if v := a.settings.Snapshot().Volume; v != nil {
+		a.SetVolume(*v)
+	}
 }
 
 // openAudioContext creates the process's single oto context. The application
@@ -59,13 +174,394 @@ func openAudioContext() (*oto.Context, error) {
 }
 
 // NewPlayer creates an audio player configured with a 60ms jitter buffer.
-func (s *AudioService) NewPlayer(r io.Reader) *oto.Player {
-	if s == nil || s.ctx == nil {
+func (a *Audio) NewPlayer(r io.Reader) *oto.Player {
+	if a == nil || a.ctx == nil {
 		return nil
 	}
-	p := s.ctx.NewPlayer(r)
+	p := a.ctx.NewPlayer(r)
 	p.SetBufferSize(outputSampleRate * 4 * 60 / 1000)
 	return p
+}
+
+// --- Mixer volume ---
+
+// Volume returns the audio volume percentage (0-100).
+func (a *Audio) Volume() int {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.volume
+}
+
+// SetCodecMuted keeps the codec path silent while Bluetooth or HDMI is the
+// active output, even if the volume rocker runs while they are connected.
+func (a *Audio) SetCodecMuted(on bool) { a.codecMuted.Store(on) }
+
+// ReapplyVolume pushes the current level back to the mixer, used after the
+// codec path is re-enabled following a Bluetooth/HDMI route.
+func (a *Audio) ReapplyVolume() {
+	a.mu.Lock()
+	ctrl := a.mixerControl
+	v := a.volume
+	if runtime.GOOS == "linux" && ctrl != "" {
+		select {
+		case <-a.volCh:
+		default:
+		}
+		a.volCh <- v
+	}
+	a.mu.Unlock()
+}
+
+// SetVolume updates the audio volume (0-100) and synchronizes with the ALSA mixer.
+func (a *Audio) SetVolume(val int) {
+	val = max(0, min(100, val))
+
+	a.mu.Lock()
+	a.volume = val
+	ctrl := a.mixerControl
+	settings := a.settings
+	if runtime.GOOS == "linux" && ctrl != "" {
+		// Coalesce pending updates so rapid key presses apply only the latest level in order.
+		select {
+		case <-a.volCh:
+		default:
+		}
+		a.volCh <- val
+	}
+	a.mu.Unlock()
+
+	if settings != nil {
+		_ = settings.Update(func(s *Settings) {
+			s.Volume = new(val)
+		})
+	}
+}
+
+// volumeWorker applies coalesced volume levels to the mixer. It reads
+// a.mixerControl without the mutex: probeAudioMixer sets it once during
+// initialization, before the worker starts, and it is never written again.
+func (a *Audio) volumeWorker() {
+	for {
+		select {
+		case <-a.stopCh:
+			return
+		case v := <-a.volCh:
+			if a.codecMuted.Load() {
+				continue
+			}
+			if v > 0 {
+				_ = exec.Command("amixer", "-q", "sset", a.mixerControl, strconv.Itoa(v)+"%", "unmute").Run()
+				_ = exec.Command("amixer", "-q", "sset", "DAC", "unmute").Run()
+				_ = exec.Command("amixer", "-q", "sset", "Speaker", "unmute").Run()
+				continue
+			}
+			// Zero means silence, not merely a muted main control: the codec
+			// path can still pass audio through DAC and Speaker at their last
+			// gain, which is the audible residue at level 0. Drive every stage
+			// down and switch it off.
+			_ = exec.Command("amixer", "-q", "sset", a.mixerControl, "0%").Run()
+			_ = exec.Command("amixer", "-q", "sset", a.mixerControl, "mute").Run()
+			_ = exec.Command("amixer", "-q", "sset", "DAC", "0%").Run()
+			_ = exec.Command("amixer", "-q", "sset", "DAC", "mute").Run()
+			_ = exec.Command("amixer", "-q", "sset", "Speaker", "mute").Run()
+			_ = exec.Command("amixer", "-q", "sset", "Speaker Amp", "mute").Run()
+		}
+	}
+}
+
+// VolumeLevel reports the volume on the 0-10 scale the menus use.
+func (a *Audio) VolumeLevel() int {
+	return min(10, (a.Volume()+5)/10)
+}
+
+// SetVolumeLevel sets the volume from the 0-10 menu scale.
+func (a *Audio) SetVolumeLevel(level int) {
+	a.SetVolume(max(0, min(10, level)) * 10)
+}
+
+// AdjustVolume steps the audio volume up or down by 5%.
+func (a *Audio) AdjustVolume(increase bool) {
+	step := 5
+	if !increase {
+		step = -5
+	}
+	a.SetVolume(a.Volume() + step)
+}
+
+// probeAudioMixer discovers the mixer control via amixer. The card layout
+// differs between the supported SoCs (Line Out on H700, Master on RK3566), so
+// try the known controls in order rather than pinning one per board.
+func (a *Audio) probeAudioMixer() {
+	if out, err := exec.Command("amixer", "scontrols").Output(); err == nil {
+		str := string(out)
+		for _, candidate := range []string{"Line Out", "Master", "Playback", "Speaker"} {
+			if strings.Contains(str, "'"+candidate+"'") {
+				a.mixerControl = candidate
+				break
+			}
+		}
+	}
+	if a.mixerControl != "" {
+		if out, err := exec.Command("amixer", "sget", a.mixerControl).Output(); err == nil {
+			_, rest, ok := strings.Cut(string(out), "[")
+			pct, _, found := strings.Cut(rest, "%]")
+			if ok && found {
+				if val, err := strconv.Atoi(strings.TrimSpace(pct)); err == nil {
+					a.mu.Lock()
+					a.volume = val
+					a.mu.Unlock()
+				}
+			}
+		}
+	}
+}
+
+// unmuteCodecOutputs switches the codec's output stages on after the audio
+// server has configured the card. PipeWire's UCM route writes the Speaker
+// DAPM switch off while it probes the device, which leaves the sink running
+// with no audible output; the init script's earlier amixer call runs before
+// that and is overwritten. Both the default card and card 0 are tried because
+// the UCM and direct ALSA control namespaces differ.
+func unmuteCodecOutputs() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	for _, args := range [][]string{
+		{"-q", "sset", "Speaker", "on"},
+		{"-q", "sset", "DAC", "on"},
+		{"-q", "sset", "Line Out", "on"},
+		{"-q", "-c", "0", "sset", "Speaker", "on"},
+		{"-q", "-c", "0", "sset", "DAC", "on"},
+		{"-q", "-c", "0", "sset", "Line Out", "on"},
+	} {
+		_ = exec.Command("amixer", args...).Run()
+	}
+}
+
+// applyPulseSinkVolume makes the launcher's saved volume authoritative after
+// PipeWire has restored its own sink level. PipeWire owns the hardware volume
+// control, so writing amixer before it starts is overwritten.
+func applyPulseSinkVolume(settings *SettingsStore) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	vol := 100
+	if settings != nil {
+		if v := settings.Snapshot().Volume; v != nil {
+			vol = max(0, min(100, *v))
+		}
+	}
+	_ = exec.Command("pactl", "set-sink-mute", "@DEFAULT_SINK@", "0").Run()
+	_ = exec.Command("pactl", "set-sink-volume", "@DEFAULT_SINK@", fmt.Sprintf("%d%%", vol)).Run()
+}
+
+// --- Output route ---
+
+// Route applies the audio output for the current peripherals: it switches the
+// codec path for wired output and moves Minime's Pulse streams to the matching
+// sink, toasting a completed change. The audio context never changes: PipeWire
+// moves existing streams, so a running game keeps playing. A failed sink move
+// clears hasApplied so the next poll retries instead of leaving the route
+// unapplied until the device reconnects.
+func (a *Audio) Route(headphones, bluetooth bool, btAddr string, hdmi bool) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	route := chooseAudioRoute(headphones, bluetooth, hdmi)
+	if a.hasApplied && route == a.appliedRoute && btAddr == a.appliedBT {
+		return
+	}
+	toast := a.hasApplied && route != a.appliedRoute
+	a.appliedRoute, a.appliedBT, a.hasApplied = route, btAddr, true
+	codec, _ := soundCards()
+
+	switch route {
+	case AudioRouteSpeakers:
+		applySpeakerPath(codec)
+	case AudioRouteHeadphones:
+		applyHeadphonePath(codec)
+	default:
+		// Bluetooth and HDMI leave the codec silent.
+		muteCodec(codec)
+	}
+	a.SetCodecMuted(route == AudioRouteBluetooth || route == AudioRouteHDMI)
+	if route == AudioRouteSpeakers || route == AudioRouteHeadphones {
+		// Re-apply the user's level to the codec path that just resumed.
+		a.ReapplyVolume()
+	}
+
+	if err := routePipeWireAudio(route, btAddr); err != nil {
+		fmt.Fprintf(os.Stderr, "audio: route to %s: %v\n", route, err)
+		a.hasApplied = false
+	}
+	if toast && a.notify != nil {
+		a.notify(NoticeOptions{Icon: IconVolume, Title: "Audio Output", Subtitle: route.String(), Placement: noticeTopLeft})
+	}
+}
+
+// routePipeWireAudio makes the selected sink the default and moves Minime's
+// existing Pulse streams onto it. PipeWire owns the hardware graph, so this is
+// the only operation needed when the output route changes.
+func routePipeWireAudio(route AudioRoute, btAddr string) error {
+	if _, err := exec.LookPath("pactl"); err != nil {
+		return fmt.Errorf("pactl unavailable: %w", err)
+	}
+	out, err := exec.Command("pactl", "list", "short", "sinks").Output()
+	if err != nil {
+		return fmt.Errorf("list sinks: %w", err)
+	}
+	sink := choosePipeWireSink(string(out), route, btAddr)
+	if sink == "" {
+		return fmt.Errorf("no %s sink", route)
+	}
+	if out, err := exec.Command("pactl", "set-default-sink", sink).CombinedOutput(); err != nil {
+		return fmt.Errorf("set default sink %q: %w (%s)", sink, err, strings.TrimSpace(string(out)))
+	}
+	for _, input := range minimeSinkInputs() {
+		if out, err := exec.Command("pactl", "move-sink-input", input, sink).CombinedOutput(); err != nil {
+			return fmt.Errorf("move sink input %s: %w (%s)", input, err, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+// choosePipeWireSink picks the PipeWire sink that matches the route. Bluetooth
+// sinks are named bluez_output.<address with underscores>.<profile>; HDMI and
+// analog sinks carry those words in their ALSA-derived names.
+func choosePipeWireSink(sinks string, route AudioRoute, btAddr string) string {
+	var bluezFallback string
+	addrPrefix := "bluez_output." + strings.ToLower(strings.ReplaceAll(btAddr, ":", "_"))
+	for line := range strings.SplitSeq(sinks, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := fields[1]
+		lower := strings.ToLower(name)
+		switch route {
+		case AudioRouteBluetooth:
+			if btAddr != "" && strings.HasPrefix(lower, addrPrefix) {
+				return name
+			}
+			if bluezFallback == "" && strings.Contains(lower, "bluez_output.") {
+				bluezFallback = name
+			}
+		case AudioRouteHDMI:
+			if strings.Contains(lower, "hdmi") {
+				return name
+			}
+		default:
+			if strings.Contains(lower, "bluez") || strings.Contains(lower, "hdmi") {
+				continue
+			}
+			return name
+		}
+	}
+	return bluezFallback
+}
+
+// minimeSinkInputs lists PipeWire's Pulse sink-input indexes owned by this
+// process, so a route change moves the game and interface sounds together.
+func minimeSinkInputs() []string {
+	out, err := exec.Command("pactl", "list", "sink-inputs").Output()
+	if err != nil {
+		return nil
+	}
+	pid := fmt.Sprintf("application.process.id = \"%d\"", os.Getpid())
+	app := "application.name = \"minime\""
+	var inputs []string
+	var current string
+	matched := false
+	flush := func() {
+		if current != "" && matched {
+			inputs = append(inputs, current)
+		}
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Sink Input #") {
+			flush()
+			current = strings.TrimSpace(strings.TrimPrefix(line, "Sink Input #"))
+			matched = false
+			continue
+		}
+		if strings.Contains(line, pid) || strings.Contains(line, app) {
+			matched = true
+		}
+	}
+	flush()
+	return inputs
+}
+
+// soundCards returns the codec card index and the HDMI card index, or -1.
+func soundCards() (codec, hdmi int) {
+	codec, hdmi = -1, -1
+	data, err := os.ReadFile("/proc/asound/cards")
+	if err != nil {
+		return -1, -1
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] < '0' || line[0] > '9' {
+			continue
+		}
+		idx, _, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(idx)
+		if err != nil {
+			continue
+		}
+		name := strings.ToLower(line)
+		if strings.Contains(name, "hdmi") {
+			if hdmi < 0 {
+				hdmi = n
+			}
+			continue
+		}
+		if codec < 0 {
+			codec = n
+		}
+	}
+	return codec, hdmi
+}
+
+// amixer runs one mixer command against the codec card. A negative card index
+// falls back to ALSA's default control device.
+func amixer(card int, args ...string) {
+	argv := []string{"-q"}
+	if card >= 0 {
+		argv = append(argv, "-c", strconv.Itoa(card))
+	}
+	argv = append(argv, args...)
+	_ = exec.Command("amixer", argv...).Run()
+}
+
+func applySpeakerPath(card int) {
+	amixer(card, "sset", "Internal Speakers", "on")
+	amixer(card, "sset", "Internal Speakers", "unmute")
+	amixer(card, "sset", "Speaker", "unmute")
+	amixer(card, "sset", "Speaker Amp", "unmute")
+	amixer(card, "sset", "Playback Path", "SPK")
+	amixer(card, "sset", "Playback Mux", "HP")
+}
+
+func applyHeadphonePath(card int) {
+	amixer(card, "sset", "Internal Speakers", "off")
+	amixer(card, "sset", "Internal Speakers", "mute")
+	amixer(card, "sset", "Speaker", "mute")
+	amixer(card, "sset", "Speaker Amp", "mute")
+	amixer(card, "sset", "Headphone", "unmute")
+	amixer(card, "sset", "Playback Path", "HP_NO_MIC")
+}
+
+func muteCodec(card int) {
+	amixer(card, "sset", "Internal Speakers", "off")
+	amixer(card, "sset", "Internal Speakers", "mute")
+	amixer(card, "sset", "Speaker", "mute")
+	amixer(card, "sset", "Speaker Amp", "mute")
+	amixer(card, "sset", "Headphone", "mute")
 }
 
 // AudioBuffer provides a thread-safe ring buffer feeding the audio output

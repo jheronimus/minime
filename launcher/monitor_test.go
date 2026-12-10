@@ -4,20 +4,20 @@ import "testing"
 
 func TestChooseAudioRoutePriority(t *testing.T) {
 	tests := []struct {
-		name string
-		st   MonitorState
-		want AudioRoute
+		name                 string
+		headphones, bt, hdmi bool
+		want                 AudioRoute
 	}{
-		{"speakers", MonitorState{}, AudioRouteSpeakers},
-		{"hdmi", MonitorState{HDMI: true}, AudioRouteHDMI},
-		{"jack beats hdmi", MonitorState{HDMI: true, Headphones: true}, AudioRouteHeadphones},
-		{"bluetooth beats hdmi", MonitorState{HDMI: true, BluetoothAudio: true}, AudioRouteBluetooth},
-		{"jack beats bluetooth", MonitorState{BluetoothAudio: true, Headphones: true}, AudioRouteHeadphones},
+		{"speakers", false, false, false, AudioRouteSpeakers},
+		{"hdmi", false, false, true, AudioRouteHDMI},
+		{"jack beats hdmi", true, false, true, AudioRouteHeadphones},
+		{"bluetooth beats hdmi", false, true, true, AudioRouteBluetooth},
+		{"jack beats bluetooth", true, true, false, AudioRouteHeadphones},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := chooseAudioRoute(tt.st); got != tt.want {
-				t.Fatalf("chooseAudioRoute(%+v) = %v, want %v", tt.st, got, tt.want)
+			if got := chooseAudioRoute(tt.headphones, tt.bt, tt.hdmi); got != tt.want {
+				t.Fatalf("chooseAudioRoute(%v,%v,%v) = %v, want %v", tt.headphones, tt.bt, tt.hdmi, got, tt.want)
 			}
 		})
 	}
@@ -103,8 +103,7 @@ func TestXboxFaceLayout(t *testing.T) {
 }
 
 func TestVolumeLevelScale(t *testing.T) {
-	ps := NewPlatformService()
-	defer func() { _ = ps.Close() }()
+	ps := &Audio{}
 
 	ps.SetVolumeLevel(0)
 	if got := ps.Volume(); got != 0 {

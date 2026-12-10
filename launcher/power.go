@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -410,4 +411,12 @@ func (p *Power) fireLowBattery(armed int64) {
 	if p.lowBatteryAt.CompareAndSwap(armed, 0) && p.deps.PowerOffRequest != nil {
 		p.deps.PowerOffRequest()
 	}
+}
+
+func readTrimmed(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
 }

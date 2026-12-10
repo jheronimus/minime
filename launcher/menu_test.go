@@ -24,9 +24,7 @@ func TestSettingsPersistence(t *testing.T) {
 		cfg.BluetoothEnabled = &off
 	})
 
-	ps := NewPlatformService()
-	defer func() { _ = ps.Close() }()
-	ps.BindSettings(s1)
+	ps := &Audio{settings: s1}
 	ps.SetVolume(65)
 
 	power := NewPower(PowerDeps{Settings: s1})
@@ -48,9 +46,8 @@ func TestSettingsPersistence(t *testing.T) {
 		t.Fatalf("expected Brightness=7, got %v", snap.Brightness)
 	}
 
-	ps2 := NewPlatformService()
-	defer func() { _ = ps2.Close() }()
-	ps2.BindSettings(s2)
+	ps2 := &Audio{settings: s2}
+	ps2.restoreVolume()
 	power2 := NewPower(PowerDeps{Settings: s2})
 	defer power2.Close()
 	if ps2.Volume() != 65 || power2.Brightness() != 7 {
