@@ -7,8 +7,7 @@ import (
 	"time"
 )
 
-// TestSessionTitleUsesDisplayName keeps the in-game menu on the clean game
-// name while savestates stay keyed by the ROM-derived storage title.
+// TestSessionTitleUsesDisplayName keeps the in-game menu on the clean game name while savestates stay keyed by the ROM-derived storage title.
 func TestSessionTitleUsesDisplayName(t *testing.T) {
 	s := &GameSession{title: "Final Fantasy VII (USA) (Disc 1)", displayTitle: "Final Fantasy VII"}
 	if got := s.Title(); got != "Final Fantasy VII" {
@@ -22,9 +21,7 @@ func TestSessionTitleUsesDisplayName(t *testing.T) {
 	}
 }
 
-// TestSessionCoreLoopStopsOnPause pins the threading contract the menu and the
-// savestate backend rely on: while paused, no goroutine is running the core, so
-// they may touch core state directly.
+// TestSessionCoreLoopStopsOnPause pins the threading contract the menu and the savestate backend rely on: while paused, no goroutine is running the core, so they may touch core state directly.
 func TestSessionCoreLoopStopsOnPause(t *testing.T) {
 	core := &stubCore{state: make([]byte, 64)}
 	s := &GameSession{title: "Loop", frames: newFrameQueue(), prof: newFrameProfiler(), audioBuf: NewAudioBuffer()}
@@ -179,8 +176,7 @@ func TestOptionValueUsesPersistedOverride(t *testing.T) {
 	}
 }
 
-// TestCoreOptionDefinitionCarriesHelpText pins that the v1 option help text
-// (Info) survives conversion into the Go-owned snapshot the menu reads.
+// TestCoreOptionDefinitionCarriesHelpText pins that the v1 option help text (Info) survives conversion into the Go-owned snapshot the menu reads.
 func TestCoreOptionDefinitionCarriesHelpText(t *testing.T) {
 	d := CoreOptionDefinition{
 		key:          cString("gambatte_gbc_color_correction"),

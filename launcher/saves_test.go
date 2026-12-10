@@ -48,8 +48,7 @@ func (c *recordingCore) Unserialize(data []byte, size uint) error {
 	return nil
 }
 
-// captureInto serializes state into the buffer and waits for the worker to
-// commit it, so tests observe a deterministic ring contents.
+// captureInto serializes state into the buffer and waits for the worker to commit it, so tests observe a deterministic ring contents.
 func captureInto(rw *RewindBuffer, state []byte) {
 	core := rw.runner.(*stubCore)
 	core.state = append([]byte(nil), state...)
@@ -119,8 +118,7 @@ func TestRewindBufferEviction(t *testing.T) {
 	}
 }
 
-// fillIncompressible writes a deterministic xorshift pattern: entries never
-// shrink below ~state size, so tiny budgets force eviction and wrap straddles.
+// fillIncompressible writes a deterministic xorshift pattern: entries never shrink below ~state size, so tiny budgets force eviction and wrap straddles.
 func fillIncompressible(s []byte, seed uint64) {
 	for j := range s {
 		seed ^= seed << 13
@@ -454,8 +452,7 @@ func TestFindSavestates(t *testing.T) {
 	}
 }
 
-// States from builds that kept them flat in saves/ move into the per-game
-// folder once, and a newer state already in place is never overwritten.
+// States from builds that kept them flat in saves/ move into the per-game folder once, and a newer state already in place is never overwritten.
 func TestMigrateSavestateLayout(t *testing.T) {
 	dir := t.TempDir()
 	legacy := []string{
@@ -578,12 +575,7 @@ func TestSavestateSlotRotation(t *testing.T) {
 	}
 }
 
-// A state written by a core whose serialized size later changed cannot be
-// restored; that must be reported as a layout mismatch, not the core's opaque
-// retro_unserialize failure.
-// A state written once the game had picked a smaller save type is shorter than
-// a fresh session's core asks for; it loads padded, because the state itself
-// records the save type. A state longer than the core can hold is refused.
+// A state written by a core whose serialized size later changed cannot be restored; that must be reported as a layout mismatch, not the core's opaque retro_unserialize failure. A state written once the game had picked a smaller save type is shorter than a fresh session's core asks for; it loads padded, because the state itself records the save type. A state longer than the core can hold is refused.
 func TestLoadSavestateSizeTolerance(t *testing.T) {
 	dir := t.TempDir()
 	// A short state is padded up to the core's size and handed over intact.

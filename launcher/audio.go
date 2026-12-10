@@ -109,9 +109,7 @@ type Audio struct {
 	wake chan struct{}
 }
 
-// NewAudio initializes the audio output device, the mixer and the persisted
-// volume level. The launcher may start before PipeWire, so callers retry when
-// this fails instead of failing the whole boot.
+// NewAudio initializes the audio output device, the mixer and the persisted volume level. The launcher may start before PipeWire, so callers retry when this fails instead of failing the whole boot.
 func NewAudio(settings *SettingsStore, notify func(NoticeOptions)) (*Audio, error) {
 	a := &Audio{
 		stopCh:   make(chan struct{}),
@@ -158,8 +156,7 @@ func (a *Audio) Close() error {
 	return nil
 }
 
-// SetNotify wires the OSD hook for route-change toasts. It runs before the
-// monitor starts, so Route never races it.
+// SetNotify wires the OSD hook for route-change toasts. It runs before the monitor starts, so Route never races it.
 func (a *Audio) SetNotify(f func(NoticeOptions)) { a.notify = f }
 
 // restoreVolume applies the persisted mixer level over the hardware default.
@@ -172,8 +169,7 @@ func (a *Audio) restoreVolume() {
 	}
 }
 
-// openAudioContext creates the process's single oto context. The application
-// name is how the PipeWire routing code finds this process's sink inputs.
+// openAudioContext creates the process's single oto context. The application name is how the PipeWire routing code finds this process's sink inputs.
 func openAudioContext() (*oto.Context, error) {
 	bootProfile("audio.context.begin")
 	ctx, ready, err := oto.NewContext(&oto.NewContextOptions{
@@ -213,12 +209,10 @@ func (a *Audio) Volume() int {
 	return a.volume
 }
 
-// SetCodecMuted keeps the codec path silent while Bluetooth or HDMI is the
-// active output, even if the volume rocker runs while they are connected.
+// SetCodecMuted keeps the codec path silent while Bluetooth or HDMI is the active output, even if the volume rocker runs while they are connected.
 func (a *Audio) SetCodecMuted(on bool) { a.codecMuted.Store(on) }
 
-// ReapplyVolume pushes the current level back to the mixer, used after the
-// codec path is re-enabled following a Bluetooth/HDMI route.
+// ReapplyVolume pushes the current level back to the mixer, used after the codec path is re-enabled following a Bluetooth/HDMI route.
 func (a *Audio) ReapplyVolume() {
 	a.mu.Lock()
 	ctrl := a.mixerControl
@@ -258,9 +252,7 @@ func (a *Audio) SetVolume(val int) {
 	}
 }
 
-// volumeWorker applies coalesced volume levels to the mixer. It reads
-// a.mixerControl without the mutex: probeAudioMixer sets it once during
-// initialization, before the worker starts, and it is never written again.
+// volumeWorker applies coalesced volume levels to the mixer. It reads a.mixerControl without the mutex: probeAudioMixer sets it once during initialization, before the worker starts, and it is never written again.
 func (a *Audio) volumeWorker() {
 	for {
 		select {
@@ -275,11 +267,7 @@ func (a *Audio) volumeWorker() {
 	}
 }
 
-// applyMixerVolume applies one level to the audible output. PipeWire owns the
-// hardware volume while its Pulse server is up — the raw mixer controls it
-// exposes either do not track the sink or are overwritten — so the sink gets
-// the level first; the raw mixer writes stay as the fallback for setups
-// without the Pulse compatibility layer.
+// applyMixerVolume applies one level to the audible output. PipeWire owns the hardware volume while its Pulse server is up — the raw mixer controls it exposes either do not track the sink or are overwritten — so the sink gets the level first; the raw mixer writes stay as the fallback for setups without the Pulse compatibility layer.
 func (a *Audio) applyMixerVolume(v int) {
 	if v > 0 {
 		_ = exec.Command("pactl", "set-sink-mute", "@DEFAULT_SINK@", "0").Run()
@@ -321,11 +309,7 @@ func (a *Audio) AdjustVolume(increase bool) {
 	a.SetVolume(a.Volume() + step)
 }
 
-// probeAudioMixer discovers the mixer control via amixer. The card layout
-// differs between the supported SoCs (Line Out on H700, Master on RK3566), so
-// try the known controls in order rather than pinning one per board. The
-// audible level comes from the Pulse sink when it is up; the raw control's
-// percentage is the fallback.
+// probeAudioMixer discovers the mixer control via amixer. The card layout differs between the supported SoCs (Line Out on H700, Master on RK3566), so try the known controls in order rather than pinning one per board. The audible level comes from the Pulse sink when it is up; the raw control's percentage is the fallback.
 func (a *Audio) probeAudioMixer() {
 	if out, err := exec.Command("amixer", "scontrols").Output(); err == nil {
 		str := string(out)
@@ -353,8 +337,7 @@ func (a *Audio) probeAudioMixer() {
 	}
 }
 
-// pulseSinkVolume reports the default sink's volume percentage, or ok=false
-// when the Pulse server is unreachable.
+// pulseSinkVolume reports the default sink's volume percentage, or ok=false when the Pulse server is unreachable.
 func pulseSinkVolume() (int, bool) {
 	out, err := exec.Command("pactl", "get-sink-volume", "@DEFAULT_SINK@").Output()
 	if err != nil {
@@ -377,12 +360,7 @@ func parseAmixerPercent(out string) (int, bool) {
 	return v, true
 }
 
-// unmuteCodecOutputs switches the codec's output stages on after the audio
-// server has configured the card. PipeWire's UCM route writes the Speaker
-// DAPM switch off while it probes the device, which leaves the sink running
-// with no audible output; the init script's earlier amixer call runs before
-// that and is overwritten. Both the default card and card 0 are tried because
-// the UCM and direct ALSA control namespaces differ.
+// unmuteCodecOutputs switches the codec's output stages on after the audio server has configured the card. PipeWire's UCM route writes the Speaker DAPM switch off while it probes the device, which leaves the sink running with no audible output; the init script's earlier amixer call runs before that and is overwritten. Both the default card and card 0 are tried because the UCM and direct ALSA control namespaces differ.
 func unmuteCodecOutputs() {
 	if runtime.GOOS != "linux" {
 		return
@@ -399,9 +377,7 @@ func unmuteCodecOutputs() {
 	}
 }
 
-// applyPulseSinkVolume makes the launcher's saved volume authoritative after
-// PipeWire has restored its own sink level. PipeWire owns the hardware volume
-// control, so writing amixer before it starts is overwritten.
+// applyPulseSinkVolume makes the launcher's saved volume authoritative after PipeWire has restored its own sink level. PipeWire owns the hardware volume control, so writing amixer before it starts is overwritten.
 func applyPulseSinkVolume(settings *SettingsStore) {
 	if runtime.GOOS != "linux" {
 		return
@@ -418,17 +394,14 @@ func applyPulseSinkVolume(settings *SettingsStore) {
 
 // --- Output route ---
 
-// SetRouteInputs wires the route's peripheral sources: the Bluetooth audio
-// devices from the link domain and HDMI presence from the video domain. It
-// runs before Watch starts, so the watch goroutine never races it.
+// SetRouteInputs wires the route's peripheral sources: the Bluetooth audio devices from the link domain and HDMI presence from the video domain. It runs before Watch starts, so the watch goroutine never races it.
 func (a *Audio) SetRouteInputs(bt BluetoothBackend, hdmi func() bool) {
 	a.mu.Lock()
 	a.bt, a.hdmi = bt, hdmi
 	a.mu.Unlock()
 }
 
-// SetHeadphones records a jack switch transition from the input listeners and
-// requests an immediate re-route.
+// SetHeadphones records a jack switch transition from the input listeners and requests an immediate re-route.
 func (a *Audio) SetHeadphones(on bool) {
 	if on {
 		a.hpSignal.Store(1)
@@ -441,9 +414,7 @@ func (a *Audio) SetHeadphones(on bool) {
 	}
 }
 
-// Watch applies the boot route immediately and then re-applies it once a
-// second and on jack switches: the periodic re-run retries a failed sink move
-// and follows the switchless boards' ALSA jack state.
+// Watch applies the boot route immediately and then re-applies it once a second and on jack switches: the periodic re-run retries a failed sink move and follows the switchless boards' ALSA jack state.
 func (a *Audio) Watch() {
 	a.probeJack()
 	a.applyRoute()
@@ -467,9 +438,7 @@ func (a *Audio) watchLoop() {
 	}
 }
 
-// probeJack reads the ALSA jack control for boards that report the 3.5mm
-// socket only as a mixer switch. A codec with no jack control sets
-// jackUnsupported once so the probe stops running every second.
+// probeJack reads the ALSA jack control for boards that report the 3.5mm socket only as a mixer switch. A codec with no jack control sets jackUnsupported once so the probe stops running every second.
 func (a *Audio) probeJack() {
 	if a.hpSignal.Load() >= 0 || a.jackUnsupported.Load() {
 		return
@@ -509,13 +478,7 @@ func (a *Audio) headphones() bool {
 	return a.hpProbe.Load()
 }
 
-// applyRoute applies the audio output for the current peripherals: it picks
-// the route from the jack state, the Bluetooth audio devices and HDMI, then
-// switches the codec path and moves Minime's Pulse streams to the matching
-// sink, toasting a completed change. The audio context never changes: PipeWire
-// moves existing streams, so a running game keeps playing. A failed sink move
-// clears hasApplied so the next tick retries instead of leaving the route
-// unapplied until the device reconnects.
+// applyRoute applies the audio output for the current peripherals: it picks the route from the jack state, the Bluetooth audio devices and HDMI, then switches the codec path and moves Minime's Pulse streams to the matching sink, toasting a completed change. The audio context never changes: PipeWire moves existing streams, so a running game keeps playing. A failed sink move clears hasApplied so the next tick retries instead of leaving the route unapplied until the device reconnects.
 func (a *Audio) applyRoute() {
 	if runtime.GOOS != "linux" {
 		return
@@ -572,9 +535,7 @@ func (a *Audio) applyRoute() {
 	}
 }
 
-// routePipeWireAudio makes the selected sink the default and moves Minime's
-// existing Pulse streams onto it. PipeWire owns the hardware graph, so this is
-// the only operation needed when the output route changes.
+// routePipeWireAudio makes the selected sink the default and moves Minime's existing Pulse streams onto it. PipeWire owns the hardware graph, so this is the only operation needed when the output route changes.
 func routePipeWireAudio(route AudioRoute, btAddr string) error {
 	if _, err := exec.LookPath("pactl"); err != nil {
 		return fmt.Errorf("pactl unavailable: %w", err)
@@ -598,9 +559,7 @@ func routePipeWireAudio(route AudioRoute, btAddr string) error {
 	return nil
 }
 
-// choosePipeWireSink picks the PipeWire sink that matches the route. Bluetooth
-// sinks are named bluez_output.<address with underscores>.<profile>; HDMI and
-// analog sinks carry those words in their ALSA-derived names.
+// choosePipeWireSink picks the PipeWire sink that matches the route. Bluetooth sinks are named bluez_output.<address with underscores>.<profile>; HDMI and analog sinks carry those words in their ALSA-derived names.
 func choosePipeWireSink(sinks string, route AudioRoute, btAddr string) string {
 	var bluezFallback string
 	addrPrefix := "bluez_output." + strings.ToLower(strings.ReplaceAll(btAddr, ":", "_"))
@@ -633,8 +592,7 @@ func choosePipeWireSink(sinks string, route AudioRoute, btAddr string) string {
 	return bluezFallback
 }
 
-// minimeSinkInputs lists PipeWire's Pulse sink-input indexes owned by this
-// process, so a route change moves the game and interface sounds together.
+// minimeSinkInputs lists PipeWire's Pulse sink-input indexes owned by this process, so a route change moves the game and interface sounds together.
 func minimeSinkInputs() []string {
 	out, err := exec.Command("pactl", "list", "sink-inputs").Output()
 	if err != nil {
@@ -700,8 +658,7 @@ func soundCards() (codec, hdmi int) {
 	return codec, hdmi
 }
 
-// amixer runs one mixer command against the codec card. A negative card index
-// falls back to ALSA's default control device.
+// amixer runs one mixer command against the codec card. A negative card index falls back to ALSA's default control device.
 func amixer(card int, args ...string) {
 	argv := []string{"-q"}
 	if card >= 0 {
@@ -775,8 +732,7 @@ func (ab *AudioBuffer) SetRates(rateIn, rateOut int) {
 	ab.histR = [4]float64{}
 }
 
-// Reset discards all buffered samples and resets interpolation history, so
-// audio held during fast-forward or rewind never plays stale sound.
+// Reset discards all buffered samples and resets interpolation history, so audio held during fast-forward or rewind never plays stale sound.
 func (ab *AudioBuffer) Reset() {
 	ab.mutex.Lock()
 	defer ab.mutex.Unlock()
@@ -787,8 +743,7 @@ func (ab *AudioBuffer) Reset() {
 	ab.histR = [4]float64{}
 }
 
-// WriteSamples receives interleaved stereo 16-bit PCM from the emulation core,
-// resamples to outputSampleRate with Dynamic Rate Control, and pushes to the ring buffer.
+// WriteSamples receives interleaved stereo 16-bit PCM from the emulation core, resamples to outputSampleRate with Dynamic Rate Control, and pushes to the ring buffer.
 func (ab *AudioBuffer) WriteSamples(samples []int16) {
 	frames := len(samples) / 2
 	if frames == 0 {
@@ -835,9 +790,7 @@ func (ab *AudioBuffer) WriteSamples(samples []int16) {
 	}
 }
 
-// pushFrame appends a single 16-bit stereo frame (4 bytes) to the circular
-// buffer with one 32-bit store. If the buffer is full, it drops the oldest
-// frame to preserve bounded audio latency.
+// pushFrame appends a single 16-bit stereo frame (4 bytes) to the circular buffer with one 32-bit store. If the buffer is full, it drops the oldest frame to preserve bounded audio latency.
 func (ab *AudioBuffer) pushFrame(left, right int16) {
 	if ab.size+4 > audioBufferCapacity {
 		ab.head = (ab.head + 4) & audioRingMask
@@ -873,8 +826,7 @@ func (ab *AudioBuffer) Read(dest []byte) (int, error) {
 	return toRead, nil
 }
 
-// hermiteInterpolation computes 4-point cubic Hermite interpolation.
-// t is the fractional phase in [0, 1).
+// hermiteInterpolation computes 4-point cubic Hermite interpolation. t is the fractional phase in [0, 1).
 func hermiteInterpolation(p0, p1, p2, p3, t float64) float64 {
 	c0 := p1
 	c1 := 0.5 * (p2 - p0)

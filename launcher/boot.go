@@ -1,6 +1,4 @@
-// Boot/charging/shutdown splash, synthesized interface sounds, pre-Ebiten
-// DRM/framebuffer presentation, and the restart (`RestartUI`) / power-off
-// (`PowerOff`) paths including boot logging.
+// Boot/charging/shutdown splash, synthesized interface sounds, pre-Ebiten DRM/framebuffer presentation, and the restart (`RestartUI`) / power-off (`PowerOff`) paths including boot logging.
 package main
 
 import (
@@ -257,13 +255,7 @@ type splashState struct {
 	stopCh    chan struct{}
 }
 
-// newBootSplash returns a splash whose clock and chime start together once the
-// audio device exists. The animation is a score: each note is timed to the word
-// it belongs to, so starting the visuals before the sound is audible leaves the
-// jingle behind the animation. The idle first frame (the accent dot) covers the
-// audio warm-up instead, and the same state is shared by the framebuffer
-// renderer that runs before Ebiten and by the Ebiten renderer that takes over,
-// so the clock never restarts at the handoff.
+// newBootSplash returns a splash whose clock and chime start together once the audio device exists. The animation is a score: each note is timed to the word it belongs to, so starting the visuals before the sound is audible leaves the jingle behind the animation. The idle first frame (the accent dot) covers the audio warm-up instead, and the same state is shared by the framebuffer renderer that runs before Ebiten and by the Ebiten renderer that takes over, so the clock never restarts at the handoff.
 func newBootSplash(audioReady func() (*SoundEffects, bool), fifoPath string) *splashState {
 	s := &splashState{
 		audioReady: audioReady,
@@ -275,8 +267,7 @@ func newBootSplash(audioReady func() (*SoundEffects, bool), fifoPath string) *sp
 	return s
 }
 
-// Elapsed reports the animation time and whether it has started. Before the
-// audio device is ready the splash shows its idle first frame.
+// Elapsed reports the animation time and whether it has started. Before the audio device is ready the splash shows its idle first frame.
 func (s *splashState) Elapsed() (float64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -352,10 +343,7 @@ func (s *splashState) applyStatusLine(line string) {
 	}
 }
 
-// Update advances the splash animation. Returns true when the sequence is complete.
-// The first call that sees the audio device ready starts the clock and plays the
-// chime from its first sample, so the notes stay on the words they belong to.
-// Both renderers call Update; only one of them gets to start the sequence.
+// Update advances the splash animation. Returns true when the sequence is complete. The first call that sees the audio device ready starts the clock and plays the chime from its first sample, so the notes stay on the words they belong to. Both renderers call Update; only one of them gets to start the sequence.
 func (s *splashState) Update() bool {
 	s.mu.Lock()
 	started := s.started
@@ -1072,8 +1060,7 @@ const (
 	kdGraphics = 0x01
 )
 
-// setConsoleGraphicsMode pins the active VT out of text mode so fbcon does not
-// repaint the frame painted into its buffer.
+// setConsoleGraphicsMode pins the active VT out of text mode so fbcon does not repaint the frame painted into its buffer.
 func setConsoleGraphicsMode() {
 	f, err := os.OpenFile("/dev/tty0", os.O_RDWR, 0)
 	if err != nil {
@@ -1276,17 +1263,7 @@ func (f *cpuFont) draw(dst *image.RGBA, s string, xTop, yTop float64, c color.RG
 	}
 }
 
-// runPreEbitenSplash renders the boot or shutdown splash directly to a DRM dumb
-// buffer before Ebitengine/Mesa initializes, optionally running bgInit in
-// parallel. Returns true when handled on DRM, false to fall back to Ebitengine.
-//
-// audio reports whether the sound effects (and therefore the audio device) are
-// ready yet: the first frame goes up immediately, but the animation and its
-// chime wait for audio so the two stay in sync. Powering up the codec costs
-// about a second on these SoCs, and it used to run before the screen was lit.
-// drawBootSplashCPU renders one boot-splash frame with the CPU rasterizer used
-// by the framebuffer renderer. It mirrors splashState.Draw so the handoff to
-// Ebiten at the same elapsed time is visually seamless.
+// runPreEbitenSplash renders the boot or shutdown splash directly to a DRM dumb buffer before Ebitengine/Mesa initializes, optionally running bgInit in parallel. Returns true when handled on DRM, false to fall back to Ebitengine.  audio reports whether the sound effects (and therefore the audio device) are ready yet: the first frame goes up immediately, but the animation and its chime wait for audio so the two stay in sync. Powering up the codec costs about a second on these SoCs, and it used to run before the screen was lit. drawBootSplashCPU renders one boot-splash frame with the CPU rasterizer used by the framebuffer renderer. It mirrors splashState.Draw so the handoff to Ebiten at the same elapsed time is visually seamless.
 func drawBootSplashCPU(dst *image.RGBA, w, h int, faceLogo, faceSub *cpuFont, splash *splashState, t float64, started bool) {
 	yLogo := float64(h)/2 - 54
 
@@ -1345,8 +1322,7 @@ func drawBootSplashCPU(dst *image.RGBA, w, h int, faceLogo, faceSub *cpuFont, sp
 	}
 }
 
-// drawStatusPillCPU renders the bottom progress pill with the CPU rasterizer,
-// matching the Ebiten pill drawn by splashState.drawBootLogo.
+// drawStatusPillCPU renders the bottom progress pill with the CPU rasterizer, matching the Ebiten pill drawn by splashState.drawBootLogo.
 func drawStatusPillCPU(dst *image.RGBA, w, h int, faceSub *cpuFont, msg string, pct float64) {
 	const pw, ph = 256, 38
 	px0 := (w - pw) / 2
@@ -1364,10 +1340,7 @@ func drawStatusPillCPU(dst *image.RGBA, w, h int, faceSub *cpuFont, msg string, 
 	}
 }
 
-// runFramebufferSplash paints the boot animation through the kernel's fbdev
-// console instead of DRM. It deliberately takes no DRM master, so Ebiten can
-// initialize on the main goroutine at the same time. The shared splash clock
-// keeps the animation and chime in step across the handoff.
+// runFramebufferSplash paints the boot animation through the kernel's fbdev console instead of DRM. It deliberately takes no DRM master, so Ebiten can initialize on the main goroutine at the same time. The shared splash clock keeps the animation and chime in step across the handoff.
 func runFramebufferSplash(s *splashState, stop <-chan struct{}) {
 	if runtime.GOOS != "linux" || s == nil {
 		return
@@ -1608,9 +1581,7 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 // and would stay powered (and warm) all night on the charger.
 const chargingScreenTimeout = 5 * time.Second
 
-// runChargingScreen draws the charger-idle screen and waits for the power key.
-// It runs from the initramfs, before OpenRC and the launcher exist, and returns
-// an exit code: 0 to continue booting, 1 when the caller should power off.
+// runChargingScreen draws the charger-idle screen and waits for the power key. It runs from the initramfs, before OpenRC and the launcher exist, and returns an exit code: 0 to continue booting, 1 when the caller should power off.
 func runChargingScreen() int {
 	bootProfile("charging.drm.begin")
 	disp, err := openInitramfsDisplay()
@@ -1661,9 +1632,7 @@ func runChargingScreen() int {
 	}
 }
 
-// drawChargingScreenCPU renders the charger-idle screen in the bootsplash's
-// typography and palette: the wordmark with the accent dot hopping into place
-// over its dotless "ı", and a plain hint telling the user how to continue.
+// drawChargingScreenCPU renders the charger-idle screen in the bootsplash's typography and palette: the wordmark with the accent dot hopping into place over its dotless "ı", and a plain hint telling the user how to continue.
 func drawChargingScreenCPU(dst *image.RGBA, w, h int, faceTitle, faceHint *cpuFont, t float64) {
 	// Dotless i: the accent dot is the only dot in the word, and it is what
 	// animates. "charging" is set with U+0131 in its place.
@@ -1684,9 +1653,7 @@ func drawChargingScreenCPU(dst *image.RGBA, w, h int, faceTitle, faceHint *cpuFo
 	faceHint.draw(dst, hint, (float64(w)-hw)/2, float64(h-64), theme.textMuted)
 }
 
-// chargingDot places the accent dot at time t: it fades in over the "a" after a
-// short delay, hops across "r" and "g", and comes to rest over the dotless
-// "ı", which is where the word's only dot belongs.
+// chargingDot places the accent dot at time t: it fades in over the "a" after a short delay, hops across "r" and "g", and comes to rest over the dotless "ı", which is where the word's only dot belongs.
 func chargingDot(faceTitle *cpuFont, x, t float64) (dotX, alpha, hop float64) {
 	letter := func(prefix, glyph string) float64 {
 		return x + faceTitle.width(prefix) + faceTitle.width(glyph)/2
@@ -1722,10 +1689,7 @@ func chargingDot(faceTitle *cpuFont, x, t float64) (dotX, alpha, hop float64) {
 	return dotX, alpha, hop
 }
 
-// runStatusScreen draws the boot splash with a progress pill fed by the status
-// FIFO. It runs from the initramfs while the SD card is expanded, so the first
-// boot shows the Minime wordmark instead of a black panel. It returns when the
-// writer closes the FIFO (the expansion is over) or after a hard timeout.
+// runStatusScreen draws the boot splash with a progress pill fed by the status FIFO. It runs from the initramfs while the SD card is expanded, so the first boot shows the Minime wordmark instead of a black panel. It returns when the writer closes the FIFO (the expansion is over) or after a hard timeout.
 func runStatusScreen(fifo string) int {
 	disp, err := openInitramfsDisplay()
 	if err != nil {
@@ -1783,9 +1747,7 @@ func runStatusScreen(fifo string) int {
 	}
 }
 
-// openInitramfsDisplay opens the DRM output for a pre-OpenRC screen. The panel
-// driver can probe slightly after /init starts, so the first attempt is retried
-// for a moment instead of letting the screen silently fall through.
+// openInitramfsDisplay opens the DRM output for a pre-OpenRC screen. The panel driver can probe slightly after /init starts, so the first attempt is retried for a moment instead of letting the screen silently fall through.
 func openInitramfsDisplay() (*drmDumbDisplay, error) {
 	if runtime.GOOS != "linux" {
 		return nil, fmt.Errorf("no DRM on this platform")
@@ -1810,8 +1772,7 @@ func openInitramfsDisplay() (*drmDumbDisplay, error) {
 // releaseCardForShutdown.
 var launcherLog *os.File
 
-// initLogging points stderr at the per-boot log the init script names, so crash
-// output survives the boot and the supervisor can keep its own stdio closed.
+// initLogging points stderr at the per-boot log the init script names, so crash output survives the boot and the supervisor can keep its own stdio closed.
 func initLogging() {
 	path := os.Getenv("MINIME_LOG_FILE")
 	if path == "" {
@@ -1825,10 +1786,7 @@ func initLogging() {
 	os.Stderr = f
 }
 
-// RestartUI re-executes the launcher in place. When a game is running its
-// state is written to a temporary slot and carried across the exec; the next
-// process resumes and deletes that slot. Used when the display output changes
-// and Ebiten's GBM backend has to choose a connector again.
+// RestartUI re-executes the launcher in place. When a game is running its state is written to a temporary slot and carried across the exec; the next process resumes and deletes that slot. Used when the display output changes and Ebiten's GBM backend has to choose a connector again.
 func RestartUI(session *GameSession, req *LaunchRequest) error {
 	if runtime.GOOS != "linux" {
 		return nil
@@ -1872,14 +1830,7 @@ func RestartUI(session *GameSession, req *LaunchRequest) error {
 	return syscall.Exec(exe, os.Args, env)
 }
 
-// PowerOff shuts the machine down, or restarts it when restart is set. Both
-// endings share one path: the shutdown splash is drawn, the launcher lets go of
-// the files it keeps open on the card, and only then is the power state asked
-// for. init runs its shutdown runlevel afterwards, which flushes the FAT
-// volumes and unmounts them; going straight to rebootDevice or poweroffDevice
-// leaves the card mounted and dirty, and makes the initramfs fsck it next boot.
-// audioReady reports the shutdown jingle once the audio device is up, so the
-// animation is never held back by audio; nil plays it without sound.
+// PowerOff shuts the machine down, or restarts it when restart is set. Both endings share one path: the shutdown splash is drawn, the launcher lets go of the files it keeps open on the card, and only then is the power state asked for. init runs its shutdown runlevel afterwards, which flushes the FAT volumes and unmounts them; going straight to rebootDevice or poweroffDevice leaves the card mounted and dirty, and makes the initramfs fsck it next boot. audioReady reports the shutdown jingle once the audio device is up, so the animation is never held back by audio; nil plays it without sound.
 func PowerOff(audioReady func() (*SoundEffects, bool), restart bool) error {
 	if runtime.GOOS != "linux" {
 		return nil
@@ -1902,10 +1853,7 @@ func PowerOff(audioReady func() (*SoundEffects, bool), restart bool) error {
 	return nil
 }
 
-// releaseCardForShutdown drops this process's references to the system card so
-// the shutdown runlevel can actually unmount it: the launcher's working
-// directory and its log file (stdout/stderr, opened by init.d/minime) both live
-// on the card, and either one keeps the FAT volume busy.
+// releaseCardForShutdown drops this process's references to the system card so the shutdown runlevel can actually unmount it: the launcher's working directory and its log file (stdout/stderr, opened by init.d/minime) both live on the card, and either one keeps the FAT volume busy.
 func releaseCardForShutdown() {
 	if root := appRoot(); root != "." {
 		if wd, err := os.Getwd(); err == nil && (wd == root || strings.HasPrefix(wd, root+"/")) {

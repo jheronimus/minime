@@ -178,8 +178,7 @@ func (m *Menu) SetDiscs(b DiscsBackend) {
 	m.discs = b
 }
 
-// BindAccounts connects the Online accounts page to persistent settings and
-// the background art scraper. Optional; the page is inert until bound.
+// BindAccounts connects the Online accounts page to persistent settings and the background art scraper. Optional; the page is inert until bound.
 func (m *Menu) BindAccounts(settings *SettingsStore, scraper *Scraper) {
 	m.settings = settings
 	m.scraper = scraper
@@ -319,8 +318,7 @@ func (m *Menu) enterPage(p menuPage) {
 	m.setStatus("")
 }
 
-// backToParent pops to the page that opened the current one (the main page at
-// the top level).
+// backToParent pops to the page that opened the current one (the main page at the top level).
 func (m *Menu) backToParent() {
 	m.sfx.PlayBack()
 	if n := len(m.parents); n > 0 {
@@ -373,13 +371,10 @@ func (m *Menu) pollButtons() (pressed uint32) {
 		DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight)
 }
 
-// SuppressNextInput swallows the next input poll. Menu+B takes a system
-// screenshot; the B must not also reach the open menu as a Back/close.
+// SuppressNextInput swallows the next input poll. Menu+B takes a system screenshot; the B must not also reach the open menu as a Back/close.
 func (m *Menu) SuppressNextInput() { m.suppressInp = true }
 
-// onMain schedules fn to run on the next Update. Background workers report
-// results this way instead of mutating navigation state that Update and Draw
-// read on the main goroutine.
+// onMain schedules fn to run on the next Update. Background workers report results this way instead of mutating navigation state that Update and Draw read on the main goroutine.
 func (m *Menu) onMain(fn func()) {
 	m.dispatch <- fn
 }
@@ -468,9 +463,7 @@ type mainItem struct {
 	stepper bool
 }
 
-// mainItems builds the full-screen menu rows for the current context. In-game
-// the list follows MinUI and Allium (Continue, Save, Load, Options, ... Quit);
-// the launcher keeps its flat list of system pages.
+// mainItems builds the full-screen menu rows for the current context. In-game the list follows MinUI and Allium (Continue, Save, Load, Options, ... Quit); the launcher keeps its flat list of system pages.
 func (m *Menu) mainItems() []mainItem {
 	if m.inGame {
 		items := []mainItem{
@@ -512,9 +505,7 @@ func (m *Menu) mainItems() []mainItem {
 	return items
 }
 
-// optionsItems is the in-game Options page: the system toggles plus the two
-// settings pages the pause menu offers. A connected controller also gets the
-// volume entry here in the launcher context.
+// optionsItems is the in-game Options page: the system toggles plus the two settings pages the pause menu offers. A connected controller also gets the volume entry here in the launcher context.
 func (m *Menu) optionsItems() []mainItem {
 	return []mainItem{
 		{id: mainItemWiFi, label: "Wi-Fi", value: m.wifiValue()},
@@ -601,8 +592,7 @@ func (m *Menu) settingTheme() string {
 	return m.settings.Snapshot().InterfaceTheme
 }
 
-// cycleInterface switches to the next (dir 1) or previous (dir -1) Interface
-// palette, applying it immediately and persisting the choice.
+// cycleInterface switches to the next (dir 1) or previous (dir -1) Interface palette, applying it immediately and persisting the choice.
 func (m *Menu) cycleInterface(dir int) {
 	next := (themeIndexByName(m.settingTheme()) + dir + len(interfaceThemes)) % len(interfaceThemes)
 	t := interfaceThemes[next]
@@ -813,8 +803,7 @@ func (m *Menu) updateOptions(pressed uint32) MenuAction {
 	return MenuActionNone
 }
 
-// slotCount is the number of preview positions for Save or Load. Save always
-// offers one extra empty slot at the end; Load lists only existing slots.
+// slotCount is the number of preview positions for Save or Load. Save always offers one extra empty slot at the end; Load lists only existing slots.
 func (m *Menu) slotCount(save bool) int {
 	n := len(m.ssSlots)
 	if save {
@@ -823,8 +812,7 @@ func (m *Menu) slotCount(save bool) int {
 	return n
 }
 
-// focusSlot seeds the slot preview when Save or Load takes focus: Save opens
-// on the shortcut's target slot, Load on the newest state.
+// focusSlot seeds the slot preview when Save or Load takes focus: Save opens on the shortcut's target slot, Load on the newest state.
 func (m *Menu) focusSlot(it mainItem) {
 	if m.savestates == nil {
 		return
@@ -841,8 +829,7 @@ func (m *Menu) focusSlot(it mainItem) {
 	}
 }
 
-// stepSlot moves the Save/Load preview by one slot, wrapping over the used
-// slots (plus the spare Save slot).
+// stepSlot moves the Save/Load preview by one slot, wrapping over the used slots (plus the spare Save slot).
 func (m *Menu) stepSlot(pressed uint32, save bool) {
 	count := m.slotCount(save)
 	if count == 0 {
@@ -890,8 +877,7 @@ func (m *Menu) loadSlot(slot int) MenuAction {
 	return MenuActionClose
 }
 
-// saveState writes the current state into the given slot and refreshes the
-// preview so the new thumbnail shows.
+// saveState writes the current state into the given slot and refreshes the preview so the new thumbnail shows.
 func (m *Menu) saveState(slot int) {
 	if m.savestates == nil {
 		return
@@ -905,9 +891,7 @@ func (m *Menu) saveState(slot int) {
 	m.ssSlot = slot
 }
 
-// requestConfirm raises the savestate confirmation dialog. load selects the
-// load warning over the overwrite one; resumeAfter is set when the prompt came
-// from a shortcut outside the menu.
+// requestConfirm raises the savestate confirmation dialog. load selects the load warning over the overwrite one; resumeAfter is set when the prompt came from a shortcut outside the menu.
 func (m *Menu) requestConfirm(slot int, load, resumeAfter bool) {
 	m.ssConfirmSlot = slot
 	m.ssConfirmCursor = 0
@@ -921,16 +905,12 @@ func (m *Menu) requestOverwrite(slot int, resumeAfter bool) {
 	m.requestConfirm(slot, false, resumeAfter)
 }
 
-// PromptOverwriteSave asks whether to overwrite an occupied slot, resuming the
-// game once the prompt is answered. Used by the shortcut save action, where
-// the menu is opened solely to host the confirmation.
+// PromptOverwriteSave asks whether to overwrite an occupied slot, resuming the game once the prompt is answered. Used by the shortcut save action, where the menu is opened solely to host the confirmation.
 func (m *Menu) PromptOverwriteSave(slot int) {
 	m.requestOverwrite(slot, true)
 }
 
-// PromptLoadState asks whether to restore a slot, warning that the current
-// progress is lost, and resumes the game once the prompt is answered. Used by
-// the shortcut load action.
+// PromptLoadState asks whether to restore a slot, warning that the current progress is lost, and resumes the game once the prompt is answered. Used by the shortcut load action.
 func (m *Menu) PromptLoadState(slot int) {
 	m.requestConfirm(slot, true, true)
 }
@@ -974,9 +954,7 @@ func (m *Menu) updateSaveConfirm(pressed uint32) MenuAction {
 	return MenuActionNone
 }
 
-// deleteState removes the given savestate slot and refreshes the strip. The
-// preview falls back to the preceding slot (or the newest survivor), so it
-// never lands on the hole the delete just left.
+// deleteState removes the given savestate slot and refreshes the strip. The preview falls back to the preceding slot (or the newest survivor), so it never lands on the hole the delete just left.
 func (m *Menu) deleteState(slot int) {
 	if slot < 0 || slot >= len(m.ssSlots) || !m.ssSlots[slot].Exists {
 		m.setStatus("No save to delete")
@@ -1350,8 +1328,7 @@ func (m *Menu) enterGameSettings() {
 	m.gsShownAt = time.Now()
 }
 
-// updateGameSettings edits a local draft. Values only reach the running core
-// when the user saves them from the scope prompt.
+// updateGameSettings edits a local draft. Values only reach the running core when the user saves them from the scope prompt.
 func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
 	if m.gsSavePrompt {
 		return m.updateSaveScope(pressed)
@@ -1407,8 +1384,7 @@ func (m *Menu) setDraftOption(index int, value string) {
 	m.gsItems[index].Value = value
 }
 
-// updateSaveScope routes the save-scope dialog: A saves, B returns to the
-// option list, X discards the staged changes.
+// updateSaveScope routes the save-scope dialog: A saves, B returns to the option list, X discards the staged changes.
 func (m *Menu) updateSaveScope(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
 		m.gsSaveCursor = 1 - m.gsSaveCursor
@@ -1506,8 +1482,7 @@ func (m *Menu) enterDisks() {
 	m.cursor = m.currentDisk(n)
 }
 
-// updateDisks routes the tray: A inserts the focused disc and resumes, B backs
-// out without changing anything.
+// updateDisks routes the tray: A inserts the focused disc and resumes, B backs out without changing anything.
 func (m *Menu) updateDisks(pressed uint32) MenuAction {
 	n := m.diskCount()
 	if n <= 1 {
@@ -1572,9 +1547,7 @@ func (m *Menu) drawDisks(screen *ebiten.Image, w, h int) {
 	}
 }
 
-// cycleChoice returns the choice after (dir 1) or before (dir -1) the current
-// value, wrapping around. A value the core did not declare maps to the first
-// choice (dir 1) or the last one (dir -1).
+// cycleChoice returns the choice after (dir 1) or before (dir -1) the current value, wrapping around. A value the core did not declare maps to the first choice (dir 1) or the last one (dir -1).
 func cycleChoice(choices []CoreOptionChoice, cur string, dir int) string {
 	if len(choices) == 0 {
 		return cur
@@ -1609,8 +1582,7 @@ func (m *Menu) refreshSavestates() {
 	}
 }
 
-// stateThumb decodes and caches the preview thumbnail of a slot, returning
-// nil when the slot has none.
+// stateThumb decodes and caches the preview thumbnail of a slot, returning nil when the slot has none.
 func (m *Menu) stateThumb(slot int) *ebiten.Image {
 	if m.savestates == nil || slot >= len(m.ssSlots) || !m.ssSlots[slot].HasThumbnail {
 		return nil
@@ -1628,9 +1600,7 @@ func (m *Menu) stateThumb(slot int) *ebiten.Image {
 
 // --- Full-Screen MinUI / Allium-Inspired Renderer ---
 
-// Draw renders the full-screen menu: the dimmed frame, the current page and
-// contextual key hints. The caller draws the underlying launcher or paused
-// game first.
+// Draw renders the full-screen menu: the dimmed frame, the current page and contextual key hints. The caller draws the underlying launcher or paused game first.
 func (m *Menu) Draw(screen *ebiten.Image) {
 	if !m.open {
 		return
@@ -1784,10 +1754,7 @@ const menuEntryPitch = 46
 // instead of running underneath it.
 const menuTrayReserve = 190
 
-// drawScreen paints the full-screen menu shell over the frozen frame — the
-// backdrop scrim and the page heading — and returns the content column pages
-// render into. Like MinUI and Allium there is no panel: entries sit directly
-// on the dimmed frame.
+// drawScreen paints the full-screen menu shell over the frozen frame — the backdrop scrim and the page heading — and returns the content column pages render into. Like MinUI and Allium there is no panel: entries sit directly on the dimmed frame.
 func (m *Menu) drawScreen(screen *ebiten.Image, w, h int) image.Rectangle {
 	screen.Fill(theme.menuScrim)
 	const titleSize, titleWeight = textTitle + 6, weightBold
@@ -1805,8 +1772,7 @@ func rowRect(content image.Rectangle, i int) image.Rectangle {
 	return image.Rect(content.Min.X, content.Min.Y+i*pitchRow, content.Max.X, content.Min.Y+i*pitchRow+40)
 }
 
-// drawEntry draws one main-page or Options-page entry: a pill that hugs its
-// label, MinUI-style, instead of a bar spanning the screen.
+// drawEntry draws one main-page or Options-page entry: a pill that hugs its label, MinUI-style, instead of a bar spanning the screen.
 func (m *Menu) drawEntry(screen *ebiten.Image, content image.Rectangle, row, index int, it mainItem) {
 	r := image.Rect(content.Min.X, content.Min.Y+row*menuEntryPitch, content.Max.X, content.Min.Y+row*menuEntryPitch+40)
 	w := int(textWidth(it.label, textBody+2, weightSemiBold)) + 48
@@ -1854,8 +1820,7 @@ func (m *Menu) drawOptions(screen *ebiten.Image, w, h int) {
 	m.drawEntryList(screen, w, h, m.optionsItems())
 }
 
-// drawSlotPreview paints the focused save-state slot beside the menu:
-// thumbnail (or an empty-slot plaque), caption and slot dots.
+// drawSlotPreview paints the focused save-state slot beside the menu: thumbnail (or an empty-slot plaque), caption and slot dots.
 func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle, save bool) {
 	const (
 		thumbW = 256
@@ -2023,8 +1988,7 @@ func (m *Menu) drawUpdateConfirm(screen *ebiten.Image) {
 	d.draw(screen)
 }
 
-// drawUpdateProgress renders the OTA install screen: status line, progress
-// bar and a no-power-off note. Input is locked until the reboot.
+// drawUpdateProgress renders the OTA install screen: status line, progress bar and a no-power-off note. Input is locked until the reboot.
 func (m *Menu) drawUpdateProgress(screen *ebiten.Image, w, h int) {
 	p := m.upd.Progress()
 
@@ -2069,8 +2033,7 @@ func (m *Menu) drawEffects(screen *ebiten.Image, w, h int) {
 	m.drawChoicePage(screen, w, h, m.fxItems, m.fxShownAt, "No effects available")
 }
 
-// drawChoicePage renders a scrolling option list with the focused option's
-// help text in the bottom band. Core options and Effects share the shape.
+// drawChoicePage renders a scrolling option list with the focused option's help text in the bottom band. Core options and Effects share the shape.
 func (m *Menu) drawChoicePage(screen *ebiten.Image, w, h int, items []CoreOption, shownAt time.Time, empty string) {
 	content := m.drawScreen(screen, w, h)
 	if len(items) == 0 {
@@ -2094,9 +2057,7 @@ func (m *Menu) drawChoicePage(screen *ebiten.Image, w, h int, items []CoreOption
 	m.drawOptionHelp(screen, help, items, shownAt)
 }
 
-// drawOptionHelp shows the focused option's description in the band below the
-// list, scrolling a line at a time so long help strings can be read without
-// leaving the page.
+// drawOptionHelp shows the focused option's description in the band below the list, scrolling a line at a time so long help strings can be read without leaving the page.
 func (m *Menu) drawOptionHelp(screen *ebiten.Image, r image.Rectangle, items []CoreOption, shownAt time.Time) {
 	if m.cursor < 0 || m.cursor >= len(items) {
 		return
@@ -2108,8 +2069,7 @@ func (m *Menu) drawOptionHelp(screen *ebiten.Image, r image.Rectangle, items []C
 	drawAutoScrollText(screen, r, desc, time.Since(shownAt), AutoScrollOptions{Color: theme.menuTextMuted})
 }
 
-// choiceLabel returns the display label of the active value, falling back to
-// the raw value when the core did not declare it as a choice.
+// choiceLabel returns the display label of the active value, falling back to the raw value when the core did not declare it as a choice.
 func choiceLabel(opt CoreOption, value string) string {
 	for _, c := range opt.Choices {
 		if c.Value == value {

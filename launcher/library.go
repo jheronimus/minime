@@ -39,9 +39,7 @@ type LibraryGame struct {
 	CoreOptions map[string]map[string]string `json:"core_options,omitempty"`
 }
 
-// clone returns a copy whose CoreOptions maps are independent of g's. The
-// library compares records before and after an edit to skip no-op writes, and
-// a shallow copy would share the nested maps being mutated.
+// clone returns a copy whose CoreOptions maps are independent of g's. The library compares records before and after an edit to skip no-op writes, and a shallow copy would share the nested maps being mutated.
 func (g LibraryGame) clone() LibraryGame {
 	c := g
 	if g.CoreOptions != nil {
@@ -53,8 +51,7 @@ func (g LibraryGame) clone() LibraryGame {
 	return c
 }
 
-// libraryGameEqual reports whether two records carry the same data. LibraryGame
-// is no longer comparable because CoreOptions holds maps.
+// libraryGameEqual reports whether two records carry the same data. LibraryGame is no longer comparable because CoreOptions holds maps.
 func libraryGameEqual(a, b LibraryGame) bool {
 	return a.System == b.System &&
 		a.Title == b.Title &&
@@ -95,8 +92,7 @@ func (l Library) game(system, title string) (LibraryGame, bool) {
 	return LibraryGame{}, false
 }
 
-// loadLibrary reads a card's library file fresh, so edits made while the card
-// was away are never clobbered. A missing file is an empty library.
+// loadLibrary reads a card's library file fresh, so edits made while the card was away are never clobbered. A missing file is an empty library.
 func loadLibrary(romsDir string) (Library, error) {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
@@ -118,8 +114,7 @@ func loadLibraryLocked(romsDir string) (Library, error) {
 	return lib, nil
 }
 
-// saveLibraryLocked writes the library file atomically, creating the ROM
-// directory when needed. Callers must hold libraryMu.
+// saveLibraryLocked writes the library file atomically, creating the ROM directory when needed. Callers must hold libraryMu.
 func saveLibraryLocked(romsDir string, lib Library) error {
 	data, err := json.MarshalIndent(lib, "", "  ")
 	if err != nil {
@@ -148,8 +143,7 @@ func libraryRecord(romsDir, system, title string) LibraryGame {
 	return LibraryGame{System: system, Title: title, ScrapeStatus: ScrapeStatusPending}
 }
 
-// libraryUpdate loads the file, applies fn to the game's record and saves it
-// back. A no-op edit skips the write.
+// libraryUpdate loads the file, applies fn to the game's record and saves it back. A no-op edit skips the write.
 func libraryUpdate(romsDir, system, title string, fn func(*LibraryGame)) error {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
@@ -181,8 +175,7 @@ func libraryUpdate(romsDir, system, title string, fn func(*LibraryGame)) error {
 	return saveLibraryLocked(romsDir, lib)
 }
 
-// librarySetVersion remembers the ROM selected for a game, relative to its
-// system directory.
+// librarySetVersion remembers the ROM selected for a game, relative to its system directory.
 func librarySetVersion(romsDir, system, title, version string) error {
 	return libraryUpdate(romsDir, system, title, func(record *LibraryGame) {
 		record.Version = version
@@ -228,9 +221,7 @@ func libraryRemove(romsDir, system, title string) error {
 	return saveLibraryLocked(romsDir, lib)
 }
 
-// libraryReconcile makes the card's library contain exactly the games
-// currently found on it, preserving per-game state and dropping versions that
-// no longer exist.
+// libraryReconcile makes the card's library contain exactly the games currently found on it, preserving per-game state and dropping versions that no longer exist.
 func libraryReconcile(romsDir string, games []GameEntry) error {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
@@ -357,8 +348,7 @@ const (
 	rowDelete
 )
 
-// menuRows builds the options menu rows: Version only for multi-version
-// games, Core only when several cores are installed for the system.
+// menuRows builds the options menu rows: Version only for multi-version games, Core only when several cores are installed for the system.
 func (o *gameOptions) menuRows() []goRowKind {
 	var rows []goRowKind
 	if len(o.game.Versions) > 1 {
@@ -607,9 +597,7 @@ func (o *gameOptions) updateDelete(b *Browser, pressed uint32) {
 	}
 }
 
-// deleteGame removes every ROM file of the game (the scan's grouping key is
-// the base title, so disc sets and hidden playlist tracks go with it), its
-// scraped art and its library entry. Savestates are kept.
+// deleteGame removes every ROM file of the game (the scan's grouping key is the base title, so disc sets and hidden playlist tracks go with it), its scraped art and its library entry. Savestates are kept.
 func (o *gameOptions) deleteGame(b *Browser) error {
 	sysDir := filepath.Join(o.romsDir, o.game.System)
 	err := filepath.WalkDir(sysDir, func(path string, d os.DirEntry, err error) error {
@@ -645,8 +633,7 @@ func (o *gameOptions) deleteGame(b *Browser) error {
 	return nil
 }
 
-// currentVersionIndex returns the remembered version's position, 0 for the
-// original version when nothing is remembered.
+// currentVersionIndex returns the remembered version's position, 0 for the original version when nothing is remembered.
 func (o *gameOptions) currentVersionIndex() int {
 	for i, v := range o.game.Versions {
 		if v.RelPath == o.rec.Version {
@@ -656,8 +643,7 @@ func (o *gameOptions) currentVersionIndex() int {
 	return 0
 }
 
-// chosenCore returns the effective core: the one remembered in the library
-// record when still installed, else the system's preferred one.
+// chosenCore returns the effective core: the one remembered in the library record when still installed, else the system's preferred one.
 func (o *gameOptions) chosenCore() string {
 	if slices.Contains(o.cores, o.rec.Core) {
 		return o.rec.Core
@@ -700,8 +686,7 @@ func (o *gameOptions) draw(screen *ebiten.Image, w, h int, thumb *artSlot) {
 	o.drawFooter(screen, w, h)
 }
 
-// drawCard paints the modal with the game header and returns the rect its
-// rows are drawn in.
+// drawCard paints the modal with the game header and returns the rect its rows are drawn in.
 func (o *gameOptions) drawCard(screen *ebiten.Image, w, h, rowH, rowCount int, subtitle string, thumb *artSlot) image.Rectangle {
 	const panelW = 420
 	headerH := 84

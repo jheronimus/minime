@@ -123,9 +123,7 @@ func TestBrowserFileWatch(t *testing.T) {
 	t.Fatalf("timed out waiting for fsnotify rescan")
 }
 
-// TestBrowserSeedInputAfterSession covers the regression where quitting a game
-// reopened the resume prompt: the A held while confirming Quit Game registered
-// as a fresh press in the browser, and its release launched the game again.
+// TestBrowserSeedInputAfterSession covers the regression where quitting a game reopened the resume prompt: the A held while confirming Quit Game registered as a fresh press in the browser, and its release launched the game again.
 func TestBrowserSeedInputAfterSession(t *testing.T) {
 	root := t.TempDir()
 	roms := filepath.Join(root, "roms", "gba")

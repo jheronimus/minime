@@ -112,9 +112,7 @@ type effectOverlayKey struct {
 	cellW, cellH int
 }
 
-// NewEffects restores the persisted effects for a system. panelW/panelH are the
-// internal panel's mode and internal says whether gameplay is on that panel;
-// together they decide whether bezel artwork applies.
+// NewEffects restores the persisted effects for a system. panelW/panelH are the internal panel's mode and internal says whether gameplay is on that panel; together they decide whether bezel artwork applies.
 func NewEffects(settings *SettingsStore, system string, panelW, panelH int, internal bool) *Effects {
 	e := &Effects{settings: settings, system: system, panelW: panelW, panelH: panelH, internal: internal}
 	if settings != nil {
@@ -124,8 +122,7 @@ func NewEffects(settings *SettingsStore, system string, panelW, panelH int, inte
 	return e
 }
 
-// normalizeEffects drops values this build does not understand so the menu and
-// renderer never see an out-of-range setting.
+// normalizeEffects drops values this build does not understand so the menu and renderer never see an out-of-range setting.
 func normalizeEffects(c EffectsConfig) EffectsConfig {
 	switch c.Scaling {
 	case "native", "stretch":
@@ -169,8 +166,7 @@ func (e *Effects) bezelOn() bool {
 	return e.cfg.Bezel != nil && *e.cfg.Bezel && e.HasBezel()
 }
 
-// bezelAsset returns the embedded PNG serving the current system and scaling
-// mode, or "" when the pack has no art for it.
+// bezelAsset returns the embedded PNG serving the current system and scaling mode, or "" when the pack has no art for it.
 func (e *Effects) bezelAsset() string {
 	if e.assetReady && e.assetScaling == e.scaling() {
 		return e.assetPath
@@ -205,12 +201,10 @@ func (e *Effects) lookupBezelAsset() string {
 	return path
 }
 
-// HasBezel reports whether the current system and scaling mode have artwork.
-// The menu only offers the Bezel row when it does.
+// HasBezel reports whether the current system and scaling mode have artwork. The menu only offers the Bezel row when it does.
 func (e *Effects) HasBezel() bool { return e.bezelAsset() != "" }
 
-// Options snapshots the page rows. It uses CoreOption so the menu renders it
-// with the same choice-list primitives as core options.
+// Options snapshots the page rows. It uses CoreOption so the menu renders it with the same choice-list primitives as core options.
 func (e *Effects) Options() []CoreOption {
 	opts := []CoreOption{{
 		Key:         "scaling",
@@ -292,8 +286,7 @@ func (e *Effects) Options() []CoreOption {
 	return opts
 }
 
-// SetOption applies one Effects row change and persists it. Unknown keys and
-// values are ignored.
+// SetOption applies one Effects row change and persists it. Unknown keys and values are ignored.
 func (e *Effects) SetOption(key, value string) {
 	switch key {
 	case "scaling":
@@ -391,16 +384,12 @@ func (e *Effects) Draw(screen, frame *ebiten.Image, aspectRatio float64) {
 	e.drawBezel(screen, sb)
 }
 
-// bezelApplies reports whether the active artwork can be drawn on this output:
-// the embedded art is 640x480, matching the handheld panel only. HDMI outputs and
-// other panel modes skip both the art and its window offset.
+// bezelApplies reports whether the active artwork can be drawn on this output: the embedded art is 640x480, matching the handheld panel only. HDMI outputs and other panel modes skip both the art and its window offset.
 func (e *Effects) bezelApplies(sb image.Rectangle) bool {
 	return e.bezelOn() && e.internal && sb.Dx() == defaultWidth && sb.Dy() == defaultHeight
 }
 
-// integerScale returns the pixel multiple used by Native scaling: the forced
-// factor when it fits, otherwise the largest one that does. Sources larger than
-// the screen fall back to a fractional downscale.
+// integerScale returns the pixel multiple used by Native scaling: the forced factor when it fits, otherwise the largest one that does. Sources larger than the screen fall back to a fractional downscale.
 func (e *Effects) integerScale(cw, ch, sw, sh float64) float64 {
 	maxScale := math.Floor(math.Min(sw/cw, sh/ch))
 	if maxScale < 1 {
@@ -412,9 +401,7 @@ func (e *Effects) integerScale(cw, ch, sw, sh float64) float64 {
 	return maxScale
 }
 
-// drawEffect paints the cached grid/scanline overlay over the picture rect.
-// Cells follow the on-screen size of one source pixel, so the grid tracks both
-// integer multiples and aspect-corrected pixels.
+// drawEffect paints the cached grid/scanline overlay over the picture rect. Cells follow the on-screen size of one source pixel, so the grid tracks both integer multiples and aspect-corrected pixels.
 func (e *Effects) drawEffect(screen *ebiten.Image, r image.Rectangle, cellW, cellH float64) {
 	eff := e.effect()
 	if eff == EffectNone || r.Dx() <= 0 || r.Dy() <= 0 {
@@ -438,8 +425,7 @@ func (e *Effects) drawEffect(screen *ebiten.Image, r image.Rectangle, cellW, cel
 	screen.DrawImage(e.overlay, opts)
 }
 
-// buildEffectOverlay rasterizes the dark cell borders once; the result is drawn
-// as a single GPU blit per frame.
+// buildEffectOverlay rasterizes the dark cell borders once; the result is drawn as a single GPU blit per frame.
 func buildEffectOverlay(w, h, cellW, cellH int, eff ScreenEffect) *ebiten.Image {
 	const alpha = 0x60 // ~37% black: MinUI's grid sits around 40-50%
 	buf := make([]byte, w*h*4)
@@ -475,8 +461,7 @@ func (e *Effects) Close() {
 	e.assetReady = false
 }
 
-// loadBezel decodes the active artwork and records its window centre. It loads
-// at most one 640x480 bezel per session.
+// loadBezel decodes the active artwork and records its window centre. It loads at most one 640x480 bezel per session.
 func (e *Effects) loadBezel() bool {
 	path := e.bezelAsset()
 	if path == "" {
@@ -517,8 +502,7 @@ func (e *Effects) drawBezel(screen *ebiten.Image, sb image.Rectangle) {
 	screen.DrawImage(e.bezel, opts)
 }
 
-// transparentCenter returns the centre of a bezel's fully transparent window,
-// which is the picture area the artwork is built around.
+// transparentCenter returns the centre of a bezel's fully transparent window, which is the picture area the artwork is built around.
 func transparentCenter(img image.Image) image.Point {
 	b := img.Bounds()
 	minX, minY, maxX, maxY := b.Max.X, b.Max.Y, b.Min.X-1, b.Min.Y-1

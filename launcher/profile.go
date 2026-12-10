@@ -1,6 +1,4 @@
-// profile.go holds the opt-in frame timing breakdown used to find where a
-// running game's frame budget goes. It is inert unless MINIME_PROFILE is set:
-// the frame flow only pays for the clock reads, and nothing is printed.
+// profile.go holds the opt-in frame timing breakdown used to find where a running game's frame budget goes.
 package main
 
 import (
@@ -163,9 +161,7 @@ func (p *frameProfiler) report() {
 	p.started = time.Now()
 }
 
-// now returns the start time for a timed stage, or the zero time when
-// profiling is off. Callers subtract with time.Since, which costs nothing
-// measurable when the stage is not recorded.
+// now returns the start time for a timed stage, or the zero time when profiling is off. Callers subtract with time.Since, which costs nothing measurable when the stage is not recorded.
 func (p *frameProfiler) now() time.Time {
 	if p == nil || !p.enabled {
 		return time.Time{}
@@ -184,8 +180,7 @@ func (p *frameProfiler) record(s *stage, start time.Time) {
 	p.mu.Unlock()
 }
 
-// tick closes out one Update/Draw cycle: it records the frame period and
-// resets the per-cycle clock used by Draw.
+// tick closes out one Update/Draw cycle: it records the frame period and resets the per-cycle clock used by Draw.
 func (p *frameProfiler) tick() {
 	if p == nil || !p.enabled {
 		return

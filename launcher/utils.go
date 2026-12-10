@@ -1,6 +1,4 @@
-// utils.go holds only genuinely cross-cutting helpers: the app root lookup,
-// file existence, relative time formatting and a copy primitive shared by the
-// card and settings modules. Everything else lives in its domain module.
+// utils.go holds only genuinely cross-cutting helpers: the app root lookup, file existence, relative time formatting and a copy primitive shared by the card and settings modules.
 package main
 
 import (
@@ -10,8 +8,7 @@ import (
 	"time"
 )
 
-// appRoot returns the persistent app directory root: /mnt/sdcard on
-// handhelds, "." elsewhere.
+// appRoot returns the persistent app directory root: /mnt/sdcard on handhelds, "." elsewhere.
 func appRoot() string {
 	if _, err := os.Stat("/mnt/sdcard"); err == nil {
 		return "/mnt/sdcard"
@@ -25,9 +22,7 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// describeAge buckets a duration into words ("45 seconds", "3 hours",
-// "2 days", "5 weeks", "4 months", "1 year"), shared by the age captions and
-// the settings sync wording.
+// describeAge buckets a duration into words ("45 seconds", "3 hours", "2 days", "5 weeks", "4 months", "1 year"), shared by the age captions and the settings sync wording.
 func describeAge(d time.Duration) string {
 	switch {
 	case d < time.Minute:

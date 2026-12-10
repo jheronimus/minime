@@ -114,11 +114,7 @@ type ssROMHash struct {
 	Size int64
 }
 
-// ssHashROM computes the checksums ScreenScraper should match for a local
-// file. Cue/M3U playlists are hashed through their largest referenced track
-// (the actual game data). Everything is hashed as stored: mixing a zip
-// container's SHA1 with an inner entry's CRC produces a fingerprint no
-// database row can match, which silently sent most zipped ROMs to ErrNotFound.
+// ssHashROM computes the checksums ScreenScraper should match for a local file. Cue/M3U playlists are hashed through their largest referenced track (the actual game data). Everything is hashed as stored: mixing a zip container's SHA1 with an inner entry's CRC produces a fingerprint no database row can match, which silently sent most zipped ROMs to ErrNotFound.
 func ssHashROM(path string) (ssROMHash, error) {
 	target := path
 	if ext := filepath.Ext(path); strings.EqualFold(ext, ".cue") || strings.EqualFold(ext, ".m3u") {
@@ -148,9 +144,7 @@ func ssHashROM(path string) (ssROMHash, error) {
 	}, nil
 }
 
-// ssLargestPlaylistFile resolves a .cue/.m3u playlist to the largest file it
-// references (following one .cue indirection from .m3u), falling back to the
-// playlist itself.
+// ssLargestPlaylistFile resolves a .cue/.m3u playlist to the largest file it references (following one .cue indirection from .m3u), falling back to the playlist itself.
 func ssLargestPlaylistFile(path string) string {
 	candidates := []string{path}
 	for _, ref := range parsePlaylistRefs(path, strings.ToLower(filepath.Ext(path))) {
@@ -174,8 +168,7 @@ func ssLargestPlaylistFile(path string) string {
 	return best
 }
 
-// ssAPIQuery returns the query parameters every ScreenScraper v2 call
-// carries: the output format, the developer pair and the user account.
+// ssAPIQuery returns the query parameters every ScreenScraper v2 call carries: the output format, the developer pair and the user account.
 func ssAPIQuery(user, pass string) url.Values {
 	q := url.Values{}
 	q.Set("output", "json")
@@ -187,9 +180,7 @@ func ssAPIQuery(user, pass string) url.Values {
 	return q
 }
 
-// ssLookup performs one jeuInfos query. With byHash the request carries the
-// complete CRC/MD5/SHA1/size fingerprint; without it only the filename, size
-// and system are sent so ScreenScraper can match by name.
+// ssLookup performs one jeuInfos query. With byHash the request carries the complete CRC/MD5/SHA1/size fingerprint; without it only the filename, size and system are sent so ScreenScraper can match by name.
 func ssLookup(ctx context.Context, user, pass, system string, h ssROMHash, byHash bool) ([]ssMedia, error) {
 	sysID, ok := systemScreenscraperIDs[system]
 	if !ok {
@@ -246,9 +237,7 @@ func (m ssMatch) Value() string {
 	return "Unknown platform"
 }
 
-// ssSearch queries ScreenScraper's game search by name. No system filter: a
-// rescrape is correcting a bad match, and the right game may sit on another
-// platform.
+// ssSearch queries ScreenScraper's game search by name. No system filter: a rescrape is correcting a bad match, and the right game may sit on another platform.
 func ssSearch(ctx context.Context, user, pass, query string) ([]ssMatch, error) {
 	u, err := url.Parse(ssSearchURL)
 	if err != nil {
@@ -325,8 +314,7 @@ func ssGameMedias(ctx context.Context, user, pass, id string) ([]ssMedia, error)
 	return parsed.Response.Game.Medias, nil
 }
 
-// ssGet performs a GET against the ScreenScraper API and maps the documented
-// HTTP statuses to their sentinel errors.
+// ssGet performs a GET against the ScreenScraper API and maps the documented HTTP statuses to their sentinel errors.
 func ssGet(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -378,15 +366,12 @@ func ssTrimBody(b []byte) string {
 	return s
 }
 
-// ssPickMedia returns the URL and format of the highest-priority media of the
-// requested type, preferring regions wor → us → eu → jp over any region.
+// ssPickMedia returns the URL and format of the highest-priority media of the requested type, preferring regions wor → us → eu → jp over any region.
 func ssPickMedia(medias []ssMedia, mediaType string) (url, format string, ok bool) {
 	return ssPickMediaTypes(medias, mediaType)
 }
 
-// ssPickMediaTypes is ssPickMedia with synonyms: ScreenScraper files HD and
-// alternate wheel art under wheel-hd, wheel-carbon and wheel-steel, so only
-// asking for "wheel" silently misses games that carry just one of those.
+// ssPickMediaTypes is ssPickMedia with synonyms: ScreenScraper files HD and alternate wheel art under wheel-hd, wheel-carbon and wheel-steel, so only asking for "wheel" silently misses games that carry just one of those.
 func ssPickMediaTypes(medias []ssMedia, mediaTypes ...string) (url, format string, ok bool) {
 	for _, region := range ssRegions {
 		for _, mediaType := range mediaTypes {
@@ -436,17 +421,12 @@ func ssDownload(ctx context.Context, rawURL, dst string) error {
 	return nil
 }
 
-// ssMediaDir is where scraped art lives for a system. The dot-prefixed .info
-// directory is ignored by the ROM scanner and file watcher.
+// ssMediaDir is where scraped art lives for a system. The dot-prefixed .info directory is ignored by the ROM scanner and file watcher.
 func ssMediaDir(romsDir, system string) string {
 	return filepath.Join(romsDir, system, ".info", "media")
 }
 
-// artBgPaths lists the screenshot candidates for a game: the dimmed
-// background layer of the game card. This function owns the on-disk art
-// naming contract for the whole package: the scraper writes to these paths
-// and the browser reads from them, so neither side may guess a layout the
-// other doesn't know.
+// artBgPaths lists the screenshot candidates for a game: the dimmed background layer of the game card. This function owns the on-disk art naming contract for the whole package: the scraper writes to these paths and the browser reads from them, so neither side may guess a layout the other doesn't know.
 func artBgPaths(romsDir, system, title string) []string {
 	dir := ssMediaDir(romsDir, system)
 	return []string{
@@ -466,8 +446,7 @@ func artLogoPaths(romsDir, system, title string) []string {
 	}
 }
 
-// ssArtName builds an art filename with an extension matching the source
-// media format (defaulting to png).
+// ssArtName builds an art filename with an extension matching the source media format (defaulting to png).
 func ssArtName(base, format string) string {
 	switch strings.ToLower(format) {
 	case "jpg":
@@ -528,8 +507,7 @@ func (s *Scraper) Close() error {
 	return nil
 }
 
-// Enqueue adds games to the scrape queue. Safe to call on every rescan;
-// entries whose library status is already final are skipped when processed.
+// Enqueue adds games to the scrape queue. Safe to call on every rescan; entries whose library status is already final are skipped when processed.
 func (s *Scraper) Enqueue(games []GameEntry) {
 	s.mu.Lock()
 	inQueue := make(map[string]bool, len(s.pending))
@@ -567,14 +545,12 @@ func (s *Scraper) Nudge() {
 	}
 }
 
-// ssJobKey identifies a game within the queue. The card is part of the key:
-// the same title can exist on both cards.
+// ssJobKey identifies a game within the queue. The card is part of the key: the same title can exist on both cards.
 func ssJobKey(g GameEntry) string {
 	return g.Root + "\x00" + g.System + "\x00" + g.Title
 }
 
-// romsDirFor resolves the ROM root a game belongs to. Art is always written
-// next to the ROMs it belongs to, on that game's card.
+// romsDirFor resolves the ROM root a game belongs to. Art is always written next to the ROMs it belongs to, on that game's card.
 func (s *Scraper) romsDirFor(g GameEntry) string {
 	if g.Root != "" {
 		return filepath.Join(g.Root, "roms")
@@ -593,8 +569,7 @@ func (s *Scraper) run() {
 	}
 }
 
-// drain processes pending games until the queue is empty or scraping must
-// pause (offline, no credentials, quota exhausted, API closed).
+// drain processes pending games until the queue is empty or scraping must pause (offline, no credentials, quota exhausted, API closed).
 func (s *Scraper) drain() {
 	for {
 		select {
@@ -646,8 +621,7 @@ func (s *Scraper) drain() {
 	}
 }
 
-// canScrape reports whether scraping can run at all: the build must carry
-// developer credentials and the user must have configured an account.
+// canScrape reports whether scraping can run at all: the build must carry developer credentials and the user must have configured an account.
 func (s *Scraper) canScrape() bool {
 	if ssDevID == "" || ssDevPassword == "" {
 		return false
@@ -656,9 +630,7 @@ func (s *Scraper) canScrape() bool {
 	return st.ScreenscraperUser != nil && st.ScreenscraperPassword != nil
 }
 
-// wifiConnected reports whether the device has network. A missing or
-// unavailable backend (desktop simulator) is treated as online — actual
-// connectivity is proven by the HTTP request itself.
+// wifiConnected reports whether the device has network. A missing or unavailable backend (desktop simulator) is treated as online — actual connectivity is proven by the HTTP request itself.
 func (s *Scraper) wifiConnected() bool {
 	if s.wifi == nil {
 		return true
@@ -684,8 +656,7 @@ func (s *Scraper) next() (ssJob, bool) {
 	return ssJob{}, false
 }
 
-// needsArt reports whether the library still considers a game pending. A
-// screenshot alone is not complete: it gets one lookup for the wheel.
+// needsArt reports whether the library still considers a game pending. A screenshot alone is not complete: it gets one lookup for the wheel.
 func (s *Scraper) needsArt(g GameEntry) bool {
 	// fileExists reports whether path is a regular file or directory.
 	fileExists := func(path string) bool {
@@ -712,9 +683,7 @@ func (s *Scraper) requeue(job ssJob) {
 	s.mu.Unlock()
 }
 
-// scrapeOne fetches and saves the artwork of a single game: the screenshot
-// background and the wheel logo. A hash miss is retried by filename before it
-// is persisted as unmatched.
+// scrapeOne fetches and saves the artwork of a single game: the screenshot background and the wheel logo. A hash miss is retried by filename before it is persisted as unmatched.
 func (s *Scraper) scrapeOne(g GameEntry) error {
 	if len(g.Versions) == 0 {
 		return nil
@@ -849,8 +818,7 @@ func (s *Scraper) report(msg string) {
 
 // --- Interactive rescrape flow ---
 
-// Available reports whether scraping can run at all: the build must carry
-// developer credentials and the user must have configured an account.
+// Available reports whether scraping can run at all: the build must carry developer credentials and the user must have configured an account.
 func (s *Scraper) Available() bool {
 	return s.canScrape()
 }
@@ -899,8 +867,7 @@ func (s *Scraper) MatchArt(ctx context.Context, match ssMatch) (ssMatchArt, erro
 	return art, nil
 }
 
-// ApplyMatch writes a match's art under the game's title — the on-disk
-// naming contract the browser reads — and marks the game scraped.
+// ApplyMatch writes a match's art under the game's title — the on-disk naming contract the browser reads — and marks the game scraped.
 func (s *Scraper) ApplyMatch(g GameEntry, art ssMatchArt) error {
 	romsDir := s.romsDirFor(g)
 	dir := ssMediaDir(romsDir, g.System)
@@ -931,8 +898,7 @@ func (s *Scraper) ApplyMatch(g GameEntry, art ssMatchArt) error {
 	return librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped)
 }
 
-// writeArtCandidates saves one art file under its media name and removes the
-// other extension candidates, so an old png cannot shadow a new jpg.
+// writeArtCandidates saves one art file under its media name and removes the other extension candidates, so an old png cannot shadow a new jpg.
 func writeArtCandidates(dir string, candidates []string, name string, data []byte) error {
 	target := filepath.Join(dir, name)
 	for _, c := range candidates {
@@ -943,9 +909,7 @@ func writeArtCandidates(dir string, candidates []string, name string, data []byt
 	return writeFileAtomic(target, data, 0644)
 }
 
-// removeGameMedia deletes a game's scraped art from its card and empties the
-// .info directory when nothing is left in it. Called by the game removal flow
-// and by library reconcile when the watcher finds a game's ROM gone.
+// removeGameMedia deletes a game's scraped art from its card and empties the .info directory when nothing is left in it. Called by the game removal flow and by library reconcile when the watcher finds a game's ROM gone.
 func removeGameMedia(romsDir, system, title string) {
 	for _, p := range append(
 		artBgPaths(romsDir, system, title),

@@ -36,9 +36,7 @@ func TestSettingsSnapshotIsDeepCopy(t *testing.T) {
 	}
 }
 
-// TestSettingsSnapshotConcurrentUpdate runs readers that range over snapshot
-// maps while writers mutate the store's maps in place; go test -race flags
-// the shared-map hazard if Snapshot ever stops cloning.
+// TestSettingsSnapshotConcurrentUpdate runs readers that range over snapshot maps while writers mutate the store's maps in place; go test -race flags the shared-map hazard if Snapshot ever stops cloning.
 func TestSettingsSnapshotConcurrentUpdate(t *testing.T) {
 	store := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	_ = store.Update(func(s *Settings) {
@@ -119,9 +117,7 @@ func TestSettingsRecreate(t *testing.T) {
 	}
 }
 
-// TestSyncSettingsCardReplica covers the data-card settings replica: pushing
-// onto an empty card, leaving a foreign card alone, offering a newer replica
-// and silently refreshing a stale one.
+// TestSyncSettingsCardReplica covers the data-card settings replica: pushing onto an empty card, leaving a foreign card alone, offering a newer replica and silently refreshing a stale one.
 func TestSyncSettingsCardReplica(t *testing.T) {
 	boot := t.TempDir()
 	data := t.TempDir()

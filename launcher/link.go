@@ -1,8 +1,4 @@
-// link.go is the link domain: Wi-Fi and Bluetooth state and connections over
-// one D-Bus connection — the shared signal-loop plumbing, the iwd and BlueZ
-// backends, and the desktop/test simulator stubs. The domain publishes its
-// own connected/disconnected transitions as worded notices; what to do about
-// a connected device (audio route, controller port) is the consumer's call.
+// link.go is the link domain: Wi-Fi and Bluetooth state and connections over one D-Bus connection — the shared signal-loop plumbing, the iwd and BlueZ backends, and the desktop/test simulator stubs.
 package main
 
 import (
@@ -62,10 +58,7 @@ type WiFiBackend interface {
 	Close() error
 }
 
-// NewWiFiService creates a D-Bus iwd client on Linux or a simulator stub
-// elsewhere. notify receives the domain's worded connectivity toasts; it runs
-// on the backend's refresh goroutine and must dispatch itself if it touches
-// UI state.
+// NewWiFiService creates a D-Bus iwd client on Linux or a simulator stub elsewhere. notify receives the domain's worded connectivity toasts; it runs on the backend's refresh goroutine and must dispatch itself if it touches UI state.
 func NewWiFiService(notify func(NoticeOptions)) WiFiBackend {
 	if runtime.GOOS != "linux" {
 		return newStubWiFi()
@@ -80,8 +73,7 @@ func NewWiFiService(notify func(NoticeOptions)) WiFiBackend {
 // get no Bluetooth toast: they surface as controller events with their
 // player port instead.
 
-// wifiNotice words a Wi-Fi connectivity transition between two connected
-// SSIDs; false when the state did not cross the connected boundary.
+// wifiNotice words a Wi-Fi connectivity transition between two connected SSIDs; false when the state did not cross the connected boundary.
 func wifiNotice(prev, next string) (NoticeOptions, bool) {
 	switch {
 	case next != "" && next != prev:
@@ -106,8 +98,7 @@ func btDeviceNotice(connected bool, d BluetoothDevice) (NoticeOptions, bool) {
 	return NoticeOptions{Icon: IconBluetoothOff, Tint: noticeNeutral, Title: "Bluetooth Disconnected", Subtitle: d.Name, Placement: noticeTopLeft}, true
 }
 
-// diffBluetoothDevices reports the device transitions between two connected
-// sets, keyed by address when present and name otherwise.
+// diffBluetoothDevices reports the device transitions between two connected sets, keyed by address when present and name otherwise.
 func diffBluetoothDevices(old, next []BluetoothDevice) (added, removed []BluetoothDevice) {
 	key := func(d BluetoothDevice) string {
 		if d.Address != "" {
@@ -270,9 +261,7 @@ func (c *iwdClient) SetPowered(on bool) error {
 	return err
 }
 
-// iwdCall issues a bounded D-Bus method call: godbus Call has no default
-// timeout, and a hung call would freeze the refresh loops and freeze the
-// cached Wi-Fi state forever.
+// iwdCall issues a bounded D-Bus method call: godbus Call has no default timeout, and a hung call would freeze the refresh loops and freeze the cached Wi-Fi state forever.
 func iwdCall(obj dbus.BusObject, method string, flags dbus.Flags, args ...any) *dbus.Call {
 	ctx, cancel := context.WithTimeout(context.Background(), dbusCallTimeout)
 	defer cancel()
@@ -313,14 +302,12 @@ func (c *iwdClient) PrewarmScan() {
 	}
 }
 
-// ScanAsync runs a scan on the backend's worker group so callers never spawn
-// untracked goroutines.
+// ScanAsync runs a scan on the backend's worker group so callers never spawn untracked goroutines.
 func (c *iwdClient) ScanAsync() {
 	c.wg.Go(func() { _ = c.Scan() })
 }
 
-// SetPoweredAsync powers the device on the backend's worker group, kicking
-// off a scan when powering on.
+// SetPoweredAsync powers the device on the backend's worker group, kicking off a scan when powering on.
 func (c *iwdClient) SetPoweredAsync(on bool) {
 	c.wg.Go(func() {
 		if err := c.SetPowered(on); err == nil && on {
@@ -388,8 +375,7 @@ func (c *iwdClient) DropNetwork(path dbus.ObjectPath) {
 	c.mu.Unlock()
 }
 
-// ForgetNetwork removes the network's known-network profile from iwd; iwd
-// disconnects it first if it is the active connection.
+// ForgetNetwork removes the network's known-network profile from iwd; iwd disconnects it first if it is the active connection.
 func (c *iwdClient) ForgetNetwork(path dbus.ObjectPath) error {
 	c.mu.RLock()
 	conn := c.conn
@@ -697,10 +683,7 @@ type BluetoothBackend interface {
 	Close() error
 }
 
-// NewBluetoothService creates a D-Bus BlueZ client on Linux or a simulator
-// stub elsewhere. notify receives the domain's worded device toasts; it runs
-// on the backend's refresh goroutine and must dispatch itself if it touches
-// UI state.
+// NewBluetoothService creates a D-Bus BlueZ client on Linux or a simulator stub elsewhere. notify receives the domain's worded device toasts; it runs on the backend's refresh goroutine and must dispatch itself if it touches UI state.
 func NewBluetoothService(notify func(NoticeOptions)) BluetoothBackend {
 	if runtime.GOOS != "linux" {
 		return newStubBluetooth()
@@ -960,8 +943,7 @@ func (c *bluezClient) DropDevice(path dbus.ObjectPath) {
 	c.mu.Unlock()
 }
 
-// Unpair removes the device from the adapter; BlueZ disconnects it first if
-// it is connected.
+// Unpair removes the device from the adapter; BlueZ disconnects it first if it is connected.
 func (c *bluezClient) Unpair(path dbus.ObjectPath) error {
 	c.mu.RLock()
 	conn := c.conn
@@ -1083,8 +1065,7 @@ func (c *bluezClient) refreshObjects() {
 	c.publishDeviceDiff(devices)
 }
 
-// publishDeviceDiff words the connected/disconnected transitions between the
-// last refresh and this one.
+// publishDeviceDiff words the connected/disconnected transitions between the last refresh and this one.
 func (c *bluezClient) publishDeviceDiff(devices []BluetoothDevice) {
 	connected := make([]BluetoothDevice, 0, len(devices))
 	for _, d := range devices {
@@ -1122,8 +1103,7 @@ func boolRank(b bool) int {
 	return 0
 }
 
-// SetPoweredAsync powers the adapter on the backend's worker group, starting
-// discovery when powering on.
+// SetPoweredAsync powers the adapter on the backend's worker group, starting discovery when powering on.
 func (c *bluezClient) SetPoweredAsync(on bool) {
 	c.wg.Go(func() {
 		if err := c.SetPowered(on); err == nil && on {
@@ -1271,8 +1251,7 @@ func newDBusLoop() dbusLoop {
 	}
 }
 
-// run dispatches each signal to refresh until the loop is stopped or the
-// connection closes.
+// run dispatches each signal to refresh until the loop is stopped or the connection closes.
 func (d *dbusLoop) run(refresh func()) {
 	for {
 		select {
@@ -1300,19 +1279,16 @@ type WiFiScanPolicy struct {
 	last     time.Time
 }
 
-// Reset returns the cadence to its fastest step with no scan scheduled; call
-// it on user interaction and power toggles.
+// Reset returns the cadence to its fastest step with no scan scheduled; call it on user interaction and power toggles.
 func (p *WiFiScanPolicy) Reset() {
 	p.interval = 5 * time.Second
 	p.last = time.Time{}
 }
 
-// Kick schedules the next scan a full interval out; call it right after
-// issuing the entry scan on page open or a power toggle.
+// Kick schedules the next scan a full interval out; call it right after issuing the entry scan on page open or a power toggle.
 func (p *WiFiScanPolicy) Kick() { p.last = time.Now() }
 
-// Tick fires a background scan when the current interval has elapsed and the
-// radio is idle. Call it once per UI frame while the Wi-Fi page is open.
+// Tick fires a background scan when the current interval has elapsed and the radio is idle. Call it once per UI frame while the Wi-Fi page is open.
 func (p *WiFiScanPolicy) Tick(w WiFiBackend) {
 	if w == nil {
 		return
@@ -1331,10 +1307,7 @@ func (p *WiFiScanPolicy) Tick(w WiFiBackend) {
 	}
 }
 
-// ConnectNetwork joins net and reconciles after a failed attempt: a wrong
-// passphrase is reported through onWrongPass, and a stale or unavailable
-// network is dropped and followed by a refresh scan. It blocks; run it on a
-// goroutine.
+// ConnectNetwork joins net and reconciles after a failed attempt: a wrong passphrase is reported through onWrongPass, and a stale or unavailable network is dropped and followed by a refresh scan. It blocks; run it on a goroutine.
 func ConnectNetwork(w WiFiBackend, net WiFiNetwork, passphrase string, onWrongPass func()) {
 	err := w.Connect(net, passphrase)
 	if err == nil {

@@ -53,9 +53,7 @@ func DefaultSettingsPath() string {
 	return filepath.Join(appRoot(), ".minime", "config", "settings.json")
 }
 
-// NewSettingsStore loads settings from path, recreating the file with
-// defaults when it is missing, empty, or corrupt: a dead settings file used
-// to silently reset user state on every boot.
+// NewSettingsStore loads settings from path, recreating the file with defaults when it is missing, empty, or corrupt: a dead settings file used to silently reset user state on every boot.
 func NewSettingsStore(path string) *SettingsStore {
 	s := &SettingsStore{path: path}
 	raw, err := os.ReadFile(path)
@@ -96,9 +94,7 @@ func (s *SettingsStore) recreate() {
 	}
 }
 
-// Snapshot returns a copy of the current settings that is safe to range over
-// without holding the store lock. CoreOptions' nested maps are cloned because
-// Update mutates them in place.
+// Snapshot returns a copy of the current settings that is safe to range over without holding the store lock. CoreOptions' nested maps are cloned because Update mutates them in place.
 func (s *SettingsStore) Snapshot() Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -111,12 +107,7 @@ func (s *SettingsStore) Snapshot() Settings {
 	return c
 }
 
-// Update mutates settings under the lock and persists them atomically.
-// The error is returned so callers can surface lost saves; ignoring it means
-// user settings silently vanish. The whole update-and-persist operation stays
-// serialized: releasing the lock before the write would let a later update
-// marshal a newer snapshot while an older one is still being renamed into
-// place, losing the newer values.
+// Update mutates settings under the lock and persists them atomically. The error is returned so callers can surface lost saves; ignoring it means user settings silently vanish. The whole update-and-persist operation stays serialized: releasing the lock before the write would let a later update marshal a newer snapshot while an older one is still being renamed into place, losing the newer values.
 func (s *SettingsStore) Update(fn func(*Settings)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -159,8 +150,7 @@ const (
 // BlueZ address-named paths cannot be represented in FAT32.
 const bluetoothMount = "/var/lib/bluetooth"
 
-// mountBluetoothState mounts the boot card's BlueZ state image at its live
-// system path.
+// mountBluetoothState mounts the boot card's BlueZ state image at its live system path.
 func mountBluetoothState(configDir string) error {
 	img := filepath.Join(configDir, "bluetooth", "state.fs")
 	if _, err := os.Stat(img); err != nil {
@@ -187,12 +177,7 @@ type SyncDecision struct {
 // the main goroutine. A nil prompt declines adoption.
 type SyncPrompt func(SyncDecision) bool
 
-// SyncSettings reconciles the boot card's live settings with the data card's
-// mirror: a data card without settings receives the boot card's copy, a stale
-// replica is refreshed from the boot card, and a newer replica is offered to
-// the user for adoption. adopted reports that the data card's copy was applied
-// and the device should reboot for it to take effect; it is false when the
-// cards were merely mirrored or left alone.
+// SyncSettings reconciles the boot card's live settings with the data card's mirror: a data card without settings receives the boot card's copy, a stale replica is refreshed from the boot card, and a newer replica is offered to the user for adoption. adopted reports that the data card's copy was applied and the device should reboot for it to take effect; it is false when the cards were merely mirrored or left alone.
 func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 	if _, files, has := newestFileTime(data.ConfigDir()); !has || files == 0 {
 		// An empty data card receives this card's settings regardless of
@@ -246,8 +231,7 @@ func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 	return true, nil
 }
 
-// newestFileTime returns the newest modification time and file count of a
-// tree.
+// newestFileTime returns the newest modification time and file count of a tree.
 func newestFileTime(root string) (time.Time, int, bool) {
 	var newest time.Time
 	count := 0
@@ -271,9 +255,7 @@ func newestFileTime(root string) (time.Time, int, bool) {
 	return newest, count, true
 }
 
-// unmountBluetoothState detaches the live bluetooth state mount so a config
-// tree copy can replace it on disk. restore remounts it; live reports whether
-// the state file was detached (and may therefore be copied).
+// unmountBluetoothState detaches the live bluetooth state mount so a config tree copy can replace it on disk. restore remounts it; live reports whether the state file was detached (and may therefore be copied).
 func unmountBluetoothState(sys Card) (restore func(), live bool) {
 	if !isMountpoint(bluetoothMount) {
 		return func() {}, false
@@ -285,8 +267,7 @@ func unmountBluetoothState(sys Card) (restore func(), live bool) {
 	return func() { _ = mountBluetoothState(sys.ConfigDir()) }, true
 }
 
-// copyConfigTree mirrors src's config tree into dst. While the bluetooth state
-// filesystem is still mounted, its live state file is skipped.
+// copyConfigTree mirrors src's config tree into dst. While the bluetooth state filesystem is still mounted, its live state file is skipped.
 func copyConfigTree(src, dst Card, skipBluetooth bool) error {
 	if err := os.MkdirAll(dst.ConfigDir(), 0755); err != nil {
 		return err
