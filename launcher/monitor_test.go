@@ -60,7 +60,7 @@ func TestXboxSchemeChords(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			input := NewInputService()
+			input := NewInputService(nil)
 			defer func() { _ = input.Close() }()
 			n := &inputNode{external: true, scheme: SchemeXbox, port: 1, stop: make(chan struct{})}
 			for _, ev := range tt.seq {
@@ -84,7 +84,7 @@ func TestXboxSchemeChords(t *testing.T) {
 
 // TestXboxFaceLayout pins the SNES-labelled face mapping for external pads.
 func TestXboxFaceLayout(t *testing.T) {
-	input := NewInputService()
+	input := NewInputService(nil)
 	defer func() { _ = input.Close() }()
 	n := &inputNode{external: true, scheme: SchemeXbox, port: 1, stop: make(chan struct{})}
 	want := map[uint16]uint32{

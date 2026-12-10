@@ -430,7 +430,7 @@ func (a *app) initServices() {
 		_ = bt.SetPowered(*snap.BluetoothEnabled)
 	}
 
-	input := NewInputService()
+	input := NewInputService(a.notify)
 
 	// monitor owns everything that happens when a peripheral appears or
 	// disappears: audio route, controller ports and lid events.
@@ -446,7 +446,6 @@ func (a *app) initServices() {
 	menu := NewMenu(audioSvc, input, wifi, bt)
 	menu.onRestart = a.requestRestart
 	menu.BindAccounts(a.settings, scraper)
-	menu.SetMonitor(monitor)
 	menu.SetSounds(sfx)
 
 	a.input = input

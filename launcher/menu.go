@@ -53,8 +53,6 @@ type Menu struct {
 	// onRestart restarts the device through the launcher's clean path (shutdown
 	// splash, card released, init unmounts it). Nil falls back to a plain reboot.
 	onRestart func()
-	// monitor supplies the controller-presence context for the volume entry.
-	monitor *MonitorService
 
 	// coreOpts exposes the running core's options; nil when no game runs.
 	coreOpts CoreOptionsBackend
@@ -176,15 +174,9 @@ func (m *Menu) SetSounds(sfx *SoundEffects) {
 	m.sfx = sfx
 }
 
-// SetMonitor binds the hardware monitor so the menu can expose
-// controller-only entries such as the 0-10 Sound Volume row.
-func (m *Menu) SetMonitor(mon *MonitorService) {
-	m.monitor = mon
-}
-
 // controllersConnected reports whether an external controller is attached.
 func (m *Menu) controllersConnected() bool {
-	return m.monitor != nil && len(m.monitor.State().Controllers) > 0
+	return m.input != nil && len(m.input.ExternalControllers()) > 0
 }
 
 // volumeItem builds the context-aware volume row on the 0-10 scale.
