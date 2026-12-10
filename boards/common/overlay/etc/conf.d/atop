@@ -1,0 +1,8 @@
+# atop raw-data recorder configuration (init.d/atop)
+#
+# LOGPATH must live on the FAT data card (/mnt/sdcard is mounted by the
+# boot initramfs); raw samples are ~1 KB per interval, so LOGINTERVAL=300
+# and 14 days of history stay well under 10 MB.
+LOGPATH="/mnt/sdcard/.minime/logs/atop"
+LOGINTERVAL="300"
+LOGGENERATIONS="14"

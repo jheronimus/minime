@@ -106,6 +106,12 @@ zlib
 # libstdc++: C++ runtime for cores that need it.
 libstdc++
 
+# --- Diagnostics / performance ---------------------------------------------
+# atop: raw system/process statistics recorder. init.d/atop samples to
+# /mnt/sdcard/.minime/logs/atop; replay history over SSH with
+# `atop -r <rawfile>`, live view with plain `atop`.
+atop
+
 # --- Local packages (built from aports/*) ----------------------------------
 # These MUST have a matching aports/<name>/APKBUILD. build.sh asserts
 # this before entering the chroot, so a typo here fails immediately with a

@@ -1,0 +1,110 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# atop: raw system and process statistics recorder for performance triage.
+# A detached worker samples every LOGINTERVAL seconds into
+# $LOGPATH/atop_YYYYMMDD, rotates at local midnight (SIGUSR2 makes atop take
+# a final sample and exit; a same-day restart appends to the existing file)
+# and prunes raw files older than LOGGENERATIONS days.
+#
+# Over SSH: plain `atop` for the live view,
+# `atop -r /mnt/sdcard/.minime/logs/atop/atop_YYYYMMDD` for history.
+# The Alpine package's /etc/periodic/daily/atop is dead weight here (no
+# crond on the device); rotation is owned by this service.
+
+description="atop raw-data recorder on the SD card"
+
+PIDFILE="/run/atop-recorder.pid"
+WORKER="/run/atop-recorder.sh"
+
+depend() {
+    need localmount
+}
+
+start() {
+    ebegin "Starting atop recorder"
+
+    [ -d /mnt/sdcard ] || {
+        eend 1 "no /mnt/sdcard"
+        return 1
+    }
+
+    # Idempotency guard: OpenRC may re-run start() if it deems the service
+    # crashed.  If our worker is already running, don't spawn a second one.
+    if [ -f "${PIDFILE}" ] && kill -0 "$(cat "${PIDFILE}" 2>/dev/null)" 2>/dev/null; then
+        einfo "atop recorder already running"
+        eend 0
+        return 0
+    fi
+
+    mkdir -p "${LOGPATH}"
+
+    cat >"${WORKER}" <<'WORKER_EOF'
+#!/bin/sh
+# atop recorder worker spawned by init.d/atop.
+# $1 = raw log directory, $2 = sample interval (s), $3 = days to keep.
+set -u
+
+LOGPATH="$1"
+INTERVAL="$2"
+GENERATIONS="$3"
+ERRFILE="${LOGPATH}/atop.err"
+
+prune() {
+    find "${LOGPATH}" -name 'atop_*' -type f -mtime +"${GENERATIONS}" -delete 2>/dev/null
+    sync
+}
+
+start_atop() {
+    # atop runs in the foreground; a restart appends to an existing
+    # same-day raw file after validating its header.
+    atop -w "${LOGPATH}/atop_$(date +%Y%m%d)" "${INTERVAL}" 2>>"${ERRFILE}" &
+    atop_pid=$!
+}
+
+prune
+last_day="$(date +%Y%m%d)"
+start_atop
+
+while :; do
+    sleep 60
+    if ! kill -0 "${atop_pid}" 2>/dev/null; then
+        wait "${atop_pid}" 2>/dev/null
+    fi
+    if [ "$(date +%Y%m%d)" != "${last_day}" ]; then
+        # Final sample, then open a fresh file for the new day.
+        kill -USR2 "${atop_pid}" 2>/dev/null
+        wait "${atop_pid}" 2>/dev/null
+        prune
+        last_day="$(date +%Y%m%d)"
+        start_atop
+    elif ! kill -0 "${atop_pid}" 2>/dev/null; then
+        # atop died mid-day; restart it (append) on the next pass.
+        start_atop
+    fi
+done
+WORKER_EOF
+    chmod +x "${WORKER}"
+
+    start-stop-daemon -S -q -b -m \
+        -p "${PIDFILE}" \
+        -x /bin/sh -- "${WORKER}" "${LOGPATH}" "${LOGINTERVAL}" "${LOGGENERATIONS}" 2>/dev/null || true
+
+    eend 0
+}
+
+stop() {
+    ebegin "Stopping atop recorder"
+
+    if [ -f "${PIDFILE}" ]; then
+        start-stop-daemon -K -q -p "${PIDFILE}" 2>/dev/null || true
+        rm -f "${PIDFILE}"
+    fi
+    rm -f "${WORKER}" 2>/dev/null || true
+
+    # The worker's death orphans the atop writer; USR2 lets it record a
+    # final sample and exit cleanly instead of leaving a stale process.
+    pkill -USR2 -f "atop -w ${LOGPATH}" 2>/dev/null || true
+
+    sync
+    eend 0
+}
