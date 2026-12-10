@@ -1598,19 +1598,11 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 	return true
 }
 
-// chargingScreenTimeout is how long the charger-idle screen stays lit before
-// the panel is dimmed. The process itself keeps running while the charger is
-// connected: the AXP717 only starts the SoC on a VBUS low-to-high edge, so
-// powering off with the cable still in and hoping the next (possibly quick)
-// replug produces one can leave the device dark until the cable is pulled for
-// several seconds. Staying up in the initramfs keeps the charging screen
-// available without booting the OS.
+// chargingScreenTimeout is how long the charger-idle screen waits for the power
+// key before the device returns to the off state. Plugging in a charger starts
+// the SoC, so without this the handheld would boot its whole OS just to charge —
+// and would stay powered (and warm) all night on the charger.
 const chargingScreenTimeout = 5 * time.Second
-
-// chargingScreenPowerDelay is how long the screen keeps running after the
-// charger is pulled before the device powers off. The delay covers a quick
-// unplug/replug, which should only light the screen again.
-const chargingScreenPowerDelay = 2 * time.Second
 
 // bootSplashAudioWait bounds how long the boot animation waits for the audio
 // device before starting without its chime.
@@ -1652,111 +1644,20 @@ func runChargingScreen() int {
 	bootProfile("charging.first-frame")
 
 	boot := make(chan bool, 1)
-	go func() { boot <- WaitForPowerKey(24 * time.Hour) }()
-
-	// The charger state replaces the old timeout power-off. A kernel without a
-	// USB power supply must keep the old behaviour instead of staying on
-	// forever, so the fallback below only applies when none is ever found.
-	online, seen := usbPowerOnline()
-	usbSeen := seen
-
-	paintTick := time.NewTicker(time.Second / 30)
-	sensorTick := time.NewTicker(time.Second / 4)
-	defer paintTick.Stop()
-	defer sensorTick.Stop()
-	litAt := time.Now()
-	dimmed := false
-	var unpluggedAt time.Time
-
+	go func() { boot <- WaitForPowerKey(chargingScreenTimeout) }()
+	ticker := time.NewTicker(time.Second / 30)
+	defer ticker.Stop()
+	start := time.Now()
 	for {
 		select {
 		case pressed := <-boot:
 			if pressed {
-				if dimmed {
-					setPanelBacklight(true)
-				}
 				return 0
 			}
 			return 1
-		case now := <-sensorTick.C:
-			cur, found := usbPowerOnline()
-			usbSeen = usbSeen || found
-			if !found && !usbSeen {
-				if now.Sub(litAt) >= chargingScreenTimeout {
-					return 1
-				}
-				continue
-			}
-			if cur && !online && dimmed {
-				// The charger came back while the screen idled dark: light
-				// it again and replay the animation.
-				unpluggedAt = time.Time{}
-				litAt = now
-				dimmed = false
-				setPanelBacklight(true)
-				paint(0)
-			}
-			online = cur
-			if online {
-				unpluggedAt = time.Time{}
-				if !dimmed && now.Sub(litAt) >= chargingScreenTimeout {
-					setPanelBacklight(false)
-					dimmed = true
-				}
-				continue
-			}
-			if unpluggedAt.IsZero() {
-				unpluggedAt = now
-			} else if now.Sub(unpluggedAt) >= chargingScreenPowerDelay {
-				return 1
-			}
-		case now := <-paintTick.C:
-			if online && !dimmed {
-				paint(now.Sub(litAt).Seconds())
-			}
+		case <-ticker.C:
+			paint(time.Since(start).Seconds())
 		}
-	}
-}
-
-// usbPowerOnline reports whether a USB or mains supply is connected and whether
-// the kernel exposes one at all. The initramfs has no platform service, so the
-// power-supply class is the only source.
-func usbPowerOnline() (online, present bool) {
-	dirs, _ := filepath.Glob("/sys/class/power_supply/*")
-	for _, dir := range dirs {
-		typ, err := os.ReadFile(filepath.Join(dir, "type"))
-		if err != nil {
-			continue
-		}
-		switch strings.TrimSpace(string(typ)) {
-		case "USB", "USB_C", "Mains":
-		default:
-			continue
-		}
-		present = true
-		val, err := os.ReadFile(filepath.Join(dir, "online"))
-		if err == nil && strings.TrimSpace(string(val)) == "1" {
-			online = true
-		}
-	}
-	return online, present
-}
-
-// setPanelBacklight lights the panel (at its maximum) or switches it off. The
-// idle charger screen dims it so a device left on the charger does not keep the
-// panel lit for hours; the initramfs has no platform service to do this.
-func setPanelBacklight(on bool) {
-	paths, _ := filepath.Glob("/sys/class/backlight/*/brightness")
-	for _, p := range paths {
-		value := "0"
-		if on {
-			max, err := os.ReadFile(filepath.Join(filepath.Dir(p), "max_brightness"))
-			if err != nil {
-				continue
-			}
-			value = strings.TrimSpace(string(max))
-		}
-		_ = os.WriteFile(p, []byte(value), 0o644)
 	}
 }
 
