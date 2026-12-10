@@ -307,6 +307,9 @@ type app struct {
 	settings *SettingsStore
 	sfx      *SoundEffects
 	splash   *splashState
+	// prof times the launcher's own frame pipeline when no game session is
+	// running; the session profiler takes over in-game.
+	prof     *frameProfiler
 	repeater buttonRepeater
 	osd      osd
 	showFPS  bool
@@ -380,6 +383,7 @@ func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, a
 		audioBoot: audio,
 		ready:     make(chan struct{}),
 		dispatch:  make(chan func(), 16),
+		prof:      newFrameProfiler(),
 	}
 	// The video domain probes the panel and HDMI and applies the boot-time
 	// window layout before the loop starts.
@@ -879,13 +883,17 @@ func (a *app) gameplayActive() bool {
 }
 
 func (a *app) Update() error {
-	var prof *frameProfiler
+	prof := a.prof
 	if a.session != nil {
 		prof = a.session.prof
 	}
 	if prof == nil || !prof.enabled {
 		return a.update()
 	}
+	prof.updates++
+	prof.tick()
+	prof.frames++
+	prof.report()
 	start := time.Now()
 	err := a.update()
 	prof.record(&prof.update, start)
@@ -998,6 +1006,16 @@ func (a *app) Draw(screen *ebiten.Image) {
 }
 
 func (a *app) draw(screen *ebiten.Image) {
+	prof := a.prof
+	if a.session != nil {
+		prof = a.session.prof
+	}
+	if prof != nil && prof.enabled && a.session == nil {
+		prof.draws++
+		start := prof.now()
+		defer prof.record(&prof.draw, start)
+	}
+
 	if !a.firstFrameLogged {
 		bootProfile("ebiten.first-draw")
 		a.firstFrameLogged = true

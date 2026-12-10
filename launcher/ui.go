@@ -208,8 +208,23 @@ func wheelStyle(seed string) wheelTitleStyle {
 	}
 }
 
+// wheelFaceCache holds one face per wheel font+size for the same reason as
+// faceCache: stable face identity keeps the shaper and glyph atlas warm.
+var wheelFaceCache = map[wheelFaceKey]*textv2.GoTextFace{}
+
+type wheelFaceKey struct {
+	font int
+	size float64
+}
+
 func wheelTextFace(font int, size float64) *textv2.GoTextFace {
-	return &textv2.GoTextFace{Source: wheelFontSources[font](), Size: size}
+	key := wheelFaceKey{font, size}
+	if face, ok := wheelFaceCache[key]; ok {
+		return face
+	}
+	face := &textv2.GoTextFace{Source: wheelFontSources[font](), Size: size}
+	wheelFaceCache[key] = face
+	return face
 }
 
 // tagWght selects the weight axis of the variable font.
@@ -247,26 +262,104 @@ type TextOptions struct {
 	Align  textAlign
 }
 
+// faceCache holds one face per size+weight. Ebiten's shaper and glyph atlas
+// key their caches on face identity, so a fresh face per call defeated both;
+// a stable face per style makes glyph rasterization a one-time cost.
+var faceCache = map[[2]float64]*textv2.GoTextFace{}
+
 func textFace(size, weight float64) *textv2.GoTextFace {
+	key := [2]float64{size, weight}
+	if face, ok := faceCache[key]; ok {
+		return face
+	}
 	face := &textv2.GoTextFace{Source: fontSource(), Size: size}
 	face.SetVariation(tagWght, float32(weight))
+	faceCache[key] = face
 	return face
+}
+
+// measureCache memoizes textv2.Measure results; measuring runs the shaper,
+// which is too costly to repeat per frame for every visible string. The
+// clear-at-cap bounds growth from dynamic values (clock, battery percent).
+type measureKey struct {
+	s      string
+	size   float64
+	weight float64
+}
+
+var measureCache = map[measureKey][2]float64{}
+
+const measureCacheMax = 4096
+
+// textSize returns the rendered width and height of s.
+func textSize(s string, size, weight float64) (float64, float64) {
+	key := measureKey{s, size, weight}
+	if wh, ok := measureCache[key]; ok {
+		return wh[0], wh[1]
+	}
+	w, h := textv2.Measure(s, textFace(size, weight), 0)
+	if len(measureCache) >= measureCacheMax {
+		clear(measureCache)
+	}
+	measureCache[key] = [2]float64{w, h}
+	return w, h
 }
 
 // textWidth returns the rendered width of s.
 func textWidth(s string, size, weight float64) float64 {
-	w, _ := textv2.Measure(s, textFace(size, weight), 0)
+	w, _ := textSize(s, size, weight)
 	return w
 }
 
 // textHeight returns the rendered line height of s.
 func textHeight(s string, size, weight float64) float64 {
-	_, h := textv2.Measure(s, textFace(size, weight), 0)
+	_, h := textSize(s, size, weight)
 	return h
 }
 
+// labelCache caches whole rendered labels so a repeated string costs one
+// DrawImage per frame instead of shaping and rasterizing text every frame.
+// Dynamic values (clock, battery percent) mint a key per change, so the
+// cache is cleared at a cap rather than evicting individually.
+type labelKey struct {
+	s      string
+	size   float64
+	weight float64
+	color  color.RGBA
+}
+
+var labelCache = map[labelKey]*ebiten.Image{}
+
+const (
+	labelCacheMax = 256
+	// labelPad keeps anti-aliased glyph edges inside the cached image;
+	// drawText compensates when positioning it.
+	labelPad = 4
+)
+
+func cachedLabel(s string, size, weight float64, clr color.RGBA) *ebiten.Image {
+	key := labelKey{s, size, weight, clr}
+	if img, ok := labelCache[key]; ok {
+		return img
+	}
+	w, h := textSize(s, size, weight)
+	img := ebiten.NewImage(int(w)+2*labelPad, int(h)+2*labelPad)
+	opts := &textv2.DrawOptions{}
+	opts.GeoM.Translate(labelPad, labelPad)
+	opts.ColorScale.ScaleWithColor(clr)
+	opts.LineSpacing = size * 1.25
+	textv2.Draw(img, s, textFace(size, weight), opts)
+	if len(labelCache) >= labelCacheMax {
+		clear(labelCache)
+	}
+	labelCache[key] = img
+	return img
+}
+
 // drawText draws s anchored horizontally at x per the align option, with the
-// line-box top at y.
+// line-box top at y. Single-line labels render from the label cache;
+// multi-line strings keep the direct path because PrimaryAlign aligns each
+// line independently, which a whole-block image cannot reproduce.
 func drawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
 	if o.Size == 0 {
 		o.Size = textBody
@@ -278,7 +371,24 @@ func drawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
 	if clr == (color.RGBA{}) {
 		clr = theme.text
 	}
-	face := textFace(o.Size, o.Weight)
+	if strings.Contains(s, "\n") {
+		drawLabelDirect(dst, s, x, y, o, clr)
+		return
+	}
+	img := cachedLabel(s, o.Size, o.Weight, clr)
+	w, _ := textSize(s, o.Size, o.Weight)
+	switch o.Align {
+	case alignCenter:
+		x -= w / 2
+	case alignRight:
+		x -= w
+	}
+	op := &ebiten.DrawImageOptions{}
+	op.GeoM.Translate(x-labelPad, y-labelPad)
+	dst.DrawImage(img, op)
+}
+
+func drawLabelDirect(dst *ebiten.Image, s string, x, y float64, o TextOptions, clr color.RGBA) {
 	opts := &textv2.DrawOptions{}
 	opts.GeoM.Translate(x, y)
 	opts.ColorScale.ScaleWithColor(clr)
@@ -289,7 +399,7 @@ func drawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
 	case alignRight:
 		opts.PrimaryAlign = textv2.AlignEnd
 	}
-	textv2.Draw(dst, s, face, opts)
+	textv2.Draw(dst, s, textFace(o.Size, o.Weight), opts)
 }
 
 // vcenterY returns the line-box top y that vertically centers size/weight
@@ -948,9 +1058,32 @@ func drawWheelTitle(dst *ebiten.Image, title string, box image.Rectangle, style 
 	textv2.Draw(dst, strings.Join(lines, "\n"), face, opts)
 }
 
+// wheelFitCache memoizes fitWheelTitle per (title, box, style): the size
+// search wraps the title at up to ~46 sizes, all through the shaper, and
+// runs every frame for every art-less card.
+type wheelFitKey struct {
+	title string
+	w     int
+	h     int
+	style wheelTitleStyle
+}
+
+var wheelFitCache = map[wheelFitKey]wheelFitResult{}
+
+type wheelFitResult struct {
+	lines []string
+	size  float64
+}
+
+const wheelFitCacheMax = 256
+
 func fitWheelTitle(title string, box image.Rectangle, style wheelTitleStyle) ([]string, float64, *textv2.GoTextFace) {
 	if title == "" || box.Dx() <= 0 || box.Dy() <= 0 {
 		return nil, 0, nil
+	}
+	key := wheelFitKey{title, box.Dx(), box.Dy(), style}
+	if res, ok := wheelFitCache[key]; ok {
+		return res.lines, res.size, wheelTextFace(style.font, res.size)
 	}
 	maxWidth := float64(box.Dx())
 	maxSize := min(56.0, float64(box.Dy())*0.48)
@@ -963,6 +1096,10 @@ func fitWheelTitle(title string, box image.Rectangle, style wheelTitleStyle) ([]
 		_, lineHeight := textv2.Measure("Ay", face, 0)
 		totalHeight := float64(len(lines)-1)*size*1.18 + lineHeight
 		if totalHeight <= float64(box.Dy()) {
+			if len(wheelFitCache) >= wheelFitCacheMax {
+				clear(wheelFitCache)
+			}
+			wheelFitCache[key] = wheelFitResult{lines, size}
 			return lines, size, face
 		}
 	}

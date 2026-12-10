@@ -3,8 +3,11 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"hash/fnv"
 	"image"
+	"image/png"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/hajimehoshi/ebiten/v2"
+	xdraw "golang.org/x/image/draw"
 )
 
 // Systems lists all supported system folder names under roms/.
@@ -461,6 +465,9 @@ type artJob struct {
 	bgPaths       []string
 	logoPaths     []string
 	fallbackPaths []string
+	// thumbW/thumbH size the card box the background will draw into; 0,0
+	// skips the thumbnail cache (preview panes that draw at odd sizes).
+	thumbW, thumbH int
 }
 
 type artResult struct {
@@ -1008,7 +1015,7 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	h := screen.Bounds().Dy()
 
 	if b.opts != nil {
-		b.opts.draw(screen, w, h, b.ensureArt(b.opts.game, nil))
+		b.opts.draw(screen, w, h, b.ensureArt(b.opts.game, nil, 0, 0))
 		return
 	}
 
@@ -1100,7 +1107,7 @@ func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 		x := margin + col*(cardW+gap)
 		y := margin + row*(cardH+gap)
 		g := b.games[i]
-		slot := b.ensureArt(g, near)
+		slot := b.ensureArt(g, near, cardW, cardH)
 		opts := ThumbnailOptions{
 			Scrim:     true,
 			Title:     g.Title,
@@ -1124,7 +1131,7 @@ func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 			continue
 		}
 		for i := pageStart; i < min(len(b.games), pageStart+perPage); i++ {
-			b.ensureArt(b.games[i], near)
+			b.ensureArt(b.games[i], near, cardW, cardH)
 		}
 	}
 }
@@ -1165,7 +1172,7 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 			continue
 		}
 		g := b.games[i]
-		slot := b.ensureArt(g, near)
+		slot := b.ensureArt(g, near, cardW, cardH)
 		x := cx + off*unit - int(slideUnits*float64(unit))
 		r := image.Rect(x, cardY, x+cardW, cardY+cardH)
 		opts := ThumbnailOptions{
@@ -1188,17 +1195,19 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 
 	// Preload the next art in the scroll direction.
 	if i := b.cursor + 2; i < len(b.games) {
-		b.ensureArt(b.games[i], near)
+		b.ensureArt(b.games[i], near, cardW, cardH)
 	}
 	if i := b.cursor - 2; i >= 0 {
-		b.ensureArt(b.games[i], near)
+		b.ensureArt(b.games[i], near, cardW, cardH)
 	}
 }
 
 // ensureArt returns the artwork slot for a game, queueing a decode job the
 // first time it is seen. near holds the keys that must survive eviction; the
-// caller passes it while already holding b.mu for reading.
-func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
+// caller passes it while already holding b.mu for reading. thumbW/thumbH is
+// the card box the background draws into, which sizes the thumbnail cache
+// entry (0,0 decodes the original, e.g. for preview panes).
+func (b *Browser) ensureArt(g GameEntry, near map[string]bool, thumbW, thumbH int) *artSlot {
 	key := artKey(g)
 	b.artMu.Lock()
 	slot := b.art[key]
@@ -1218,6 +1227,8 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
 		key:       key,
 		bgPaths:   artBgPaths(g.RomsDir(), g.System, g.Title),
 		logoPaths: artLogoPaths(g.RomsDir(), g.System, g.Title),
+		thumbW:    thumbW,
+		thumbH:    thumbH,
 	}
 	if libraryRecord(g.RomsDir(), g.System, g.Title).ScrapeStatus == ScrapeStatusUnmatched {
 		job.fallbackPaths = savestateThumbnailCandidates(g)
@@ -1278,16 +1289,18 @@ func (b *Browser) drainArt() {
 	}
 }
 
-// artLoop decodes artwork files off the main goroutine.
+// artLoop decodes artwork files off the main goroutine. It primes the
+// thumbnail cache prune once, then serves decode jobs.
 func (b *Browser) artLoop() {
+	pruneThumbCache()
 	for {
 		select {
 		case <-b.stopCh:
 			return
 		case job := <-b.artJobs:
-			bg := decodeFirstImage(job.bgPaths)
+			bg := decodeFirstCached(job.bgPaths, job.thumbW, job.thumbH, false)
 			if bg == nil {
-				bg = decodeFirstNonBlackImage(job.fallbackPaths)
+				bg = decodeFirstCached(job.fallbackPaths, job.thumbW, job.thumbH, true)
 			}
 			logo := decodeFirstImage(job.logoPaths)
 			select {
@@ -1295,6 +1308,127 @@ func (b *Browser) artLoop() {
 			case <-b.stopCh:
 				return
 			}
+		}
+	}
+}
+
+// artCacheDir holds card-sized copies of the scraper's full-size art under
+// the data card, so cold starts and HDMI re-execs decode a small PNG instead
+// of every card's original screenshot. Entries are keyed by source path,
+// size and mtime, so a rescrape simply produces a new file and the prune
+// removes orphans.
+const (
+	artCacheDir   = "/mnt/sdcard/.minime/cache/thumbs"
+	thumbPrunDays = 30
+)
+
+// decodeFirstCached decodes the first path that yields a usable image,
+// preferring the card-sized thumbnail cache over the full-size source.
+// w/h of 0 decodes the source directly (no caching). skipBlack mirrors
+// decodeFirstNonBlackImage for savestate fallbacks; the cache is only
+// written from sources that passed the same check.
+func decodeFirstCached(paths []string, w, h int, skipBlack bool) image.Image {
+	for _, path := range paths {
+		cached := thumbCachePath(path, w, h)
+		if cached != "" {
+			if img, err := decodeImageFile(cached); err == nil {
+				return img
+			}
+			img, err := decodeImageFile(path)
+			if err != nil {
+				continue
+			}
+			if skipBlack && isBlackImage(img) {
+				continue
+			}
+			if boxImg, ok := coverScaleToBox(img, w, h); ok {
+				writeThumbCache(cached, boxImg)
+				return boxImg
+			}
+			return img
+		}
+		img, err := decodeImageFile(path)
+		if err != nil {
+			continue
+		}
+		if skipBlack && isBlackImage(img) {
+			continue
+		}
+		return img
+	}
+	return nil
+}
+
+// thumbCachePath maps a source art file to its cached card-sized copy,
+// folding the file's size and mtime into the name: a rescrape writes new
+// source files, which then simply address a fresh cache entry. An empty
+// result means "no cache for this source" (missing file, or w/h unset).
+func thumbCachePath(src string, w, h int) string {
+	if w <= 0 || h <= 0 {
+		return ""
+	}
+	st, err := os.Stat(src)
+	if err != nil || st.IsDir() {
+		return ""
+	}
+	hash := fnv.New64a()
+	_, _ = fmt.Fprintf(hash, "%s:%d:%d", src, st.Size(), st.ModTime().UnixNano())
+	return filepath.Join(artCacheDir,
+		fmt.Sprintf("%016x-%dx%d.png", hash.Sum64(), w, h))
+}
+
+// coverScaleToBox scales img to exactly w×h with a center-crop cover fit —
+// the same pixels the card blits, so the draw-side filter works 1:1 both for
+// downscales and for the small screenshots the scraper saves. ok is false
+// only when there is no box to fit.
+func coverScaleToBox(img image.Image, w, h int) (image.Image, bool) {
+	b := img.Bounds()
+	if w <= 0 || h <= 0 {
+		return img, false
+	}
+	scale := math.Max(float64(w)/float64(b.Dx()), float64(h)/float64(b.Dy()))
+	cw := min(int(float64(w)/scale+0.5), b.Dx())
+	ch := min(int(float64(h)/scale+0.5), b.Dy())
+	region := image.Rect(b.Min.X+(b.Dx()-cw)/2, b.Min.Y+(b.Dy()-ch)/2,
+		b.Min.X+(b.Dx()-cw)/2+cw, b.Min.Y+(b.Dy()-ch)/2+ch)
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	xdraw.CatmullRom.Scale(out, out.Bounds(), img, region, xdraw.Src, nil)
+	return out, true
+}
+
+// writeThumbCache encodes the prepared box image to the cache atomically:
+// a temp file plus rename, so a crash never leaves a half-written PNG that
+// a later decode would fail on (the miss path just re-decodes the source).
+func writeThumbCache(cached string, img image.Image) {
+	dir := filepath.Dir(cached)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	f, err := os.CreateTemp(dir, ".thumb-*")
+	if err != nil {
+		return
+	}
+	if png.Encode(f, img) == nil && f.Close() == nil {
+		_ = os.Rename(f.Name(), cached)
+	} else {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}
+}
+
+// pruneThumbCache removes thumbnail cache files older than thumbPrunDays;
+// rescraped sources leave their old entries behind by design (the key folds
+// in the source identity), so age is the only cheap orphan signal.
+func pruneThumbCache() {
+	entries, err := os.ReadDir(artCacheDir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().AddDate(0, 0, -thumbPrunDays)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(artCacheDir, e.Name()))
 		}
 	}
 }
