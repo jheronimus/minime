@@ -405,7 +405,7 @@ func newApp(stop context.Context, platform *PlatformService, cards *CardManager,
 			}
 		},
 		Reexec: func() { a.restartForDisplay = true },
-		Notify: a.osd.show,
+		Notify: a.notify,
 	})
 	a.power = NewPower(PowerDeps{
 		Settings: settings,
@@ -415,7 +415,7 @@ func newApp(stop context.Context, platform *PlatformService, cards *CardManager,
 		OnMain:          a.onMain,
 		FrozenPlayback:  a.withFrozenPlayback,
 		BankState:       a.bankStateForPowerOff,
-		Notify:          a.osd.show,
+		Notify:          a.notify,
 		PowerOffRequest: a.requestPowerOff,
 	})
 	go a.initServices()
@@ -431,13 +431,13 @@ func (a *app) initServices() {
 		fatal(err)
 	}
 
-	wifi := NewWiFiService()
+	wifi := NewWiFiService(a.notify)
 	if snap := a.settings.Snapshot(); snap.WiFiEnabled != nil {
 		_ = wifi.SetPowered(*snap.WiFiEnabled)
 	}
 	wifi.PrewarmScan()
 
-	bt := NewBluetoothService()
+	bt := NewBluetoothService(a.notify)
 	if snap := a.settings.Snapshot(); snap.BluetoothEnabled != nil {
 		_ = bt.SetPowered(*snap.BluetoothEnabled)
 	}
@@ -795,6 +795,12 @@ func (a *app) adjustBrightness(up bool) {
 		Max:       a.power.MaxBrightness(),
 		Placement: noticeTopRight,
 	})
+}
+
+// notify shows an OSD notice; safe from domain goroutines, which must not
+// touch UI state the frame loop reads.
+func (a *app) notify(o NoticeOptions) {
+	a.onMain(func() { a.osd.show(o) })
 }
 
 // withFrozenPlayback pauses session audio around fn, used by the power domain

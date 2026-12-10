@@ -102,23 +102,6 @@ func TestXboxFaceLayout(t *testing.T) {
 	}
 }
 
-func TestMonitorBluetoothDiff(t *testing.T) {
-	s := &MonitorService{events: make(chan MonitorEvent, 8)}
-	old := []BluetoothDevice{{Address: "aa", Name: "Pad", Kind: BTKindGamepad}}
-	next := []BluetoothDevice{{Address: "bb", Name: "Pods", Kind: BTKindAudio}}
-
-	emitBluetoothDiff(s, old, next)
-
-	first := <-s.events
-	if first.Kind != EventBTDeviceConnected || first.Name != "Pods" || first.BTKind != BTKindAudio {
-		t.Fatalf("first event = %+v, want connected Pods", first)
-	}
-	second := <-s.events
-	if second.Kind != EventBTDeviceDisconnected || second.Name != "Pad" {
-		t.Fatalf("second event = %+v, want disconnected Pad", second)
-	}
-}
-
 func TestVolumeLevelScale(t *testing.T) {
 	ps := NewPlatformService()
 	defer func() { _ = ps.Close() }()

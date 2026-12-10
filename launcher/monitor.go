@@ -66,10 +66,6 @@ const (
 	EventSDCardMounted
 	EventSDCardRemoved
 	EventSDCardNeedsFormat
-	EventWiFiConnected
-	EventWiFiDisconnected
-	EventBTDeviceConnected
-	EventBTDeviceDisconnected
 )
 
 // MonitorEvent is one notification. Only the fields relevant to Kind are set.
@@ -78,12 +74,6 @@ type MonitorEvent struct {
 
 	Route      AudioRoute
 	Controller Controller
-
-	// Name/BTKind describe a Bluetooth device transition.
-	Name   string
-	BTKind BluetoothKind
-	// SSID describes a Wi-Fi transition.
-	SSID string
 	// Device is the block device of an SD card transition.
 	Device string
 }
@@ -105,22 +95,6 @@ func (ev MonitorEvent) Notice() (NoticeOptions, bool) {
 		return NoticeOptions{Icon: IconCheck, Title: "SD Card Mounted", Subtitle: ev.Device, Placement: noticeTopLeft}, true
 	case EventSDCardRemoved:
 		return NoticeOptions{Title: "SD Card Removed", Placement: noticeTopLeft}, true
-	case EventWiFiConnected:
-		return NoticeOptions{Icon: IconWifi, Title: "Wi-Fi Connected", Subtitle: ev.SSID, Placement: noticeTopLeft}, true
-	case EventWiFiDisconnected:
-		return NoticeOptions{Icon: IconWifiOff, Title: "Wi-Fi Disconnected", Subtitle: ev.SSID, Placement: noticeTopLeft}, true
-	case EventBTDeviceConnected, EventBTDeviceDisconnected:
-		// Gamepads already get a controller toast with their player port.
-		if ev.BTKind == BTKindGamepad {
-			return NoticeOptions{}, false
-		}
-		if ev.Kind == EventBTDeviceConnected {
-			return NoticeOptions{
-				Icon: IconBluetoothConnected, Tint: noticeNeutral, Title: "Bluetooth Connected",
-				Subtitle: fmt.Sprintf("%s · %s", ev.Name, ev.BTKind.String()), Placement: noticeTopLeft,
-			}, true
-		}
-		return NoticeOptions{Icon: IconBluetoothOff, Tint: noticeNeutral, Title: "Bluetooth Disconnected", Subtitle: ev.Name, Placement: noticeTopLeft}, true
 	}
 	return NoticeOptions{}, false
 }
@@ -134,10 +108,8 @@ type MonitorState struct {
 	Route          AudioRoute
 	Controllers    []Controller
 
-	WiFiSSID  string
-	SDCard    dataCardState
-	SDDevice  string
-	Bluetooth []BluetoothDevice // currently connected
+	SDCard   dataCardState
+	SDDevice string
 }
 
 // MonitorService polls the hotpluggable hardware and applies the resulting
@@ -220,7 +192,6 @@ func (s *MonitorService) State() MonitorState {
 	defer s.mu.RUnlock()
 	st := s.state
 	st.Controllers = append([]Controller(nil), s.state.Controllers...)
-	st.Bluetooth = append([]BluetoothDevice(nil), s.state.Bluetooth...)
 	return st
 }
 
@@ -289,17 +260,9 @@ func (s *MonitorService) poll(emit bool) {
 	if s.cards != nil {
 		next.SDCard, next.SDDevice = s.cards.State()
 	}
-	if s.wifi != nil {
-		next.WiFiSSID = s.wifi.State().ConnectedSSID
-	}
-
 	if s.bt != nil {
 		for _, d := range s.bt.State().Devices {
-			if !d.Connected {
-				continue
-			}
-			next.Bluetooth = append(next.Bluetooth, d)
-			if d.Kind == BTKindAudio && !next.BluetoothAudio {
+			if d.Connected && d.Kind == BTKindAudio && !next.BluetoothAudio {
 				next.BluetoothAudio = true
 				s.mu.Lock()
 				s.btAudioAddress = d.Address
@@ -350,15 +313,6 @@ func (s *MonitorService) poll(emit bool) {
 			s.emit(MonitorEvent{Kind: EventSDCardRemoved, Device: old.SDDevice})
 		}
 	}
-	if next.WiFiSSID != old.WiFiSSID {
-		if next.WiFiSSID != "" {
-			s.emit(MonitorEvent{Kind: EventWiFiConnected, SSID: next.WiFiSSID})
-		} else {
-			s.emit(MonitorEvent{Kind: EventWiFiDisconnected, SSID: old.WiFiSSID})
-		}
-	}
-	emitBluetoothDiff(s, old.Bluetooth, next.Bluetooth)
-
 	for _, c := range next.Controllers {
 		if !containsController(old.Controllers, c) {
 			s.emit(MonitorEvent{Kind: EventControllerConnected, Controller: c})
@@ -368,36 +322,6 @@ func (s *MonitorService) poll(emit bool) {
 		if !containsController(next.Controllers, c) {
 			s.emit(MonitorEvent{Kind: EventControllerDisconnected, Controller: c})
 		}
-	}
-}
-
-// emitBluetoothDiff dispatches per-device connect/disconnect transitions.
-func emitBluetoothDiff(s *MonitorService, old, next []BluetoothDevice) {
-	key := func(d BluetoothDevice) string {
-		if d.Address != "" {
-			return d.Address
-		}
-		return d.Name
-	}
-	oldKeys := make(map[string]bool, len(old))
-	for _, d := range old {
-		oldKeys[key(d)] = true
-	}
-	nextKeys := make(map[string]bool, len(next))
-	for _, d := range next {
-		nextKeys[key(d)] = true
-	}
-	for _, d := range next {
-		if oldKeys[key(d)] {
-			continue
-		}
-		s.emit(MonitorEvent{Kind: EventBTDeviceConnected, Name: d.Name, BTKind: d.Kind})
-	}
-	for _, d := range old {
-		if nextKeys[key(d)] {
-			continue
-		}
-		s.emit(MonitorEvent{Kind: EventBTDeviceDisconnected, Name: d.Name, BTKind: d.Kind})
 	}
 }
 
