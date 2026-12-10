@@ -765,6 +765,7 @@ func (b *Browser) update(mask uint32) *LaunchRequest {
 	if len(b.games) == 0 {
 		return nil
 	}
+	prevCursor := b.cursor
 	if b.hdmi {
 		// TV grid: left/right walk one card with rollover, up/down jump a
 		// row (three columns) and wrap around the library.
@@ -812,6 +813,9 @@ func (b *Browser) update(mask uint32) *LaunchRequest {
 		}
 	}
 
+	if b.cursor != prevCursor {
+		b.sfx.PlayCard()
+	}
 	g := b.games[b.cursor]
 	// Start launches immediately, A launches, and Select opens the game
 	// options menu.
