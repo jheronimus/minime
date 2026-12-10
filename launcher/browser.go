@@ -25,30 +25,51 @@ var Systems = []string{
 	"sfc", "sgfx", "sms", "ss", "ws",
 }
 
-var systemCores = map[string]string{
-	"32x":    "picodrive_libretro",
-	"arcade": "fbneo_libretro",
-	"dc":     "flycast_libretro",
-	"fc":     "fceumm_libretro",
-	"gb":     "gambatte_libretro",
-	"gba":    "mgba_libretro",
-	"gbc":    "gambatte_libretro",
-	"gg":     "picodrive_libretro",
-	"lynx":   "handy_libretro",
-	"md":     "picodrive_libretro",
-	"mdcd":   "picodrive_libretro",
-	"n64":    "mupen64plus_next_libretro",
-	"nds":    "melonds_libretro",
-	"ngp":    "mednafen_ngp_libretro",
-	"pce":    "mednafen_pce_fast_libretro",
-	"pcecd":  "mednafen_pce_fast_libretro",
-	"psp":    "ppsspp_libretro",
-	"psx":    "pcsx_rearmed_libretro",
-	"sfc":    "snes9x_libretro",
-	"sgfx":   "mednafen_supergrafx_libretro",
-	"sms":    "picodrive_libretro",
-	"ss":     "yabause_libretro",
-	"ws":     "mednafen_wswan_libretro",
+// systemCoreChoices lists the libretro cores that can run a system's games,
+// most preferred first. The firmware decides which are installed; cores
+// missing from the libretro directory are simply not offered.
+var systemCoreChoices = map[string][]string{
+	"32x":    {"picodrive_libretro"},
+	"arcade": {"fbneo_libretro"},
+	"dc":     {"flycast_libretro"},
+	"fc":     {"fceumm_libretro", "nestopia_libretro"},
+	"gb":     {"gambatte_libretro", "mgba_libretro", "sameboy_libretro"},
+	"gbc":    {"gambatte_libretro", "mgba_libretro", "sameboy_libretro"},
+	"gg":     {"picodrive_libretro", "genesis_plus_gx_libretro"},
+	"gba":    {"mgba_libretro", "gpsp_libretro", "vba_next_libretro"},
+	"lynx":   {"handy_libretro"},
+	"md":     {"picodrive_libretro", "genesis_plus_gx_libretro"},
+	"mdcd":   {"picodrive_libretro", "genesis_plus_gx_libretro"},
+	"n64":    {"mupen64plus_next_libretro"},
+	"nds":    {"melonds_libretro"},
+	"ngp":    {"mednafen_ngp_libretro"},
+	"pce":    {"mednafen_pce_fast_libretro", "beetle_pce_libretro"},
+	"pcecd":  {"mednafen_pce_fast_libretro", "beetle_pce_libretro"},
+	"psp":    {"ppsspp_libretro"},
+	"psx":    {"pcsx_rearmed_libretro", "mednafen_psx_libretro"},
+	"sfc":    {"snes9x_libretro", "snes9x2010_libretro"},
+	"sgfx":   {"mednafen_supergrafx_libretro"},
+	"sms":    {"picodrive_libretro", "genesis_plus_gx_libretro"},
+	"ss":     {"yabause_libretro"},
+	"ws":     {"mednafen_wswan_libretro"},
+}
+
+// coreNames are the display names of the known libretro cores; unknown ones
+// fall back to their cleaned-up binary name.
+var coreNames = map[string]string{
+	"beetle_pce":      "Beetle PCE",
+	"fceumm":          "FCEUmm",
+	"gambatte":        "Gambatte",
+	"genesis_plus_gx": "Genesis Plus GX",
+	"gpsp":            "gpSP",
+	"mednafen_psx":    "Beetle PSX",
+	"mgba":            "mGBA",
+	"nestopia":        "Nestopia",
+	"picodrive":       "PicoDrive",
+	"sameboy":         "SameBoy",
+	"snes9x":          "Snes9x",
+	"snes9x2010":      "Snes9x 2010",
+	"vba_next":        "VBA Next",
 }
 
 var validROMExts = map[string]bool{
@@ -141,22 +162,60 @@ func newLaunchPrompt(req *LaunchRequest, saveDir string) *launchPrompt {
 	return p
 }
 
-// ResolveCorePath locates the libretro core binary for a system.
-func ResolveCorePath(system string) (string, error) {
-	base, ok := systemCores[system]
-	if !ok {
-		return "", fmt.Errorf("unknown system: %s", system)
-	}
+// coreDir is where the firmware installs libretro cores. Overridden by tests.
+var coreDir = "/usr/lib/libretro"
+
+// corePath returns the core's library file, or "" when it is not installed.
+func corePath(core string) string {
 	ext := ".so"
 	if runtime.GOOS == "darwin" {
 		ext = ".dylib"
 	}
-	name := base + ext
-	p := filepath.Join("/usr/lib/libretro", name)
-	if _, err := os.Stat(p); err == nil {
-		return p, nil
+	p := filepath.Join(coreDir, core+ext)
+	if _, err := os.Stat(p); err != nil {
+		return ""
 	}
-	return "", fmt.Errorf("core not found: %s", name)
+	return p
+}
+
+// coreDisplayName maps a core binary name to its UI label.
+func coreDisplayName(core string) string {
+	base := strings.TrimSuffix(core, "_libretro")
+	if name, ok := coreNames[base]; ok {
+		return name
+	}
+	base = strings.ReplaceAll(base, "_", " ")
+	if base != "" {
+		base = strings.ToUpper(base[:1]) + base[1:]
+	}
+	return base
+}
+
+// ResolveCorePath locates the default libretro core binary for a system: the
+// first of its candidate cores installed on this device.
+func ResolveCorePath(system string) (string, error) {
+	if _, ok := systemCoreChoices[system]; !ok {
+		return "", fmt.Errorf("unknown system: %s", system)
+	}
+	for _, core := range systemCoreChoices[system] {
+		if p := corePath(core); p != "" {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("no core installed for %s", system)
+}
+
+// AvailableCores lists the cores a system's games can run on, most preferred
+// first. The game options menu shows the core picker only when this returns
+// more than one.
+func AvailableCores(system string) []string {
+	var available []string
+	for _, core := range systemCoreChoices[system] {
+		if corePath(core) != "" {
+			available = append(available, core)
+		}
+	}
+	return available
 }
 
 // ScanROMs scans one or more ROM roots and merges them into a single list.
@@ -399,17 +458,25 @@ type artResult struct {
 	logo image.Image
 }
 
-// Browser manages the ROM list, version picker, and fsnotify filewatch.
+// Browser manages the ROM list, the game options flow, and the fsnotify
+// filewatch.
 type Browser struct {
 	roots []string
 	input *InputService
 
-	mu      sync.RWMutex
-	games   []GameEntry
-	cursor  int
-	status  string
-	picking *GameEntry
-	verCur  int
+	mu     sync.RWMutex
+	games  []GameEntry
+	cursor int
+	status string
+
+	// opts owns the game options flow while it is open; the browser does not
+	// navigate while it is up.
+	opts *gameOptions
+
+	// aHeld tracks a held A press: a quick tap launches on release, holding
+	// past holdOpenOptions opens the game options menu instead.
+	aHeld   bool
+	aHeldAt time.Time
 
 	// Carousel slide animation: cursor position the strip is gliding from.
 	slideFrom  int
@@ -427,9 +494,12 @@ type Browser struct {
 	promptRepeater buttonRepeater
 	sfx            *SoundEffects
 
+	// dispatch hands results from background workers (rescrape search,
+	// preview, apply) to the Update goroutine, the only writer of UI state.
+	dispatch chan func()
+
 	// Grid artwork cache, keyed by artKey(game). Slots are decoded off-thread
 	// and uploaded on the main goroutine during Draw.
-	library    *GameLibrary
 	libraryErr error
 	scraper    *Scraper
 	artMu      sync.Mutex
@@ -448,10 +518,10 @@ func NewBrowser(romsDir string, input *InputService) *Browser {
 	b := &Browser{
 		roots:    []string{romsDir},
 		input:    input,
-		library:  NewGameLibrary(),
 		art:      make(map[string]*artSlot),
 		artJobs:  make(chan artJob, 64),
 		artReady: make(chan artResult, 64),
+		dispatch: make(chan func(), 16),
 		stopCh:   make(chan struct{}),
 	}
 	b.rescan()
@@ -610,7 +680,19 @@ func (b *Browser) rescan() {
 		b.mu.Unlock()
 		return
 	}
-	libraryErr := b.library.Reconcile(roots, games)
+	var libraryErr error
+	for _, root := range roots {
+		var onCard []GameEntry
+		for _, g := range games {
+			if g.RomsDir() == root {
+				onCard = append(onCard, g)
+			}
+		}
+		if err := libraryReconcile(root, onCard); err != nil {
+			libraryErr = err
+			break
+		}
+	}
 	b.games = games
 	b.cursor = min(b.cursor, max(0, len(b.games)-1))
 	scraper := b.scraper
@@ -641,39 +723,33 @@ func (b *Browser) SetStatus(msg string) {
 
 // Update processes navigation input and returns a LaunchRequest if a game is chosen.
 func (b *Browser) Update() *LaunchRequest {
+	b.runDispatched()
+
 	var mask uint32
 	if b.input != nil {
 		mask = b.input.RawState()
 	}
+	return b.update(mask)
+}
 
+// update routes one input poll through the open overlays and the list itself.
+func (b *Browser) update(mask uint32) *LaunchRequest {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if b.opts != nil {
+		b.opts.update(b, mask)
+		if b.opts == nil {
+			// The flow closed: seed the repeater so buttons held through its
+			// screens do not register as new presses here.
+			b.repeater.reset(mask)
+		}
+		return nil
+	}
 	if b.prompt != nil {
 		return b.updatePrompt(mask)
 	}
 	pressed := b.pollButtons(mask)
-
-	if b.picking != nil {
-		b.verCur = moveCursor(b.verCur, pressed, len(b.picking.Versions), DeviceIDJoypadUp, DeviceIDJoypadDown)
-		if pressed&(1<<DeviceIDJoypadB) != 0 {
-			b.picking = nil
-			return nil
-		}
-		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
-			v := b.picking.Versions[b.verCur]
-			sys := b.picking.System
-			title := b.picking.Title
-			root := b.picking.Root
-			b.picking = nil
-			if err := b.library.SetVersion(filepath.Join(root, "roms"), sys, title, v.RelPath); err != nil {
-				b.status = err.Error()
-				return nil
-			}
-			return b.withPrompt(b.buildLaunch(sys, v.Path, root, title))
-		}
-		return nil
-	}
 
 	if len(b.games) == 0 {
 		return nil
@@ -681,67 +757,70 @@ func (b *Browser) Update() *LaunchRequest {
 	if b.hdmi {
 		// TV grid: left/right walk one card with rollover, up/down jump a
 		// row (three columns) and wrap around the library.
-		if n := len(b.games); n > 0 {
-			if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-				b.cursor = (b.cursor - 1 + n) % n
-				b.status = ""
-			}
-			if pressed&(1<<DeviceIDJoypadRight) != 0 {
-				b.cursor = (b.cursor + 1) % n
-				b.status = ""
-			}
-			if pressed&(1<<DeviceIDJoypadUp) != 0 {
-				b.cursor = (b.cursor - gridColumns + n) % n
-				b.status = ""
-			}
-			if pressed&(1<<DeviceIDJoypadDown) != 0 {
-				b.cursor = (b.cursor + gridColumns) % n
-				b.status = ""
-			}
-		}
-		g := b.games[b.cursor]
-		if pressed&(1<<DeviceIDJoypadSelect) != 0 && len(g.Versions) > 1 {
-			b.openPicker(g)
-			return nil
-		}
-		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
-			return b.beginLaunch(g)
-		}
-		return nil
-	}
-	// Left/right roll over at the library edges. slideFrom is nudged one card
-	// past the opposite end on a wrap so the strip still glides the right way.
-	if n := len(b.games); n > 1 {
+		n := len(b.games)
 		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-			b.slideFrom = b.cursor
 			b.cursor = (b.cursor - 1 + n) % n
-			if b.cursor == n-1 {
-				b.slideFrom = n
-			}
-			b.slideStart = time.Now()
 			b.status = ""
 		}
 		if pressed&(1<<DeviceIDJoypadRight) != 0 {
-			b.slideFrom = b.cursor
 			b.cursor = (b.cursor + 1) % n
-			if b.cursor == 0 {
-				b.slideFrom = -1
-			}
-			b.slideStart = time.Now()
 			b.status = ""
+		}
+		if pressed&(1<<DeviceIDJoypadUp) != 0 {
+			b.cursor = (b.cursor - gridColumns + n) % n
+			b.status = ""
+		}
+		if pressed&(1<<DeviceIDJoypadDown) != 0 {
+			b.cursor = (b.cursor + gridColumns) % n
+			b.status = ""
+		}
+	} else {
+		// Left/right roll over at the library edges. slideFrom is nudged one
+		// card past the opposite end on a wrap so the strip still glides the
+		// right way.
+		n := len(b.games)
+		if n > 1 {
+			if pressed&(1<<DeviceIDJoypadLeft) != 0 {
+				b.slideFrom = b.cursor
+				b.cursor = (b.cursor - 1 + n) % n
+				if b.cursor == n-1 {
+					b.slideFrom = n
+				}
+				b.slideStart = time.Now()
+				b.status = ""
+			}
+			if pressed&(1<<DeviceIDJoypadRight) != 0 {
+				b.slideFrom = b.cursor
+				b.cursor = (b.cursor + 1) % n
+				if b.cursor == 0 {
+					b.slideFrom = -1
+				}
+				b.slideStart = time.Now()
+				b.status = ""
+			}
 		}
 	}
 
 	g := b.games[b.cursor]
-	if pressed&(1<<DeviceIDJoypadSelect) != 0 && len(g.Versions) > 1 {
-		b.openPicker(g)
-		return nil
-	}
-
-	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
+	// Start launches immediately; a quick tap on A launches on release, and
+	// holding A opens the game options menu instead.
+	if pressed&(1<<DeviceIDJoypadStart) != 0 {
 		return b.beginLaunch(g)
 	}
-
+	if pressed&(1<<DeviceIDJoypadA) != 0 {
+		b.aHeldAt = time.Now()
+		b.aHeld = true
+	}
+	if b.aHeld {
+		if mask&(1<<DeviceIDJoypadA) == 0 {
+			b.aHeld = false
+			return b.beginLaunch(g)
+		}
+		if time.Since(b.aHeldAt) >= holdOpenOptions {
+			b.aHeld = false
+			b.openGameOptions(g, mask)
+		}
+	}
 	return nil
 }
 
@@ -759,6 +838,7 @@ func (b *Browser) withPrompt(req *LaunchRequest) *LaunchRequest {
 	}
 	if p := newLaunchPrompt(req, saveDirFor(req)); p != nil {
 		b.prompt = p
+		b.aHeld = false // the prompt consumed the press
 		return nil
 	}
 	return req
@@ -828,22 +908,19 @@ func (b *Browser) drawPrompt(screen *ebiten.Image) {
 	drawKeyHints(screen, 24, h-52, []KeyHint{{"A", "Confirm"}, {"B", "Cancel"}}, false)
 }
 
-// launchOrPick launches the remembered version of g, or opens the picker when
-// the game has several versions and none is remembered.
+// launchOrPick resolves the version to launch: the one remembered in the
+// game's library record, else the game's original (first detected) version.
 func (b *Browser) launchOrPick(g GameEntry) *LaunchRequest {
-	if len(g.Versions) == 1 {
-		return b.buildLaunch(g.System, g.Versions[0].Path, g.Root, g.Title)
-	}
-	saved := b.library.Record(g.RomsDir(), g.System, g.Title).Version
-	if saved != "" {
-		for _, v := range g.Versions {
-			if v.RelPath == saved {
-				return b.buildLaunch(g.System, v.Path, g.Root, g.Title)
+	if len(g.Versions) > 1 {
+		if saved := libraryRecord(g.RomsDir(), g.System, g.Title).Version; saved != "" {
+			for _, v := range g.Versions {
+				if v.RelPath == saved {
+					return b.buildLaunch(g.System, v.Path, g.Root, g.Title)
+				}
 			}
 		}
 	}
-	b.openPicker(g)
-	return nil
+	return b.buildLaunch(g.System, g.Versions[0].Path, g.Root, g.Title)
 }
 
 // pollButtons edge-detects button presses and auto-repeats held horizontal
@@ -852,20 +929,38 @@ func (b *Browser) pollButtons(mask uint32) (pressed uint32) {
 	return b.repeater.poll(mask, DeviceIDJoypadLeft, DeviceIDJoypadRight)
 }
 
-func (b *Browser) openPicker(g GameEntry) {
-	b.picking = &g // g is a value parameter, safe to retain
-	b.verCur = 0
-	saved := b.library.Record(g.RomsDir(), g.System, g.Title).Version
-	for i, v := range g.Versions {
-		if v.RelPath == saved {
-			b.verCur = i
-			break
+// onMain schedules fn on the Update goroutine, the only writer of browser UI
+// state. Background workers post their results this way.
+func (b *Browser) onMain(fn func()) {
+	b.dispatch <- fn
+}
+
+// runDispatched applies the functions posted by background workers.
+func (b *Browser) runDispatched() {
+	for {
+		select {
+		case fn := <-b.dispatch:
+			fn()
+		default:
+			return
 		}
 	}
 }
 
+// openGameOptions opens the per-game library entry editor for g.
+func (b *Browser) openGameOptions(g GameEntry, mask uint32) {
+	b.sfx.PlayEnter()
+	b.opts = newGameOptions(g, b.scraper, mask)
+}
+
+// closeGameOptions ends the game options flow.
+func (b *Browser) closeGameOptions() {
+	b.opts = nil
+}
+
+// buildLaunch resolves the launch core before handing the request out.
 func (b *Browser) buildLaunch(system, romPath, root, title string) *LaunchRequest {
-	corePath, err := ResolveCorePath(system)
+	corePath, err := b.coreFor(filepath.Join(root, "roms"), system, title)
 	if err != nil {
 		b.status = err.Error()
 		return nil
@@ -880,6 +975,15 @@ func (b *Browser) buildLaunch(system, romPath, root, title string) *LaunchReques
 	}
 }
 
+// coreFor resolves a game's launch core: the one remembered in its library
+// record when still installed, else the system default.
+func (b *Browser) coreFor(romsDir, system, title string) (string, error) {
+	if core := libraryRecord(romsDir, system, title).Core; core != "" && corePath(core) != "" {
+		return corePath(core), nil
+	}
+	return ResolveCorePath(system)
+}
+
 // Draw renders the full-screen game carousel or the version picker.
 func (b *Browser) Draw(screen *ebiten.Image) {
 	screen.Fill(theme.bg)
@@ -892,8 +996,8 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	w := screen.Bounds().Dx()
 	h := screen.Bounds().Dy()
 
-	if b.picking != nil {
-		b.drawVersionPicker(screen, w, h)
+	if b.opts != nil {
+		b.opts.draw(screen, w, h, b.ensureArt(b.opts.game, nil))
 		return
 	}
 
@@ -908,6 +1012,7 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	} else {
 		drawKeyHints(screen, 16, h-32, []KeyHint{
 			{"A", "Launch"},
+			{"HOLD A", "Options"},
 			{"MENU", "Settings"},
 		}, false)
 	}
@@ -1081,55 +1186,6 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 	}
 }
 
-// drawVersionPicker renders the multi-ROM chooser as a modal list with a
-// game-thumbnail header (mockup 05).
-func (b *Browser) drawVersionPicker(screen *ebiten.Image, w, h int) {
-	const (
-		panelW = 420
-		rowH   = 44
-	)
-	rows := len(b.picking.Versions)
-	_, maxRows := scrollWindow(0, h-200, rowH)
-	visible := min(rows, maxRows)
-	start, _ := scrollWindow(b.verCur, visible*rowH, rowH)
-
-	panelH := 84 + visible*rowH + 12
-	x := (w - panelW) / 2
-	y := (h - panelH) / 2
-	drawModal(screen, image.Rect(x, y, x+panelW, y+panelH))
-
-	// Header: game thumbnail beside the title and version count.
-	slot := b.ensureArt(*b.picking, nil)
-	thumb := image.Rect(x+20, y+16, x+72, y+68)
-	opts := ThumbnailOptions{Filter: ebiten.FilterLinear}
-	if slot.state == artReady && slot.img != nil {
-		opts.Image = slot.img
-	} else {
-		opts.Emblem = true
-	}
-	drawThumbnail(screen, thumb, opts)
-	drawText(screen, b.picking.Title, float64(x+88), float64(y+18),
-		TextOptions{Size: textTitle, Weight: weightSemiBold})
-	drawText(screen, fmt.Sprintf("%d versions available", rows), float64(x+88), float64(y+22+int(textHeight("Ay", textTitle, weightSemiBold))),
-		TextOptions{Size: textSmall, Color: theme.textMuted})
-	drawSurface(screen, image.Rect(x+20, y+76, x+panelW-20, y+77), SurfaceOptions{Radius: 0, Fill: theme.border})
-
-	ry := y + 84
-	for i := start; i < rows && i-start < visible; i++ {
-		drawRow(screen, image.Rect(x+16, ry, x+panelW-16, ry+rowH-8), RowOptions{
-			Label:    b.picking.Versions[i].Label,
-			Filled:   true,
-			Selected: i == b.verCur,
-		})
-		ry += rowH
-	}
-
-	drawKeyHints(screen, 16, h-32, []KeyHint{
-		{"A", "Launch & Save"},
-		{"B", "Back"},
-	}, false)
-}
-
 // ensureArt returns the artwork slot for a game, queueing a decode job the
 // first time it is seen. near holds the keys that must survive eviction; the
 // caller passes it while already holding b.mu for reading.
@@ -1154,7 +1210,7 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool) *artSlot {
 		bgPaths:   artBgPaths(g.RomsDir(), g.System, g.Title),
 		logoPaths: artLogoPaths(g.RomsDir(), g.System, g.Title),
 	}
-	if b.library.Record(g.RomsDir(), g.System, g.Title).ScrapeStatus == ScrapeStatusUnmatched {
+	if libraryRecord(g.RomsDir(), g.System, g.Title).ScrapeStatus == ScrapeStatusUnmatched {
 		job.fallbackPaths = savestateThumbnailCandidates(g)
 	}
 	select {

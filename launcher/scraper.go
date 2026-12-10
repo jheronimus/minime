@@ -36,6 +36,7 @@ var (
 // Vars so tests can point the client at a stub server and drop the pacing.
 var (
 	ssBaseURL     = "https://www.screenscraper.fr/api2/jeuInfos.php"
+	ssSearchURL   = "https://www.screenscraper.fr/api2/jeuRecherche.php"
 	ssSoftName    = "minime"
 	ssHTTP        = &http.Client{Timeout: 30 * time.Second}
 	ssMinInterval = time.Second
@@ -173,6 +174,19 @@ func ssLargestPlaylistFile(path string) string {
 	return best
 }
 
+// ssAPIQuery returns the query parameters every ScreenScraper v2 call
+// carries: the output format, the developer pair and the user account.
+func ssAPIQuery(user, pass string) url.Values {
+	q := url.Values{}
+	q.Set("output", "json")
+	q.Set("devid", ssDevID)
+	q.Set("devpassword", ssDevPassword)
+	q.Set("softname", ssSoftName)
+	q.Set("ssid", user)
+	q.Set("sspassword", pass)
+	return q
+}
+
 // ssLookup performs one jeuInfos query. With byHash the request carries the
 // complete CRC/MD5/SHA1/size fingerprint; without it only the filename, size
 // and system are sent so ScreenScraper can match by name.
@@ -186,13 +200,7 @@ func ssLookup(ctx context.Context, user, pass, system string, h ssROMHash, byHas
 	if err != nil {
 		return nil, fmt.Errorf("screenscraper: parsing base url: %w", err)
 	}
-	q := u.Query()
-	q.Set("output", "json")
-	q.Set("devid", ssDevID)
-	q.Set("devpassword", ssDevPassword)
-	q.Set("softname", ssSoftName)
-	q.Set("ssid", user)
-	q.Set("sspassword", pass)
+	q := ssAPIQuery(user, pass)
 	q.Set("romtype", "rom")
 	q.Set("romnom", h.Name)
 	q.Set("romtaille", strconv.FormatInt(h.Size, 10))
@@ -209,6 +217,103 @@ func ssLookup(ctx context.Context, user, pass, system string, h ssROMHash, byHas
 		return nil, err
 	}
 
+	var parsed ssGameResp
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		// ScreenScraper answers some lookup misses as plain text.
+		if strings.Contains(string(body), "non trouv") {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("screenscraper: parsing response: %w", err)
+	}
+	return parsed.Response.Game.Medias, nil
+}
+
+// ssMatch is one game found by a ScreenScraper name search: a rescrape
+// candidate the game options menu can preview and apply.
+type ssMatch struct {
+	ID     string
+	Name   string
+	System string
+	Region string
+}
+
+// Value renders the match's platform and region for the result list.
+func (m ssMatch) Value() string {
+	value := strings.TrimSpace(m.System + " " + m.Region)
+	if value != "" {
+		return value
+	}
+	return "Unknown platform"
+}
+
+// ssSearch queries ScreenScraper's game search by name. No system filter: a
+// rescrape is correcting a bad match, and the right game may sit on another
+// platform.
+func ssSearch(ctx context.Context, user, pass, query string) ([]ssMatch, error) {
+	u, err := url.Parse(ssSearchURL)
+	if err != nil {
+		return nil, fmt.Errorf("screenscraper: parsing search url: %w", err)
+	}
+	q := ssAPIQuery(user, pass)
+	q.Set("recherche", query)
+	u.RawQuery = q.Encode()
+
+	body, err := ssGet(ctx, u.String())
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Response struct {
+			Games []struct {
+				ID      string            `json:"id"`
+				Name    string            `json:"nom"`
+				Regions map[string]string `json:"regions"`
+				System  struct {
+					Name string `json:"text"`
+				} `json:"systeme"`
+			} `json:"jeux"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		// A search without results can arrive as plain text.
+		if strings.Contains(string(body), "non trouv") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("screenscraper: parsing search response: %w", err)
+	}
+	matches := make([]ssMatch, 0, len(parsed.Response.Games))
+	for _, g := range parsed.Response.Games {
+		regions := make([]string, 0, len(g.Regions))
+		for _, name := range g.Regions {
+			if name != "" {
+				regions = append(regions, name)
+			}
+		}
+		slices.Sort(regions)
+		matches = append(matches, ssMatch{
+			ID:     g.ID,
+			Name:   g.Name,
+			System: g.System.Name,
+			Region: strings.Join(regions, ", "),
+		})
+	}
+	return matches, nil
+}
+
+// ssGameMedias fetches the media list of one ScreenScraper game by its id.
+func ssGameMedias(ctx context.Context, user, pass, id string) ([]ssMedia, error) {
+	u, err := url.Parse(ssBaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("screenscraper: parsing base url: %w", err)
+	}
+	q := ssAPIQuery(user, pass)
+	q.Set("jeuid", id)
+	u.RawQuery = q.Encode()
+
+	body, err := ssGet(ctx, u.String())
+	if err != nil {
+		return nil, err
+	}
 	var parsed ssGameResp
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		// ScreenScraper answers some lookup misses as plain text.
@@ -302,39 +407,30 @@ func ssPickMediaTypes(medias []ssMedia, mediaTypes ...string) (url, format strin
 	return "", "", false
 }
 
-// ssDownload saves a media URL to dst atomically via temp file + rename.
-func ssDownload(ctx context.Context, rawURL, dst string) error {
+// ssFetch downloads a URL and returns its body.
+func ssFetch(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return fmt.Errorf("downloading media: %w", err)
+		return nil, fmt.Errorf("downloading media: %w", err)
 	}
 	resp, err := ssHTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("downloading media: %w", err)
+		return nil, fmt.Errorf("downloading media: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("downloading media: HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("downloading media: HTTP %d", resp.StatusCode)
 	}
+	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+}
 
-	tmp := dst + ".tmp"
-	err = func() error {
-		f, err := os.Create(tmp)
-		if err != nil {
-			return fmt.Errorf("creating %s: %w", tmp, err)
-		}
-		_, err = io.Copy(f, resp.Body)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		return err
-	}()
+// ssDownload saves a media URL to dst atomically.
+func ssDownload(ctx context.Context, rawURL, dst string) error {
+	data, err := ssFetch(ctx, rawURL)
 	if err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("downloading media: %w", err)
+		return err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeFileAtomic(dst, data, 0644); err != nil {
 		return fmt.Errorf("saving media to %s: %w", dst, err)
 	}
 	return nil
@@ -390,7 +486,6 @@ type Scraper struct {
 	settings *SettingsStore
 	wifi     WiFiBackend
 	romsDir  string
-	library  *GameLibrary
 	onArt    func(system, title string)
 	onStatus func(msg string)
 
@@ -412,12 +507,11 @@ type ssJob struct {
 }
 
 // NewScraper constructs the scraper and starts its worker goroutine.
-func NewScraper(settings *SettingsStore, wifi WiFiBackend, romsDir string, library *GameLibrary, onArt func(system, title string), onStatus func(msg string)) *Scraper {
+func NewScraper(settings *SettingsStore, wifi WiFiBackend, romsDir string, onArt func(system, title string), onStatus func(msg string)) *Scraper {
 	s := &Scraper{
 		settings: settings,
 		wifi:     wifi,
 		romsDir:  romsDir,
-		library:  library,
 		onArt:    onArt,
 		onStatus: onStatus,
 		queued:   make(chan struct{}, 1),
@@ -599,11 +693,11 @@ func (s *Scraper) needsArt(g GameEntry) bool {
 		return err == nil
 	}
 	romsDir := s.romsDirFor(g)
-	status := s.library.Record(romsDir, g.System, g.Title).ScrapeStatus
+	status := libraryRecord(romsDir, g.System, g.Title).ScrapeStatus
 	if status == ScrapeStatusPending &&
 		slices.ContainsFunc(artBgPaths(romsDir, g.System, g.Title), fileExists) &&
 		slices.ContainsFunc(artLogoPaths(romsDir, g.System, g.Title), fileExists) {
-		if err := s.library.SetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped); err != nil {
+		if err := librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped); err != nil {
 			s.report(fmt.Sprintf("Saving scraper status for %s failed: %v", g.Title, err))
 		}
 		return false
@@ -731,7 +825,7 @@ func (s *Scraper) sleep(d time.Duration) {
 // markMissing persists that the API could not match this game.
 func (s *Scraper) markMissing(g GameEntry) error {
 	romsDir := s.romsDirFor(g)
-	if err := s.library.SetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusUnmatched); err != nil {
+	if err := librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusUnmatched); err != nil {
 		return err
 	}
 	if s.onArt != nil {
@@ -743,10 +837,7 @@ func (s *Scraper) markMissing(g GameEntry) error {
 // markScraped persists that the API provided artwork for this game.
 func (s *Scraper) markScraped(g GameEntry) error {
 	romsDir := s.romsDirFor(g)
-	if err := s.library.SetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped); err != nil {
-		return err
-	}
-	return nil
+	return librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped)
 }
 
 // report surfaces a rare scraping event in the browser status bar.
@@ -754,4 +845,115 @@ func (s *Scraper) report(msg string) {
 	if s.onStatus != nil {
 		s.onStatus(msg)
 	}
+}
+
+// --- Interactive rescrape flow ---
+
+// Available reports whether scraping can run at all: the build must carry
+// developer credentials and the user must have configured an account.
+func (s *Scraper) Available() bool {
+	return s.canScrape()
+}
+
+// SearchGames runs one name search against ScreenScraper.
+func (s *Scraper) SearchGames(ctx context.Context, query string) ([]ssMatch, error) {
+	user, pass := s.creds()
+	s.pace()
+	return ssSearch(ctx, user, pass, query)
+}
+
+// ssMatchArt holds the artwork of a rescrape match, fetched into memory so
+// the game options menu can preview it before applying.
+type ssMatchArt struct {
+	BG       []byte
+	Wheel    []byte
+	BGExt    string
+	WheelExt string
+}
+
+// MatchArt fetches a match's screenshot and wheel art.
+func (s *Scraper) MatchArt(ctx context.Context, match ssMatch) (ssMatchArt, error) {
+	user, pass := s.creds()
+	s.pace()
+	medias, err := ssGameMedias(ctx, user, pass, match.ID)
+	if err != nil {
+		return ssMatchArt{}, err
+	}
+	var art ssMatchArt
+	if url, format, ok := ssPickMedia(medias, "ss"); ok {
+		s.pace()
+		if data, err := ssFetch(ctx, url); err == nil {
+			art.BG, art.BGExt = data, format
+		}
+	}
+	if url, format, ok := ssPickMediaTypes(medias,
+		"wheel", "wheel-hd", "wheel-carbon", "wheel-steel"); ok {
+		s.pace()
+		if data, err := ssFetch(ctx, url); err == nil {
+			art.Wheel, art.WheelExt = data, format
+		}
+	}
+	if art.BG == nil && art.Wheel == nil {
+		return ssMatchArt{}, ErrNotFound
+	}
+	return art, nil
+}
+
+// ApplyMatch writes a match's art under the game's title — the on-disk
+// naming contract the browser reads — and marks the game scraped.
+func (s *Scraper) ApplyMatch(g GameEntry, art ssMatchArt) error {
+	romsDir := s.romsDirFor(g)
+	dir := ssMediaDir(romsDir, g.System)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("screenscraper: creating media dir: %w", err)
+	}
+	wrote := false
+	if len(art.BG) > 0 {
+		if err := writeArtCandidates(dir, artBgPaths(romsDir, g.System, g.Title),
+			ssArtName(g.Title, art.BGExt), art.BG); err != nil {
+			return err
+		}
+		wrote = true
+	}
+	if len(art.Wheel) > 0 {
+		if err := writeArtCandidates(dir, artLogoPaths(romsDir, g.System, g.Title),
+			ssArtName(g.Title+"_wheel", art.WheelExt), art.Wheel); err != nil {
+			return err
+		}
+		wrote = true
+	}
+	if !wrote {
+		return ErrNotFound
+	}
+	if s.onArt != nil {
+		s.onArt(g.System, g.Title)
+	}
+	return librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped)
+}
+
+// writeArtCandidates saves one art file under its media name and removes the
+// other extension candidates, so an old png cannot shadow a new jpg.
+func writeArtCandidates(dir string, candidates []string, name string, data []byte) error {
+	target := filepath.Join(dir, name)
+	for _, c := range candidates {
+		if c != target {
+			_ = os.Remove(c)
+		}
+	}
+	return writeFileAtomic(target, data, 0644)
+}
+
+// removeGameMedia deletes a game's scraped art from its card and empties the
+// .info directory when nothing is left in it. Called by the game removal flow
+// and by library reconcile when the watcher finds a game's ROM gone.
+func removeGameMedia(romsDir, system, title string) {
+	for _, p := range append(
+		artBgPaths(romsDir, system, title),
+		artLogoPaths(romsDir, system, title)...,
+	) {
+		_ = os.Remove(p)
+	}
+	mediaDir := ssMediaDir(romsDir, system)
+	_ = os.Remove(mediaDir)
+	_ = os.Remove(filepath.Dir(mediaDir)) // .info, when now empty
 }

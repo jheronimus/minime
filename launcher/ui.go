@@ -1560,6 +1560,23 @@ func decodeFirstImage(paths []string) image.Image {
 	return nil
 }
 
+// decodeImageBytes decodes an in-memory image.
+func decodeImageBytes(data []byte) (image.Image, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("decode image: %w", err)
+	}
+	return img, nil
+}
+
+// ebitenImage uploads a decoded image as a texture, nil-safe.
+func ebitenImage(img image.Image) *ebiten.Image {
+	if img == nil {
+		return nil
+	}
+	return ebiten.NewImageFromImage(img)
+}
+
 func decodeFirstNonBlackImage(paths []string) image.Image {
 	for _, path := range paths {
 		img, err := decodeImageFile(path)

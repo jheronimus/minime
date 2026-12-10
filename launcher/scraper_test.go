@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,10 +41,10 @@ func ssGameInfo(ctx context.Context, user, pass, system, path string) ([]ssMedia
 // credentials filled in, restoring the originals after the test.
 func stubScraperEnv(t *testing.T, baseURL string) {
 	t.Helper()
-	oldBase, oldID, oldPass, oldInterval, oldOffline := ssBaseURL, ssDevID, ssDevPassword, ssMinInterval, ssOfflineWait
-	ssBaseURL, ssDevID, ssDevPassword, ssMinInterval, ssOfflineWait = baseURL, "dev", "devpass", 0, 50*time.Millisecond
+	oldBase, oldSearch, oldID, oldPass, oldInterval, oldOffline := ssBaseURL, ssSearchURL, ssDevID, ssDevPassword, ssMinInterval, ssOfflineWait
+	ssBaseURL, ssSearchURL, ssDevID, ssDevPassword, ssMinInterval, ssOfflineWait = baseURL, baseURL, "dev", "devpass", 0, 50*time.Millisecond
 	t.Cleanup(func() {
-		ssBaseURL, ssDevID, ssDevPassword, ssMinInterval, ssOfflineWait = oldBase, oldID, oldPass, oldInterval, oldOffline
+		ssBaseURL, ssSearchURL, ssDevID, ssDevPassword, ssMinInterval, ssOfflineWait = oldBase, oldSearch, oldID, oldPass, oldInterval, oldOffline
 	})
 }
 
@@ -323,7 +324,7 @@ func scraperHarness(t *testing.T, romsDir string) (*Scraper, *atomic.Int32, *ato
 
 	var mu sync.Mutex
 	var artEvents, statusEvents []string
-	s := NewScraper(settings, newStubWiFi(), romsDir, NewGameLibrary(),
+	s := NewScraper(settings, newStubWiFi(), romsDir,
 		func(system, title string) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -435,7 +436,7 @@ func TestScraperNameFallback(t *testing.T) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	s := NewScraper(settings, newStubWiFi(), romsDir, NewGameLibrary(), nil, nil)
+	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	s.Enqueue([]GameEntry{{Title: "Super Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}})
@@ -498,8 +499,7 @@ func TestScraperDisabledWithoutCredentials(t *testing.T) {
 
 	// Settings without a ScreenScraper account.
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	library := NewGameLibrary()
-	s := NewScraper(settings, newStubWiFi(), romsDir, library, nil, nil)
+	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	s.Enqueue([]GameEntry{{Title: "Game", System: "sfc", Versions: []GameVersion{{Path: "x"}}}})
@@ -532,15 +532,14 @@ func TestScraperPersistsUnmatchedStatus(t *testing.T) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	library := NewGameLibrary()
-	s := NewScraper(settings, newStubWiFi(), romsDir, library, nil, nil)
+	s := NewScraper(settings, newStubWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := GameEntry{Title: "Obscure", System: "sfc", Versions: []GameVersion{{Path: rom}}}
 	s.Enqueue([]GameEntry{game})
 
 	waitFor(t, 5*time.Second, func() bool {
-		return library.Record(romsDir, "sfc", "Obscure").ScrapeStatus == ScrapeStatusUnmatched
+		return libraryRecord(romsDir, "sfc", "Obscure").ScrapeStatus == ScrapeStatusUnmatched
 	})
 
 	// A hash miss retries by filename, so one game costs two lookups before
@@ -559,19 +558,18 @@ func TestScraperPersistsUnmatchedStatus(t *testing.T) {
 
 func TestNeedsArtUsesLibraryStatus(t *testing.T) {
 	romsDir := t.TempDir()
-	library := NewGameLibrary()
-	s := &Scraper{romsDir: romsDir, library: library}
+	s := &Scraper{romsDir: romsDir}
 	g := GameEntry{Title: "Game", System: "sfc"}
 	if !s.needsArt(g) {
 		t.Fatal("pending game should be queued")
 	}
-	if err := library.SetScrapeStatus(romsDir, "sfc", "Game", ScrapeStatusScraped); err != nil {
+	if err := librarySetScrapeStatus(romsDir, "sfc", "Game", ScrapeStatusScraped); err != nil {
 		t.Fatalf("set scraped status: %v", err)
 	}
 	if s.needsArt(g) {
 		t.Fatal("scraped game should not be queued")
 	}
-	if err := library.SetScrapeStatus(romsDir, "sfc", "Game", ScrapeStatusUnmatched); err != nil {
+	if err := librarySetScrapeStatus(romsDir, "sfc", "Game", ScrapeStatusUnmatched); err != nil {
 		t.Fatalf("set unmatched status: %v", err)
 	}
 	if s.needsArt(g) {
@@ -603,7 +601,7 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 
 	wifi := newStubWiFi()
 	_ = wifi.SetPowered(false) // no ConnectedSSID anymore
-	s := NewScraper(settings, wifi, romsDir, NewGameLibrary(), nil, nil)
+	s := NewScraper(settings, wifi, romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := GameEntry{Title: "Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}
@@ -618,4 +616,118 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 	waitFor(t, 5*time.Second, func() bool {
 		return infoHits.Load() == 1
 	})
+}
+
+// TestSSSearchQueriesByName covers the rescrape flow's search endpoint: the
+// request carries no system filter and the results keep id, name, platform
+// and regions.
+func TestSSSearchQueriesByName(t *testing.T) {
+	var query url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query()
+		_, _ = io.WriteString(w, `{"response":{"jeux":[`+
+			`{"id":"126","nom":"Sonic the Hedgehog","regions":{"wor":"World","us":"USA"},"systeme":{"id":"1","text":"Mega Drive"}},`+
+			`{"id":"127","nom":"Sonic 2","regions":{},"systeme":{"id":"12","text":"Game Boy Advance"}}]}}`)
+	}))
+	defer srv.Close()
+	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
+
+	user, pass := "user", "pass"
+	matches, err := ssSearch(context.Background(), user, pass, "sonic")
+	if err != nil {
+		t.Fatalf("ssSearch: %v", err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("matches = %+v, want 2", matches)
+	}
+	if matches[0].ID != "126" || matches[0].Name != "Sonic the Hedgehog" || matches[0].System != "Mega Drive" {
+		t.Errorf("match[0] = %+v", matches[0])
+	}
+	if matches[0].Region != "USA, World" {
+		t.Errorf("region = %q, want %q", matches[0].Region, "USA, World")
+	}
+	if v := matches[1].Value(); v != "Game Boy Advance" {
+		t.Errorf("value = %q, want platform name", v)
+	}
+
+	if query.Get("recherche") != "sonic" {
+		t.Errorf("recherche = %q", query.Get("recherche"))
+	}
+	if query.Get("systemeid") != "" {
+		t.Errorf("search must not filter by system, got systemeid %q", query.Get("systemeid"))
+	}
+}
+
+// TestScraperInteractiveRescrape drives MatchArt and ApplyMatch against a
+// stub server: preview bytes download, apply writes both art layers under the
+// game's title, removes stale art in other formats and marks the game scraped.
+func TestScraperInteractiveRescrape(t *testing.T) {
+	romsDir := filepath.Join(t.TempDir(), "roms")
+	pngData := testPNG(t, 8, 6)
+	var srvURL string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api2/jeuInfos.php", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("jeuid") != "126" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"response":{"jeu":{"medias":[`+
+			`{"type":"ss","parent":"jeu","url":"%s/media/ss.png","format":"png","region":"wor"},`+
+			`{"type":"wheel","parent":"jeu","url":"%s/media/wheel.png","format":"png","region":"us"}]}}}`, srvURL, srvURL)
+	})
+	mux.HandleFunc("/media/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(pngData)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	srvURL = srv.URL
+	stubScraperEnv(t, srvURL+"/api2/jeuInfos.php")
+
+	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	_ = settings.Update(func(s *Settings) {
+		s.ScreenscraperUser = new("user")
+		s.ScreenscraperPassword = new("pass")
+	})
+	var artEvents []string
+	s := NewScraper(settings, newStubWiFi(), romsDir, func(system, title string) {
+		artEvents = append(artEvents, system+"/"+title)
+	}, nil)
+	defer func() { _ = s.Close() }()
+
+	art, err := s.MatchArt(context.Background(), ssMatch{ID: "126", Name: "Sonic"})
+	if err != nil {
+		t.Fatalf("MatchArt: %v", err)
+	}
+	if len(art.BG) == 0 || len(art.Wheel) == 0 || art.BGExt != "png" {
+		t.Fatalf("art = %+v", art)
+	}
+
+	// Stale art in another format must not shadow the newly applied png.
+	mediaDir := ssMediaDir(romsDir, "md")
+	if err := os.MkdirAll(mediaDir, 0755); err != nil {
+		t.Fatalf("mkdir media: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(mediaDir, "Sonic.jpg"), []byte("old"), 0644); err != nil {
+		t.Fatalf("write stale art: %v", err)
+	}
+
+	game := GameEntry{Root: filepath.Dir(romsDir), System: "md", Title: "Sonic"}
+	if err := s.ApplyMatch(game, art); err != nil {
+		t.Fatalf("ApplyMatch: %v", err)
+	}
+	for _, name := range []string{"Sonic.png", "Sonic_wheel.png"} {
+		got, err := os.ReadFile(filepath.Join(mediaDir, name))
+		if err != nil || !bytes.Equal(got, pngData) {
+			t.Fatalf("%s missing or wrong content: %v", name, err)
+		}
+	}
+	if fileExists(filepath.Join(mediaDir, "Sonic.jpg")) {
+		t.Error("stale jpg art survived apply")
+	}
+	if got := libraryRecord(romsDir, "md", "Sonic").ScrapeStatus; got != ScrapeStatusScraped {
+		t.Errorf("scrape status = %q, want scraped", got)
+	}
+	if len(artEvents) != 1 || artEvents[0] != "md/Sonic" {
+		t.Errorf("art events = %v", artEvents)
+	}
 }
