@@ -35,9 +35,9 @@ import (
 )
 
 // SoundEffects synthesizes and plays lightweight PSG UI haptics and
-// boot/shutdown chimes directly into the shared AudioService (48 kHz stereo).
+// boot/shutdown chimes directly into the shared Audio (48 kHz stereo).
 type SoundEffects struct {
-	audio    *AudioService
+	audio    *Audio
 	settings *SettingsStore
 
 	mu      sync.Mutex
@@ -51,7 +51,7 @@ type SoundEffects struct {
 }
 
 // NewSoundEffects pre-synthesizes all UI and splash PCM buffers once.
-func NewSoundEffects(audio *AudioService, settings *SettingsStore) *SoundEffects {
+func NewSoundEffects(audio *Audio, settings *SettingsStore) *SoundEffects {
 	return &SoundEffects{
 		audio:       audio,
 		settings:    settings,

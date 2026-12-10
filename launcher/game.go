@@ -33,7 +33,7 @@ type SessionConfig struct {
 	SaveDir   string
 	Video     *Video
 	Input     *InputService
-	Audio     *AudioService
+	Audio     *Audio
 	Settings  *SettingsStore
 }
 
@@ -47,7 +47,7 @@ type GameSession struct {
 	renderer     FrameRenderer
 	frame        *FrameController
 
-	audio       *AudioService
+	audio       *Audio
 	audioBuf    *AudioBuffer
 	audioPlayer *oto.Player
 	videoConv   VideoConverter

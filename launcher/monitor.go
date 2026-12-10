@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -14,35 +13,10 @@ import (
 
 // monitor.go is the launcher's single hardware event listener. One poll loop
 // watches every hotpluggable surface — SD cards, the 3.5mm jack, Bluetooth
-// devices, Wi-Fi connectivity, HDMI and the lid — and dispatches transitions to
-// main.go. Subsystems only expose state: cards/bluetooth/wifi do not decide
-// what happens when something connects, and the audio route is owned here. The
-// notice wording each transition produces is part of this domain too.
-
-// AudioRoute is the active audio output. Wired headphones outrank Bluetooth,
-// which outranks HDMI; the onboard speakers are the fallback.
-type AudioRoute int
-
-const (
-	AudioRouteSpeakers AudioRoute = iota
-	AudioRouteHeadphones
-	AudioRouteBluetooth
-	AudioRouteHDMI
-)
-
-// String returns a short label for logs and notices.
-func (r AudioRoute) String() string {
-	switch r {
-	case AudioRouteHeadphones:
-		return "Headphones"
-	case AudioRouteBluetooth:
-		return "Bluetooth"
-	case AudioRouteHDMI:
-		return "HDMI"
-	default:
-		return "Speakers"
-	}
-}
+// devices, HDMI and the lid — and dispatches transitions to main.go.
+// Subsystems only expose state: cards/bluetooth do not decide what happens
+// when something connects, and the audio route is owned by the audio domain.
+// The notice wording each transition produces is part of this domain too.
 
 // Controller describes one externally connected gamepad. Port is the libretro
 // player port: external pads fill ports from 0 upward and displace the built-in
@@ -60,7 +34,6 @@ type MonitorEventKind int
 const (
 	EventControllerConnected MonitorEventKind = iota
 	EventControllerDisconnected
-	EventAudioRouteChanged
 	EventLidClosed
 	EventLidOpened
 	EventSDCardMounted
@@ -72,7 +45,6 @@ const (
 type MonitorEvent struct {
 	Kind MonitorEventKind
 
-	Route      AudioRoute
 	Controller Controller
 	// Device is the block device of an SD card transition.
 	Device string
@@ -82,8 +54,6 @@ type MonitorEvent struct {
 // no toast of its own. Device wording lives here, with the device domain.
 func (ev MonitorEvent) Notice() (NoticeOptions, bool) {
 	switch ev.Kind {
-	case EventAudioRouteChanged:
-		return NoticeOptions{Icon: IconVolume, Title: "Audio Output", Subtitle: ev.Route.String(), Placement: noticeTopLeft}, true
 	case EventControllerConnected:
 		return NoticeOptions{
 			Icon: IconBluetoothConnected, Tint: noticeNeutral, Title: "Controller Connected",
@@ -101,11 +71,9 @@ func (ev MonitorEvent) Notice() (NoticeOptions, bool) {
 
 // MonitorState is a consistent snapshot of every external device decision.
 type MonitorState struct {
-	HDMI           bool
 	Headphones     bool
 	BluetoothAudio bool
 	LidClosed      bool
-	Route          AudioRoute
 	Controllers    []Controller
 
 	SDCard   dataCardState
@@ -116,23 +84,16 @@ type MonitorState struct {
 // policy. Every subsystem that reacts to a device change consumes Events, and
 // UI code reads State.
 type MonitorService struct {
-	platform *PlatformService
-	video    *Video
-	input    *InputService
-	wifi     WiFiBackend
-	bt       BluetoothBackend
-	cards    *CardManager
-	audio    *AudioService
+	video *Video
+	input *InputService
+	bt    BluetoothBackend
+	cards *CardManager
+	audio *Audio
 
 	mu    sync.RWMutex
 	state MonitorState
 	// btAudioAddress is the sink address the PipeWire route should target.
 	btAudioAddress string
-	// appliedRoute/appliedBT let poll re-run every second without re-issuing
-	// mixer commands for an unchanged route.
-	appliedRoute AudioRoute
-	appliedBT    string
-	hasApplied   bool
 
 	// cardPolling lets main suspend SD work while a game owns the cards.
 	cardPolling atomic.Bool
@@ -156,12 +117,10 @@ type MonitorService struct {
 // route without emitting synthetic audio/HDMI events. The polling loop starts
 // immediately. A card already mounted at boot still produces one SD event so
 // the launcher can offer to restore its settings.
-func NewMonitorService(platform *PlatformService, video *Video, input *InputService, wifi WiFiBackend, bt BluetoothBackend, cards *CardManager, audio *AudioService) *MonitorService {
+func NewMonitorService(audio *Audio, video *Video, input *InputService, bt BluetoothBackend, cards *CardManager) *MonitorService {
 	s := &MonitorService{
-		platform:  platform,
 		video:     video,
 		input:     input,
-		wifi:      wifi,
 		bt:        bt,
 		cards:     cards,
 		audio:     audio,
@@ -253,7 +212,6 @@ func (s *MonitorService) poll(emit bool) {
 
 	old := s.State()
 	next := MonitorState{
-		HDMI:       s.video.HDMI(),
 		LidClosed:  s.lidClosed(),
 		Headphones: s.headphones(),
 	}
@@ -273,14 +231,15 @@ func (s *MonitorService) poll(emit bool) {
 	if s.input != nil {
 		next.Controllers = s.input.ExternalControllers()
 	}
-	next.Route = chooseAudioRoute(next)
 
 	s.mu.Lock()
 	s.state = next
 	addr := s.btAudioAddress
 	s.mu.Unlock()
 
-	s.applyAudio(next.Route, addr)
+	if s.audio != nil {
+		s.audio.Route(next.Headphones, next.BluetoothAudio, addr, s.video.HDMI())
+	}
 	if !emit {
 		// Surface a card present at boot: the launcher should still offer its
 		// settings replica and show the library.
@@ -299,9 +258,6 @@ func (s *MonitorService) poll(emit bool) {
 		} else {
 			s.emit(MonitorEvent{Kind: EventLidOpened})
 		}
-	}
-	if next.Route != old.Route {
-		s.emit(MonitorEvent{Kind: EventAudioRouteChanged, Route: next.Route})
 	}
 	if next.SDCard != old.SDCard || next.SDDevice != old.SDDevice {
 		switch next.SDCard {
@@ -345,20 +301,6 @@ func containsController(list []Controller, c Controller) bool {
 	return false
 }
 
-// chooseAudioRoute applies the fixed output priority.
-func chooseAudioRoute(st MonitorState) AudioRoute {
-	switch {
-	case st.Headphones:
-		return AudioRouteHeadphones
-	case st.BluetoothAudio:
-		return AudioRouteBluetooth
-	case st.HDMI:
-		return AudioRouteHDMI
-	default:
-		return AudioRouteSpeakers
-	}
-}
-
 // --- Hardware probing ---
 
 // lidClosed prefers the evdev switch, falling back to no lid at all.
@@ -400,209 +342,4 @@ func (s *MonitorService) headphones() bool {
 	// No jack control exists on this codec; stop probing it every second.
 	s.jackUnsupported.Store(true)
 	return false
-}
-
-// soundCards returns the codec card index and the HDMI card index, or -1.
-func soundCards() (codec, hdmi int) {
-	codec, hdmi = -1, -1
-	data, err := os.ReadFile("/proc/asound/cards")
-	if err != nil {
-		return -1, -1
-	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || line[0] < '0' || line[0] > '9' {
-			continue
-		}
-		idx, _, ok := strings.Cut(line, " ")
-		if !ok {
-			continue
-		}
-		n, err := strconv.Atoi(idx)
-		if err != nil {
-			continue
-		}
-		name := strings.ToLower(line)
-		if strings.Contains(name, "hdmi") {
-			if hdmi < 0 {
-				hdmi = n
-			}
-			continue
-		}
-		if codec < 0 {
-			codec = n
-		}
-	}
-	return codec, hdmi
-}
-
-// --- Audio routing ---
-
-// applyAudio switches the codec path for wired output and tells PipeWire which
-// sink should receive Minime's streams. The audio context never changes: the
-// PipeWire graph moves existing streams, so a running game keeps playing.
-func (s *MonitorService) applyAudio(route AudioRoute, btAddr string) {
-	if runtime.GOOS != "linux" {
-		return
-	}
-	if s.hasApplied && route == s.appliedRoute && btAddr == s.appliedBT {
-		return
-	}
-	s.appliedRoute, s.appliedBT, s.hasApplied = route, btAddr, true
-	codec, _ := soundCards()
-
-	switch route {
-	case AudioRouteSpeakers:
-		s.applySpeakerPath(codec)
-	case AudioRouteHeadphones:
-		s.applyHeadphonePath(codec)
-	default:
-		// Bluetooth and HDMI leave the codec silent.
-		s.muteCodec(codec)
-	}
-	if s.platform != nil {
-		s.platform.SetCodecMuted(route == AudioRouteBluetooth || route == AudioRouteHDMI)
-		if route == AudioRouteSpeakers || route == AudioRouteHeadphones {
-			// Re-apply the user's level to the codec path that just resumed.
-			s.platform.ReapplyVolume()
-		}
-	}
-
-	if err := routePipeWireAudio(route, btAddr); err != nil {
-		fmt.Fprintf(os.Stderr, "monitor: audio route to %s: %v\n", route, err)
-		// PipeWire may still be creating the new sink. Retry on the next poll
-		// instead of leaving the route unapplied until the device reconnects.
-		s.hasApplied = false
-	}
-}
-
-// routePipeWireAudio makes the selected sink the default and moves Minime's
-// existing Pulse streams onto it. PipeWire owns the hardware graph, so this is
-// the only operation needed when the output route changes.
-func routePipeWireAudio(route AudioRoute, btAddr string) error {
-	if _, err := exec.LookPath("pactl"); err != nil {
-		return fmt.Errorf("pactl unavailable: %w", err)
-	}
-	out, err := exec.Command("pactl", "list", "short", "sinks").Output()
-	if err != nil {
-		return fmt.Errorf("list sinks: %w", err)
-	}
-	sink := choosePipeWireSink(string(out), route, btAddr)
-	if sink == "" {
-		return fmt.Errorf("no %s sink", route)
-	}
-	if out, err := exec.Command("pactl", "set-default-sink", sink).CombinedOutput(); err != nil {
-		return fmt.Errorf("set default sink %q: %w (%s)", sink, err, strings.TrimSpace(string(out)))
-	}
-	for _, input := range minimeSinkInputs() {
-		if out, err := exec.Command("pactl", "move-sink-input", input, sink).CombinedOutput(); err != nil {
-			return fmt.Errorf("move sink input %s: %w (%s)", input, err, strings.TrimSpace(string(out)))
-		}
-	}
-	return nil
-}
-
-// choosePipeWireSink picks the PipeWire sink that matches the route. Bluetooth
-// sinks are named bluez_output.<address with underscores>.<profile>; HDMI and
-// analog sinks carry those words in their ALSA-derived names.
-func choosePipeWireSink(sinks string, route AudioRoute, btAddr string) string {
-	var bluezFallback string
-	addrPrefix := "bluez_output." + strings.ToLower(strings.ReplaceAll(btAddr, ":", "_"))
-	for line := range strings.SplitSeq(sinks, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		name := fields[1]
-		lower := strings.ToLower(name)
-		switch route {
-		case AudioRouteBluetooth:
-			if btAddr != "" && strings.HasPrefix(lower, addrPrefix) {
-				return name
-			}
-			if bluezFallback == "" && strings.Contains(lower, "bluez_output.") {
-				bluezFallback = name
-			}
-		case AudioRouteHDMI:
-			if strings.Contains(lower, "hdmi") {
-				return name
-			}
-		default:
-			if strings.Contains(lower, "bluez") || strings.Contains(lower, "hdmi") {
-				continue
-			}
-			return name
-		}
-	}
-	return bluezFallback
-}
-
-// minimeSinkInputs lists PipeWire's Pulse sink-input indexes owned by this
-// process, so a route change moves the game and interface sounds together.
-func minimeSinkInputs() []string {
-	out, err := exec.Command("pactl", "list", "sink-inputs").Output()
-	if err != nil {
-		return nil
-	}
-	pid := fmt.Sprintf("application.process.id = \"%d\"", os.Getpid())
-	app := "application.name = \"minime\""
-	var inputs []string
-	var current string
-	matched := false
-	flush := func() {
-		if current != "" && matched {
-			inputs = append(inputs, current)
-		}
-	}
-	for line := range strings.SplitSeq(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "Sink Input #") {
-			flush()
-			current = strings.TrimSpace(strings.TrimPrefix(line, "Sink Input #"))
-			matched = false
-			continue
-		}
-		if strings.Contains(line, pid) || strings.Contains(line, app) {
-			matched = true
-		}
-	}
-	flush()
-	return inputs
-}
-
-// amixer runs one mixer command against the codec card. A negative card index
-// falls back to ALSA's default control device.
-func (s *MonitorService) amixer(card int, args ...string) {
-	argv := []string{"-q"}
-	if card >= 0 {
-		argv = append(argv, "-c", strconv.Itoa(card))
-	}
-	argv = append(argv, args...)
-	_ = exec.Command("amixer", argv...).Run()
-}
-
-func (s *MonitorService) applySpeakerPath(card int) {
-	s.amixer(card, "sset", "Internal Speakers", "on")
-	s.amixer(card, "sset", "Internal Speakers", "unmute")
-	s.amixer(card, "sset", "Speaker", "unmute")
-	s.amixer(card, "sset", "Speaker Amp", "unmute")
-	s.amixer(card, "sset", "Playback Path", "SPK")
-	s.amixer(card, "sset", "Playback Mux", "HP")
-}
-
-func (s *MonitorService) applyHeadphonePath(card int) {
-	s.amixer(card, "sset", "Internal Speakers", "off")
-	s.amixer(card, "sset", "Internal Speakers", "mute")
-	s.amixer(card, "sset", "Speaker", "mute")
-	s.amixer(card, "sset", "Speaker Amp", "mute")
-	s.amixer(card, "sset", "Headphone", "unmute")
-	s.amixer(card, "sset", "Playback Path", "HP_NO_MIC")
-}
-
-func (s *MonitorService) muteCodec(card int) {
-	s.amixer(card, "sset", "Internal Speakers", "off")
-	s.amixer(card, "sset", "Internal Speakers", "mute")
-	s.amixer(card, "sset", "Speaker", "mute")
-	s.amixer(card, "sset", "Speaker Amp", "mute")
-	s.amixer(card, "sset", "Headphone", "mute")
 }

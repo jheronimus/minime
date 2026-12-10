@@ -39,8 +39,7 @@ func main() {
 	// together only once the codec is open, so overlapping the card and
 	// platform probe with the codec power-up shortens the idle first frame.
 	audio := bootAudio(settings)
-	cards, platform := bootPlatform(settings)
-	defer func() { _ = platform.Close() }()
+	cards := bootCards()
 
 	// The splash owns the screen while the services start: the pre-Ebiten DRM
 	// splash runs build itself once it is up, and the Ebiten boot splash is
@@ -51,7 +50,7 @@ func main() {
 			return
 		}
 		var err error
-		if a, err = newApp(stop, platform, cards, settings, audio); err != nil {
+		if a, err = newApp(stop, cards, settings, audio); err != nil {
 			fatal(err)
 		}
 	}
@@ -159,10 +158,10 @@ func bootSettings() *SettingsStore {
 	return settings
 }
 
-// bootPlatform probes the hardware and both SD slots. The boot card is mounted
+// bootCards probes the hardware and both SD slots. The boot card is mounted
 // by the initramfs; cards inserted later are picked up by the monitor's slot
 // poll.
-func bootPlatform(settings *SettingsStore) (*CardManager, *PlatformService) {
+func bootCards() *CardManager {
 	cards := NewCardManager(appRoot())
 	bootProfile("cards.probe.begin")
 	cards.Probe()
@@ -171,12 +170,7 @@ func bootPlatform(settings *SettingsStore) (*CardManager, *PlatformService) {
 	for _, card := range cards.Cards() {
 		migrateSavestateLayout(card.SaveDir())
 	}
-
-	bootProfile("platform.init.begin")
-	platform := NewPlatformService()
-	platform.BindSettings(settings)
-	bootProfile("platform.init.done")
-	return cards, platform
+	return cards
 }
 
 // audioBoot is the background audio warm-up. The codec powers up on the first
@@ -185,7 +179,7 @@ func bootPlatform(settings *SettingsStore) (*CardManager, *PlatformService) {
 // soon as they exist instead of waiting for the device.
 type audioBoot struct {
 	ready chan struct{}
-	audio *AudioService
+	audio *Audio
 	sfx   *SoundEffects
 	err   error
 }
@@ -201,13 +195,9 @@ func bootAudio(settings *SettingsStore) *audioBoot {
 		deadline := time.Now().Add(10 * time.Second)
 		var lastErr error
 		for {
-			a, err := NewAudioService()
+			a, err := NewAudio(settings, nil)
 			if err == nil {
 				b.audio = a
-				// PipeWire's UCM route leaves the Speaker DAPM switch off on
-				// this codec; re-enable it before the first interface sound.
-				unmuteCodecOutputs()
-				applyPulseSinkVolume(settings)
 				bootProfile("audio.init.done")
 				b.sfx = NewSoundEffects(a, settings)
 				bootProfile("sfx.init.done")
@@ -236,7 +226,7 @@ func (b *audioBoot) soundsNow() (*SoundEffects, bool) {
 }
 
 // wait blocks until the audio device is initialized.
-func (b *audioBoot) wait() (*AudioService, *SoundEffects, error) {
+func (b *audioBoot) wait() (*Audio, *SoundEffects, error) {
 	<-b.ready
 	if b.err != nil {
 		return nil, nil, fmt.Errorf("initialize audio: %w", b.err)
@@ -304,11 +294,10 @@ func initMusl() {
 // running game session and the screen order (splash, game, launcher, menu,
 // dialog, OSD). Behavior lives in the domain modules; this type routes.
 type app struct {
-	platform *PlatformService
 	power    *Power
 	video    *Video
 	input    *InputService
-	audio    *AudioService
+	audio    *Audio
 	browser  *Browser
 	menu     *Menu
 	scraper  *Scraper
@@ -382,13 +371,12 @@ type app struct {
 // the background, so Ebiten and the framebuffer splash can start without
 // waiting for audio, the browser scan or the D-Bus clients. The splash stays up
 // until both the animation and initServices are done.
-func newApp(stop context.Context, platform *PlatformService, cards *CardManager, settings *SettingsStore, audio *audioBoot) (*app, error) {
+func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, audio *audioBoot) (*app, error) {
 	ebiten.SetWindowTitle("Minime")
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetTPS(60)
 
 	a := &app{
-		platform:  platform,
 		settings:  settings,
 		stop:      stop,
 		cards:     cards,
@@ -446,7 +434,8 @@ func (a *app) initServices() {
 
 	// monitor owns everything that happens when a peripheral appears or
 	// disappears: audio route, controller ports and lid events.
-	monitor := NewMonitorService(a.platform, a.video, input, wifi, bt, a.cards, audioSvc)
+	audioSvc.SetNotify(a.notify)
+	monitor := NewMonitorService(audioSvc, a.video, input, bt, a.cards)
 
 	browser := NewBrowser(a.cards.RomDirs()[0], input)
 	browser.SetRoots(a.cards.RomDirs())
@@ -454,7 +443,7 @@ func (a *app) initServices() {
 	scraper := NewScraper(a.settings, wifi, a.cards.RomDirs()[0], browser.library, browser.InvalidateArt, browser.SetStatus)
 	browser.SetScraper(scraper)
 
-	menu := NewMenu(a.platform, input, wifi, bt)
+	menu := NewMenu(audioSvc, input, wifi, bt)
 	menu.onRestart = a.requestRestart
 	menu.BindAccounts(a.settings, scraper)
 	menu.SetMonitor(monitor)
@@ -527,6 +516,9 @@ func (a *app) close() {
 	}
 	if a.monitor != nil {
 		_ = a.monitor.Close()
+	}
+	if a.audio != nil {
+		_ = a.audio.Close()
 	}
 	if a.video != nil {
 		a.video.Close()
@@ -766,11 +758,11 @@ func (a *app) pollGlobalHotkeys() {
 // adjustVolume steps the hardware mixer and shows its OSD pill; a running game
 // follows the same level so emulation and interface stay at unity gain.
 func (a *app) adjustVolume(up bool) {
-	if a.platform == nil {
+	if a.audio == nil {
 		return
 	}
-	a.platform.AdjustVolume(up)
-	volume := a.platform.Volume()
+	a.audio.AdjustVolume(up)
+	volume := a.audio.Volume()
 	hotkeyDebug("volume -> %d", volume)
 	a.osd.show(NoticeOptions{
 		Icon:      IconVolume,
@@ -870,7 +862,6 @@ func (a *app) pollMonitor() {
 // toast wording itself lives with the event in monitor.go.
 func (a *app) handleMonitorEvent(ev MonitorEvent) {
 	switch ev.Kind {
-	case EventAudioRouteChanged:
 	case EventLidClosed:
 		a.power.LidClosed(true)
 	case EventSDCardMounted:

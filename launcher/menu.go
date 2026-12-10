@@ -45,10 +45,10 @@ const (
 // Menu is the single context-aware overlay for both system and in-game
 // settings: a floating card over the dimmed launcher or paused game frame.
 type Menu struct {
-	platform *PlatformService
-	input    *InputService
-	wifi     WiFiBackend
-	bt       BluetoothBackend
+	audio *Audio
+	input *InputService
+	wifi  WiFiBackend
+	bt    BluetoothBackend
 
 	// onRestart restarts the device through the launcher's clean path (shutdown
 	// splash, card released, init unmounts it). Nil falls back to a plain reboot.
@@ -190,22 +190,22 @@ func (m *Menu) controllersConnected() bool {
 // volumeItem builds the context-aware volume row on the 0-10 scale.
 func (m *Menu) volumeItem() mainItem {
 	level := 0
-	if m.platform != nil {
-		level = m.platform.VolumeLevel()
+	if m.audio != nil {
+		level = m.audio.VolumeLevel()
 	}
 	return mainItem{id: mainItemVolume, label: "Sound Volume", value: fmt.Sprintf("%d", level), stepper: true}
 }
 
 // changeVolume steps the menu volume and shows the usual volume pill.
 func (m *Menu) changeVolume(dir int) {
-	if m.platform == nil {
+	if m.audio == nil {
 		return
 	}
-	level := max(0, min(10, m.platform.VolumeLevel()+dir))
-	if level == m.platform.VolumeLevel() {
+	level := max(0, min(10, m.audio.VolumeLevel()+dir))
+	if level == m.audio.VolumeLevel() {
 		return
 	}
-	m.platform.SetVolumeLevel(level)
+	m.audio.SetVolumeLevel(level)
 	m.sfx.PlayNav()
 	m.osd.show(NoticeOptions{
 		Icon:      IconVolume,
@@ -227,9 +227,9 @@ type oskRequest struct {
 }
 
 // NewMenu constructs the unified menu controller.
-func NewMenu(platform *PlatformService, input *InputService, wifi WiFiBackend, bt BluetoothBackend) *Menu {
+func NewMenu(audio *Audio, input *InputService, wifi WiFiBackend, bt BluetoothBackend) *Menu {
 	return &Menu{
-		platform:     platform,
+		audio:        audio,
 		input:        input,
 		wifi:         wifi,
 		bt:           bt,
@@ -1418,7 +1418,7 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 			switch {
 			case m.onRestart != nil:
 				m.onRestart()
-			case m.platform != nil:
+			default:
 				rebootDevice()
 			}
 		}()
