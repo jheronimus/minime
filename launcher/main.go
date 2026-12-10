@@ -159,8 +159,8 @@ func bootSettings() *SettingsStore {
 }
 
 // bootCards probes the hardware and both SD slots. The boot card is mounted
-// by the initramfs; cards inserted later are picked up by the monitor's slot
-// poll.
+// by the initramfs; cards inserted later are picked up by the cards watch
+// loop.
 func bootCards() *CardManager {
 	cards := NewCardManager(appRoot())
 	bootProfile("cards.probe.begin")
@@ -331,9 +331,6 @@ type app struct {
 	firstFrameLogged        bool
 	launcherFirstDrawLogged bool
 
-	// monitor is the single hardware event listener (cards, audio, controllers,
-	// Wi-Fi, Bluetooth, HDMI, lid).
-	monitor *MonitorService
 	// uiCanvas is the 640x480 logical launcher/menu surface blitted over the
 	// HDMI frame so the whole UI scales with the TV output.
 	uiCanvas *ebiten.Image
@@ -432,10 +429,37 @@ func (a *app) initServices() {
 
 	input := NewInputService(a.notify)
 
-	// monitor owns everything that happens when a peripheral appears or
-	// disappears: audio route, controller ports and lid events.
+	// The domains wire their own loops; main only connects their inputs and
+	// consumers. The input listeners report the raw lid and jack switches, the
+	// power domain applies the sleep policy, the audio domain owns the route,
+	// and the cards domain owns the slot transitions.
 	audioSvc.SetNotify(a.notify)
-	monitor := NewMonitorService(audioSvc, a.video, input, bt, a.cards)
+	audioSvc.SetRouteInputs(bt, a.video.HDMI)
+	input.SetSwitchHandler(func(code uint16, value int32) {
+		switch code {
+		case swLid:
+			a.power.LidClosed(value == 1)
+		case swHeadphoneInsert:
+			audioSvc.SetHeadphones(value == 1)
+		}
+	})
+	a.cards.SetNotify(a.notify)
+	a.cards.SetOnChange(func(state dataCardState, device string) {
+		a.onMain(func() {
+			a.applyCardChange()
+			switch state {
+			case dataCardMounted:
+				// A card can carry newer settings; reconcile once per insertion.
+				a.checkSettingsReplica()
+			case dataCardNeedsFormat:
+				if !a.cardPrompted {
+					a.raiseFormatPrompt()
+				}
+			}
+		})
+	})
+	audioSvc.Watch()
+	a.cards.Watch()
 
 	browser := NewBrowser(a.cards.RomDirs()[0], input)
 	browser.SetRoots(a.cards.RomDirs())
@@ -456,7 +480,6 @@ func (a *app) initServices() {
 	a.wifi = wifi
 	a.bt = bt
 	a.sfx = sfx
-	a.monitor = monitor
 
 	// Booting with HDMI already attached skips the hotplug event, so apply the
 	// TV layout to the browser before the first frame.
@@ -512,9 +535,6 @@ func (a *app) close() {
 	}
 	if a.browser != nil {
 		_ = a.browser.Close()
-	}
-	if a.monitor != nil {
-		_ = a.monitor.Close()
 	}
 	if a.audio != nil {
 		_ = a.audio.Close()
@@ -842,43 +862,6 @@ func (a *app) runDispatched() {
 	}
 }
 
-// pollMonitor drains the hotplug channel and applies each transition.
-func (a *app) pollMonitor() {
-	if a.monitor == nil {
-		return
-	}
-	for {
-		select {
-		case ev := <-a.monitor.Events():
-			a.handleMonitorEvent(ev)
-		default:
-			return
-		}
-	}
-}
-
-// handleMonitorEvent applies the domain reactions a transition needs; the
-// toast wording itself lives with the event in monitor.go.
-func (a *app) handleMonitorEvent(ev MonitorEvent) {
-	switch ev.Kind {
-	case EventLidClosed:
-		a.power.LidClosed(true)
-	case EventSDCardMounted:
-		a.applyCardChange()
-		// A card can carry newer settings; reconcile once per insertion.
-		a.checkSettingsReplica()
-	case EventSDCardRemoved:
-		a.applyCardChange()
-	case EventSDCardNeedsFormat:
-		if !a.cardPrompted {
-			a.raiseFormatPrompt()
-		}
-	}
-	if notice, ok := ev.Notice(); ok {
-		a.osd.show(notice)
-	}
-}
-
 // checkLowBattery holds the frame while the power domain's low-battery
 // countdown runs, so nothing overwrites its message or races the session save
 // before the power-off request fires.
@@ -950,11 +933,8 @@ func (a *app) update() error {
 	} else {
 		a.pollGlobalHotkeys()
 	}
-	if a.monitor != nil {
-		// SD work pauses while a game, splash or card dialog owns the slot.
-		a.monitor.SetCardPolling(a.session == nil && a.splash == nil && a.dialog == nil)
-	}
-	a.pollMonitor()
+	// SD work pauses while a game, splash or card dialog owns the slot.
+	a.cards.SetPolling(a.session == nil && a.splash == nil && a.dialog == nil)
 	if a.restartForDisplay {
 		return ebiten.Termination
 	}

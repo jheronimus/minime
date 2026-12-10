@@ -253,12 +253,29 @@ func NewInputService(notify func(NoticeOptions)) *InputService {
 	}
 	if runtime.GOOS == "linux" {
 		svc.Rescan()
+		svc.wg.Go(svc.watchLoop)
 	}
 	return svc
 }
 
-// SetSwitchHandler installs the lid/headphone switch consumer. monitor.go owns
-// the policy; the input layer only reports the raw switch.
+// watchLoop rescans for new evdev nodes once a second: controllers paired
+// after boot appear as new nodes without any other notification.
+func (is *InputService) watchLoop() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-is.stopCh:
+			return
+		case <-ticker.C:
+		}
+		is.Rescan()
+	}
+}
+
+// SetSwitchHandler installs the lid/headphone switch consumer. main.go wires
+// it to the power and audio domains; the input layer only reports the raw
+// switch.
 func (is *InputService) SetSwitchHandler(fn func(code uint16, value int32)) {
 	is.mu.Lock()
 	is.onSwitch = fn
@@ -290,9 +307,10 @@ func (is *InputService) Close() error {
 	return nil
 }
 
-// Rescan opens input nodes that appeared since the last call. Populated by
-// monitor.go's poll so a controller paired after boot becomes usable without a
-// restart. Nodes that disappear are removed by their reader when it exits.
+// Rescan opens input nodes that appeared since the last call. The watch loop
+// runs it once a second, so a controller paired after boot becomes usable
+// without a restart. Nodes that disappear are removed by their reader when it
+// exits.
 func (is *InputService) Rescan() {
 	if runtime.GOOS != "linux" {
 		return

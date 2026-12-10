@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/ebitengine/oto/v3"
 )
@@ -85,11 +86,27 @@ type Audio struct {
 	codecMuted atomic.Bool
 
 	// Route state. notify is wired once the app shell exists; route toasts
-	// then fire from the monitor's poll goroutine.
+	// then fire from the watch goroutine.
 	notify       func(NoticeOptions)
 	appliedRoute AudioRoute
 	appliedBT    string
 	hasApplied   bool
+
+	// Route inputs, wired by main before Watch starts: the Bluetooth audio
+	// devices from the link domain and HDMI presence from the video domain.
+	bt   BluetoothBackend
+	hdmi func() bool
+
+	// Jack state. The evdev switch wins once it reports; until then the ALSA
+	// jack control is probed every tick, which is how codecs without an evdev
+	// headphone switch expose the 3.5mm socket. jackUnsupported stops that
+	// probe on codecs with no jack control at all.
+	hpSignal        atomic.Int32
+	hpProbe         atomic.Bool
+	jackUnsupported atomic.Bool
+
+	// wake pokes the watch loop for an immediate re-route on a jack switch.
+	wake chan struct{}
 }
 
 // NewAudio initializes the audio output device, the mixer and the persisted
@@ -99,6 +116,7 @@ func NewAudio(settings *SettingsStore, notify func(NoticeOptions)) (*Audio, erro
 	a := &Audio{
 		stopCh:   make(chan struct{}),
 		volCh:    make(chan int, 1),
+		wake:     make(chan struct{}, 1),
 		volume:   100,
 		notify:   notify,
 		settings: settings,
@@ -108,6 +126,9 @@ func NewAudio(settings *SettingsStore, notify func(NoticeOptions)) (*Audio, erro
 		return nil, err
 	}
 	a.ctx = ctx
+	// -1 means the evdev jack switch has not reported yet, so the ALSA probe
+	// supplies the initial jack state.
+	a.hpSignal.Store(-1)
 
 	if runtime.GOOS == "linux" {
 		a.probeAudioMixer()
@@ -357,24 +378,134 @@ func applyPulseSinkVolume(settings *SettingsStore) {
 
 // --- Output route ---
 
-// Route applies the audio output for the current peripherals: it switches the
-// codec path for wired output and moves Minime's Pulse streams to the matching
+// SetRouteInputs wires the route's peripheral sources: the Bluetooth audio
+// devices from the link domain and HDMI presence from the video domain. It
+// runs before Watch starts, so the watch goroutine never races it.
+func (a *Audio) SetRouteInputs(bt BluetoothBackend, hdmi func() bool) {
+	a.mu.Lock()
+	a.bt, a.hdmi = bt, hdmi
+	a.mu.Unlock()
+}
+
+// SetHeadphones records a jack switch transition from the input listeners and
+// requests an immediate re-route.
+func (a *Audio) SetHeadphones(on bool) {
+	if on {
+		a.hpSignal.Store(1)
+	} else {
+		a.hpSignal.Store(0)
+	}
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Watch applies the boot route immediately and then re-applies it once a
+// second and on jack switches: the periodic re-run retries a failed sink move
+// and follows the switchless boards' ALSA jack state.
+func (a *Audio) Watch() {
+	a.probeJack()
+	a.applyRoute()
+	if runtime.GOOS == "linux" {
+		a.wg.Go(a.watchLoop)
+	}
+}
+
+func (a *Audio) watchLoop() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.stopCh:
+			return
+		case <-ticker.C:
+		case <-a.wake:
+		}
+		a.probeJack()
+		a.applyRoute()
+	}
+}
+
+// probeJack reads the ALSA jack control for boards that report the 3.5mm
+// socket only as a mixer switch. A codec with no jack control sets
+// jackUnsupported once so the probe stops running every second.
+func (a *Audio) probeJack() {
+	if a.hpSignal.Load() >= 0 || a.jackUnsupported.Load() {
+		return
+	}
+	card, _ := soundCards()
+	if card < 0 {
+		return
+	}
+	out, err := exec.Command("amixer", "-c", strconv.Itoa(card), "contents").Output()
+	if err != nil {
+		return
+	}
+	for block := range strings.SplitSeq(string(out), "numid=") {
+		low := strings.ToLower(block)
+		isJack := strings.Contains(low, "jack") &&
+			(strings.Contains(low, "headphone") || strings.Contains(low, "hp"))
+		if !isJack {
+			continue
+		}
+		switch {
+		case strings.Contains(low, "values=on"):
+			a.hpProbe.Store(true)
+			return
+		case strings.Contains(low, "values=off"):
+			a.hpProbe.Store(false)
+			return
+		}
+	}
+	// No jack control exists on this codec.
+	a.jackUnsupported.Store(true)
+}
+
+func (a *Audio) headphones() bool {
+	if v := a.hpSignal.Load(); v >= 0 {
+		return v == 1
+	}
+	return a.hpProbe.Load()
+}
+
+// applyRoute applies the audio output for the current peripherals: it picks
+// the route from the jack state, the Bluetooth audio devices and HDMI, then
+// switches the codec path and moves Minime's Pulse streams to the matching
 // sink, toasting a completed change. The audio context never changes: PipeWire
 // moves existing streams, so a running game keeps playing. A failed sink move
-// clears hasApplied so the next poll retries instead of leaving the route
+// clears hasApplied so the next tick retries instead of leaving the route
 // unapplied until the device reconnects.
-func (a *Audio) Route(headphones, bluetooth bool, btAddr string, hdmi bool) {
+func (a *Audio) applyRoute() {
 	if runtime.GOOS != "linux" {
 		return
 	}
-	route := chooseAudioRoute(headphones, bluetooth, hdmi)
+	a.mu.Lock()
+	bt, hdmiFn := a.bt, a.hdmi
+	a.mu.Unlock()
+
+	btAudio := false
+	btAddr := ""
+	if bt != nil {
+		for _, d := range bt.State().Devices {
+			if d.Connected && d.Kind == BTKindAudio && !btAudio {
+				btAudio = true
+				btAddr = d.Address
+			}
+		}
+	}
+	route := chooseAudioRoute(a.headphones(), btAudio, hdmiFn != nil && hdmiFn())
+
+	a.mu.Lock()
 	if a.hasApplied && route == a.appliedRoute && btAddr == a.appliedBT {
+		a.mu.Unlock()
 		return
 	}
 	toast := a.hasApplied && route != a.appliedRoute
 	a.appliedRoute, a.appliedBT, a.hasApplied = route, btAddr, true
-	codec, _ := soundCards()
+	a.mu.Unlock()
 
+	codec, _ := soundCards()
 	switch route {
 	case AudioRouteSpeakers:
 		applySpeakerPath(codec)
@@ -392,7 +523,9 @@ func (a *Audio) Route(headphones, bluetooth bool, btAddr string, hdmi bool) {
 
 	if err := routePipeWireAudio(route, btAddr); err != nil {
 		fmt.Fprintf(os.Stderr, "audio: route to %s: %v\n", route, err)
+		a.mu.Lock()
 		a.hasApplied = false
+		a.mu.Unlock()
 	}
 	if toast && a.notify != nil {
 		a.notify(NoticeOptions{Icon: IconVolume, Title: "Audio Output", Subtitle: route.String(), Placement: noticeTopLeft})

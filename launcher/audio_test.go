@@ -63,3 +63,49 @@ func TestAudioBufferResample(t *testing.T) {
 		t.Fatalf("unexpected resampled byte count: %d", n)
 	}
 }
+
+func TestChooseAudioRoutePriority(t *testing.T) {
+	tests := []struct {
+		name                 string
+		headphones, bt, hdmi bool
+		want                 AudioRoute
+	}{
+		{"speakers", false, false, false, AudioRouteSpeakers},
+		{"hdmi", false, false, true, AudioRouteHDMI},
+		{"jack beats hdmi", true, false, true, AudioRouteHeadphones},
+		{"bluetooth beats hdmi", false, true, true, AudioRouteBluetooth},
+		{"jack beats bluetooth", true, true, false, AudioRouteHeadphones},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := chooseAudioRoute(tt.headphones, tt.bt, tt.hdmi); got != tt.want {
+				t.Fatalf("chooseAudioRoute(%v,%v,%v) = %v, want %v", tt.headphones, tt.bt, tt.hdmi, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestVolumeLevelScale(t *testing.T) {
+	ps := &Audio{}
+
+	ps.SetVolumeLevel(0)
+	if got := ps.Volume(); got != 0 {
+		t.Fatalf("level 0 -> %d%%, want 0", got)
+	}
+	if got := ps.VolumeLevel(); got != 0 {
+		t.Fatalf("volume 0%% -> level %d, want 0", got)
+	}
+
+	ps.SetVolumeLevel(10)
+	if got := ps.Volume(); got != 100 {
+		t.Fatalf("level 10 -> %d%%, want 100", got)
+	}
+	if got := ps.VolumeLevel(); got != 10 {
+		t.Fatalf("volume 100%% -> level %d, want 10", got)
+	}
+
+	ps.SetVolumeLevel(15)
+	if got := ps.VolumeLevel(); got != 10 {
+		t.Fatalf("out-of-range level clamped to %d, want 10", got)
+	}
+}
