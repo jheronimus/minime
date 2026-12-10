@@ -306,6 +306,7 @@ func initMusl() {
 type app struct {
 	platform *PlatformService
 	power    *Power
+	video    *Video
 	input    *InputService
 	audio    *AudioService
 	browser  *Browser
@@ -382,12 +383,7 @@ type app struct {
 // waiting for audio, the browser scan or the D-Bus clients. The splash stays up
 // until both the animation and initServices are done.
 func newApp(stop context.Context, platform *PlatformService, cards *CardManager, settings *SettingsStore, audio *audioBoot) (*app, error) {
-	w, h := defaultWidth, defaultHeight
-	if st := platform.State(); st.DisplayWidth > 0 && st.DisplayHeight > 0 {
-		w, h = st.DisplayWidth, st.DisplayHeight
-	}
 	ebiten.SetWindowTitle("Minime")
-	ebiten.SetWindowSize(w, h)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetTPS(60)
 
@@ -400,13 +396,22 @@ func newApp(stop context.Context, platform *PlatformService, cards *CardManager,
 		ready:     make(chan struct{}),
 		dispatch:  make(chan func(), 16),
 	}
+	// The video domain probes the panel and HDMI and applies the boot-time
+	// window layout before the loop starts.
+	a.video = NewVideo(VideoDeps{
+		OnLayout: func(on bool) {
+			if a.browser != nil {
+				a.browser.SetHDMIMode(on)
+			}
+		},
+		Reexec: func() { a.restartForDisplay = true },
+		Notify: a.osd.show,
+	})
 	a.power = NewPower(PowerDeps{
 		Settings: settings,
 		// A closed lid means sleep only when the handheld screen is still the
 		// display; on HDMI the device keeps running on the TV.
-		HDMIActive: func() bool {
-			return a.monitor != nil && a.monitor.State().HDMI
-		},
+		HDMIActive:      a.video.HDMI,
 		OnMain:          a.onMain,
 		FrozenPlayback:  a.withFrozenPlayback,
 		BankState:       a.bankStateForPowerOff,
@@ -440,8 +445,8 @@ func (a *app) initServices() {
 	input := NewInputService()
 
 	// monitor owns everything that happens when a peripheral appears or
-	// disappears: audio route, controller ports, HDMI mode and lid policy.
-	monitor := NewMonitorService(a.platform, input, wifi, bt, a.cards, audioSvc)
+	// disappears: audio route, controller ports and lid events.
+	monitor := NewMonitorService(a.platform, a.video, input, wifi, bt, a.cards, audioSvc)
 
 	browser := NewBrowser(a.cards.RomDirs()[0], input)
 	browser.SetRoots(a.cards.RomDirs())
@@ -466,9 +471,9 @@ func (a *app) initServices() {
 	a.monitor = monitor
 
 	// Booting with HDMI already attached skips the hotplug event, so apply the
-	// TV layout before the first frame.
-	if monitor.State().HDMI {
-		a.setHDMIMode(true)
+	// TV layout to the browser before the first frame.
+	if a.video.HDMI() {
+		a.browser.SetHDMIMode(true)
 	}
 	close(a.ready)
 }
@@ -522,6 +527,9 @@ func (a *app) close() {
 	}
 	if a.monitor != nil {
 		_ = a.monitor.Close()
+	}
+	if a.video != nil {
+		a.video.Close()
 	}
 	if a.power != nil {
 		a.power.Close()
@@ -594,7 +602,7 @@ func (a *app) launch(req *LaunchRequest) {
 		Title:     req.Title,
 		SystemDir: sysDir,
 		SaveDir:   saveDir,
-		Platform:  a.platform,
+		Video:     a.video,
 		Input:     a.input,
 		Audio:     a.audio,
 		Settings:  a.settings,
@@ -856,16 +864,6 @@ func (a *app) pollMonitor() {
 // toast wording itself lives with the event in monitor.go.
 func (a *app) handleMonitorEvent(ev MonitorEvent) {
 	switch ev.Kind {
-	case EventHDMIConnected:
-		a.setHDMIMode(true)
-		if runtime.GOOS == "linux" {
-			a.restartForDisplay = true
-		}
-	case EventHDMIDisconnected:
-		a.setHDMIMode(false)
-		if runtime.GOOS == "linux" {
-			a.restartForDisplay = true
-		}
 	case EventAudioRouteChanged:
 	case EventLidClosed:
 		a.power.LidClosed(true)
@@ -1032,7 +1030,7 @@ func (a *app) draw(screen *ebiten.Image) {
 		a.launcherFirstDrawLogged = true
 	}
 
-	if a.monitor != nil && a.monitor.State().HDMI && a.drawHDMI(screen) {
+	if a.video.HDMI() && a.drawHDMI(screen) {
 		return
 	}
 

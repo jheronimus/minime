@@ -31,7 +31,7 @@ type SessionConfig struct {
 	Title     string
 	SystemDir string
 	SaveDir   string
-	Platform  *PlatformService
+	Video     *Video
 	Input     *InputService
 	Audio     *AudioService
 	Settings  *SettingsStore
@@ -42,7 +42,7 @@ type GameSession struct {
 	title        string // storage key for savestates and screenshots
 	displayTitle string // clean name shown in the menu
 	core         *Core
-	platform     *PlatformService
+	video        *Video
 	input        *InputService
 	renderer     FrameRenderer
 	frame        *FrameController
@@ -176,7 +176,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		title:            title,
 		displayTitle:     displayTitle,
 		core:             core,
-		platform:         cfg.Platform,
+		video:            cfg.Video,
 		input:            cfg.Input,
 		audio:            cfg.Audio,
 		audioBuf:         NewAudioBuffer(),
@@ -427,11 +427,8 @@ func (s *GameSession) Run() error {
 	}()
 
 	w, h := defaultWidth, defaultHeight
-	if s.platform != nil {
-		st := s.platform.State()
-		if st.DisplayWidth > 0 && st.DisplayHeight > 0 {
-			w, h = st.DisplayWidth, st.DisplayHeight
-		}
+	if s.video != nil {
+		w, h = s.video.PanelSize()
 	}
 
 	ebiten.SetWindowTitle("Minime")

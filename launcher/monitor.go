@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -59,9 +58,7 @@ type Controller struct {
 type MonitorEventKind int
 
 const (
-	EventHDMIConnected MonitorEventKind = iota
-	EventHDMIDisconnected
-	EventControllerConnected
+	EventControllerConnected MonitorEventKind = iota
 	EventControllerDisconnected
 	EventAudioRouteChanged
 	EventLidClosed
@@ -95,10 +92,6 @@ type MonitorEvent struct {
 // no toast of its own. Device wording lives here, with the device domain.
 func (ev MonitorEvent) Notice() (NoticeOptions, bool) {
 	switch ev.Kind {
-	case EventHDMIConnected:
-		return NoticeOptions{Icon: IconCheck, Title: "HDMI Connected", Subtitle: "720p · Internal screen off", Placement: noticeTopLeft}, true
-	case EventHDMIDisconnected:
-		return NoticeOptions{Title: "HDMI Disconnected", Placement: noticeTopLeft}, true
 	case EventAudioRouteChanged:
 		return NoticeOptions{Icon: IconVolume, Title: "Audio Output", Subtitle: ev.Route.String(), Placement: noticeTopLeft}, true
 	case EventControllerConnected:
@@ -152,6 +145,7 @@ type MonitorState struct {
 // UI code reads State.
 type MonitorService struct {
 	platform *PlatformService
+	video    *Video
 	input    *InputService
 	wifi     WiFiBackend
 	bt       BluetoothBackend
@@ -190,9 +184,10 @@ type MonitorService struct {
 // route without emitting synthetic audio/HDMI events. The polling loop starts
 // immediately. A card already mounted at boot still produces one SD event so
 // the launcher can offer to restore its settings.
-func NewMonitorService(platform *PlatformService, input *InputService, wifi WiFiBackend, bt BluetoothBackend, cards *CardManager, audio *AudioService) *MonitorService {
+func NewMonitorService(platform *PlatformService, video *Video, input *InputService, wifi WiFiBackend, bt BluetoothBackend, cards *CardManager, audio *AudioService) *MonitorService {
 	s := &MonitorService{
 		platform:  platform,
+		video:     video,
 		input:     input,
 		wifi:      wifi,
 		bt:        bt,
@@ -212,9 +207,6 @@ func NewMonitorService(platform *PlatformService, input *InputService, wifi WiFi
 		input.SetSwitchHandler(s.onSwitch)
 	}
 	s.poll(false)
-	if runtime.GOOS == "linux" {
-		s.setInternalDPMS(!s.HDMI())
-	}
 
 	if runtime.GOOS == "linux" {
 		s.wg.Go(s.loop)
@@ -231,9 +223,6 @@ func (s *MonitorService) State() MonitorState {
 	st.Bluetooth = append([]BluetoothDevice(nil), s.state.Bluetooth...)
 	return st
 }
-
-// HDMI reports whether a TV/monitor is connected.
-func (s *MonitorService) HDMI() bool { return s.State().HDMI }
 
 // Events returns the receive-only hotplug channel.
 func (s *MonitorService) Events() <-chan MonitorEvent { return s.events }
@@ -293,7 +282,7 @@ func (s *MonitorService) poll(emit bool) {
 
 	old := s.State()
 	next := MonitorState{
-		HDMI:       detectHDMI(),
+		HDMI:       s.video.HDMI(),
 		LidClosed:  s.lidClosed(),
 		Headphones: s.headphones(),
 	}
@@ -341,14 +330,6 @@ func (s *MonitorService) poll(emit bool) {
 		return
 	}
 
-	if next.HDMI != old.HDMI {
-		s.setInternalDPMS(!next.HDMI)
-		if next.HDMI {
-			s.emit(MonitorEvent{Kind: EventHDMIConnected, Route: next.Route})
-		} else {
-			s.emit(MonitorEvent{Kind: EventHDMIDisconnected, Route: next.Route})
-		}
-	}
 	if next.LidClosed != old.LidClosed {
 		if next.LidClosed {
 			s.emit(MonitorEvent{Kind: EventLidClosed})
@@ -455,45 +436,6 @@ func chooseAudioRoute(st MonitorState) AudioRoute {
 }
 
 // --- Hardware probing ---
-
-// detectHDMI reports whether any DRM connector named HDMI is connected.
-func detectHDMI() bool {
-	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
-	for _, path := range matches {
-		base := filepath.Base(filepath.Dir(path))
-		if !strings.Contains(strings.ToUpper(base), "HDMI") {
-			continue
-		}
-		if status, err := readTrimmed(path); err == nil && status == "connected" {
-			return true
-		}
-	}
-	return false
-}
-
-// setInternalDPMS powers the internal panel off while HDMI is the display and
-// back on afterwards, leaving the HDMI connector alone.
-func (s *MonitorService) setInternalDPMS(on bool) {
-	if runtime.GOOS != "linux" {
-		return
-	}
-	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
-	value := "off\n"
-	if on {
-		value = "on\n"
-	}
-	for _, path := range matches {
-		base := filepath.Base(filepath.Dir(path))
-		if strings.Contains(strings.ToUpper(base), "HDMI") {
-			continue
-		}
-		status, err := readTrimmed(path)
-		if err != nil || status != "connected" {
-			continue
-		}
-		_ = os.WriteFile(filepath.Join(filepath.Dir(path), "dpms"), []byte(value), 0644)
-	}
-}
 
 // lidClosed prefers the evdev switch, falling back to no lid at all.
 func (s *MonitorService) lidClosed() bool {

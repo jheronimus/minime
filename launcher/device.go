@@ -4,29 +4,19 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-
-	"github.com/hajimehoshi/ebiten/v2"
 )
-
-// SystemState holds a snapshot of detected hardware capabilities.
-type SystemState struct {
-	DisplayWidth  int
-	DisplayHeight int
-	Volume        int // 0-100
-}
 
 // PlatformService manages device hardware discovery and audio controls.
 // Battery, backlight, suspend and the lid live in power.go; display probing
 // moves to the video domain in a later step.
 type PlatformService struct {
 	mu           sync.RWMutex
-	state        SystemState
+	volume       int
 	mixerControl string
 	settings     *SettingsStore
 	stopCh       chan struct{}
@@ -44,18 +34,13 @@ func NewPlatformService() *PlatformService {
 	ps := &PlatformService{
 		stopCh: make(chan struct{}),
 		volCh:  make(chan int, 1),
-		state: SystemState{
-			DisplayWidth:  640,
-			DisplayHeight: 480,
-			Volume:        100,
-		},
+		volume: 100,
 	}
 
 	if runtime.GOOS != "linux" {
 		return ps
 	}
 
-	ps.probeDisplay()
 	ps.probeAudioMixer()
 
 	if ps.mixerControl != "" {
@@ -72,13 +57,6 @@ func NewPlatformService() *PlatformService {
 	return ps
 }
 
-// State returns a consistent snapshot of the current hardware status.
-func (ps *PlatformService) State() SystemState {
-	ps.mu.RLock()
-	defer ps.mu.RUnlock()
-	return ps.state
-}
-
 // Close terminates background sysfs polling and volume workers.
 func (ps *PlatformService) Close() error {
 	ps.closeOnce.Do(func() {
@@ -92,7 +70,7 @@ func (ps *PlatformService) Close() error {
 func (ps *PlatformService) Volume() int {
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
-	return ps.state.Volume
+	return ps.volume
 }
 
 // BindSettings restores the persisted volume (if set) and saves future changes.
@@ -119,7 +97,7 @@ func (ps *PlatformService) SetCodecMuted(on bool) {
 func (ps *PlatformService) ReapplyVolume() {
 	ps.mu.Lock()
 	ctrl := ps.mixerControl
-	v := ps.state.Volume
+	v := ps.volume
 	if runtime.GOOS == "linux" && ctrl != "" {
 		select {
 		case <-ps.volCh:
@@ -135,7 +113,7 @@ func (ps *PlatformService) SetVolume(val int) {
 	val = max(0, min(100, val))
 
 	ps.mu.Lock()
-	ps.state.Volume = val
+	ps.volume = val
 	ctrl := ps.mixerControl
 	settings := ps.settings
 	if runtime.GOOS == "linux" && ctrl != "" {
@@ -245,37 +223,6 @@ func applyPulseSinkVolume(settings *SettingsStore) {
 	_ = exec.Command("pactl", "set-sink-volume", "@DEFAULT_SINK@", fmt.Sprintf("%d%%", vol)).Run()
 }
 
-// Sysfs probing and monitoring
-
-func (ps *PlatformService) probeDisplay() {
-	drmDirs, err := filepath.Glob("/sys/class/drm/card*-*")
-	if err != nil || len(drmDirs) == 0 {
-		return
-	}
-
-	for _, dir := range drmDirs {
-		status, _ := readTrimmed(filepath.Join(dir, "status"))
-		if status != "connected" {
-			continue
-		}
-
-		if modeStr, err := readTrimmed(filepath.Join(dir, "modes")); err == nil && modeStr != "" {
-			firstMode, _, _ := strings.Cut(modeStr, "\n")
-			if wStr, hStr, ok := strings.Cut(firstMode, "x"); ok {
-				w, _ := strconv.Atoi(wStr)
-				h, _ := strconv.Atoi(hStr)
-				if w > 0 && h > 0 {
-					ps.mu.Lock()
-					ps.state.DisplayWidth = w
-					ps.state.DisplayHeight = h
-					ps.mu.Unlock()
-				}
-			}
-		}
-		break
-	}
-}
-
 func (ps *PlatformService) probeAudioMixer() {
 	// Discover the mixer control via amixer. The card layout differs between
 	// the supported SoCs (Line Out on H700, Master on RK3566), so try the known
@@ -298,7 +245,7 @@ func (ps *PlatformService) probeAudioMixer() {
 			if ok && found {
 				if val, err := strconv.Atoi(strings.TrimSpace(pct)); err == nil {
 					ps.mu.Lock()
-					ps.state.Volume = val
+					ps.volume = val
 					ps.mu.Unlock()
 				}
 			}
@@ -312,63 +259,4 @@ func readTrimmed(path string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(data)), nil
-}
-
-// prepareDisplayOutput makes Ebiten's GBM backend choose the TV when HDMI is
-// present. Ebiten opens the first connected DRM connector, and the internal
-// panel is always connector 0. This kernel exposes a writable connector status
-// ("off"/"detect"), so the internal connector can be hidden from the backend
-// without patching Ebiten. It is also called on the re-exec after a hotplug.
-func prepareDisplayOutput() {
-	if runtime.GOOS != "linux" {
-		return
-	}
-	hdmi := detectHDMI()
-	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
-	for _, path := range matches {
-		base := filepath.Base(filepath.Dir(path))
-		if strings.Contains(strings.ToUpper(base), "HDMI") {
-			continue
-		}
-		status, err := readTrimmed(path)
-		if err != nil {
-			continue
-		}
-		dpms := filepath.Join(filepath.Dir(path), "dpms")
-		switch {
-		case hdmi && status == "connected":
-			// Hide the internal panel from Ebiten's connector scan.
-			if err := os.WriteFile(path, []byte("off\n"), 0644); err != nil {
-				fmt.Fprintf(os.Stderr, "display: hide %s: %v\n", base, err)
-			}
-			_ = os.WriteFile(dpms, []byte("off\n"), 0644)
-		case !hdmi:
-			// Restore normal detection and power so the handheld works again
-			// after a TV was unplugged and the launcher re-executed.
-			if err := os.WriteFile(path, []byte("detect\n"), 0644); err != nil {
-				fmt.Fprintf(os.Stderr, "display: restore %s: %v\n", base, err)
-			}
-			_ = os.WriteFile(dpms, []byte("on\n"), 0644)
-		}
-	}
-}
-
-// setHDMIMode switches the launcher between the handheld layout and the
-// scaled TV layout and asks the window for 720p output.
-func (a *app) setHDMIMode(on bool) {
-	if a.browser != nil {
-		a.browser.SetHDMIMode(on)
-	}
-	if on {
-		ebiten.SetWindowSize(hdmiWidth, hdmiHeight)
-		return
-	}
-	w, h := defaultWidth, defaultHeight
-	if a.platform != nil {
-		st := a.platform.State()
-		if st.DisplayWidth > 0 && st.DisplayHeight > 0 {
-			w, h = st.DisplayWidth, st.DisplayHeight
-		}
-	}
-	ebiten.SetWindowSize(w, h)
 }
