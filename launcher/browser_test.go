@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -120,4 +121,57 @@ func TestBrowserFileWatch(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for fsnotify rescan")
+}
+
+// TestBrowserSeedInputAfterSession covers the regression where quitting a game
+// reopened the resume prompt: the A held while confirming Quit Game registered
+// as a fresh press in the browser, and its release launched the game again.
+func TestBrowserSeedInputAfterSession(t *testing.T) {
+	root := t.TempDir()
+	roms := filepath.Join(root, "roms", "gba")
+	mustWriteFile(t, filepath.Join(roms, "Sonic (USA).gba"), "")
+
+	// buildLaunch needs an installed core for the system.
+	core := t.TempDir()
+	oldCoreDir := coreDir
+	coreDir = core
+	t.Cleanup(func() { coreDir = oldCoreDir })
+	coreExt := ".so"
+	if runtime.GOOS == "darwin" {
+		coreExt = ".dylib"
+	}
+	mustWriteFile(t, filepath.Join(core, "mgba_libretro"+coreExt), "")
+
+	games, err := ScanROMs(filepath.Join(root, "roms"))
+	if err != nil || len(games) != 1 {
+		t.Fatalf("ScanROMs: %v %+v", err, games)
+	}
+
+	input := NewInputService(nil)
+	defer func() { _ = input.Close() }()
+	pad := &inputNode{path: "/dev/input/event9", scheme: SchemeAnbernic, stop: make(chan struct{})}
+	input.mu.Lock()
+	input.nodes[pad.path] = pad
+	input.mu.Unlock()
+
+	b := &Browser{roots: []string{root}, input: input, dispatch: make(chan func(), 16)}
+	b.games = games
+
+	// A tap launches: press, then release.
+	if req := b.update(1 << DeviceIDJoypadA); req != nil {
+		t.Fatalf("press must not launch before release, got %+v", req)
+	}
+	if req := b.update(0); req == nil {
+		t.Fatal("tap did not launch")
+	}
+
+	// The session hands control back while A is still held from quitting.
+	pad.mask.Store(1 << DeviceIDJoypadA)
+	b.SeedInput()
+	if req := b.update(1 << DeviceIDJoypadA); req != nil {
+		t.Fatalf("A held through the handoff must not launch, got %+v", req)
+	}
+	if req := b.update(0); req != nil {
+		t.Fatalf("A release after the handoff must not launch, got %+v", req)
+	}
 }

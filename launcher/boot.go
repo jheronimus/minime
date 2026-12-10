@@ -247,7 +247,6 @@ type splashState struct {
 	shutdown   bool
 	started    bool
 	start      time.Time
-	created    time.Time
 	sfx        *SoundEffects
 	audioReady func() (*SoundEffects, bool)
 
@@ -267,7 +266,6 @@ type splashState struct {
 // so the clock never restarts at the handoff.
 func newBootSplash(audioReady func() (*SoundEffects, bool), fifoPath string) *splashState {
 	s := &splashState{
-		created:    time.Now(),
 		audioReady: audioReady,
 		stopCh:     make(chan struct{}),
 	}
@@ -291,7 +289,6 @@ func (s *splashState) Elapsed() (float64, bool) {
 func newShutdownSplash(sfx *SoundEffects) *splashState {
 	return &splashState{
 		shutdown: true,
-		created:  time.Now(),
 		sfx:      sfx,
 		stopCh:   make(chan struct{}),
 	}
@@ -375,9 +372,11 @@ func (s *splashState) Update() bool {
 		default:
 			sfx, ready = s.sfx, true
 		}
-		// A broken or missing audio server must not pin the splash on its idle
-		// frame: after the wait, the animation starts silently instead.
-		if !ready && time.Since(s.created) < bootSplashAudioWait {
+		// Wait while the audio warm-up is still running: its retry loop owns
+		// the deadline, and it reports done when it finished either way. A
+		// broken audio server then starts the animation silently instead of
+		// pinning the splash on its idle frame.
+		if !ready {
 			return false
 		}
 		s.mu.Lock()
@@ -1608,10 +1607,6 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 // the SoC, so without this the handheld would boot its whole OS just to charge —
 // and would stay powered (and warm) all night on the charger.
 const chargingScreenTimeout = 5 * time.Second
-
-// bootSplashAudioWait bounds how long the boot animation waits for the audio
-// device before starting without its chime.
-const bootSplashAudioWait = 2500 * time.Millisecond
 
 // runChargingScreen draws the charger-idle screen and waits for the power key.
 // It runs from the initramfs, before OpenRC and the launcher exist, and returns

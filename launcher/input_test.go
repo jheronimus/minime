@@ -391,3 +391,37 @@ func TestVolumeRepeat(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+// TestVolumeChordAcrossNodes covers the handheld's split evdev topology: the
+// volume rocker is its own node, so Menu+Volume must still form the brightness
+// chord and Menu's release must not open the menu afterwards.
+func TestVolumeChordAcrossNodes(t *testing.T) {
+	input := NewInputService(nil)
+	defer func() { _ = input.Close() }()
+
+	gamepad := &inputNode{path: "/dev/input/event2", scheme: SchemeAnbernic, stop: make(chan struct{})}
+	volume := &inputNode{path: "/dev/input/event3", scheme: SchemeAnbernic, stop: make(chan struct{})}
+	input.mu.Lock()
+	input.nodes[gamepad.path] = gamepad
+	input.nodes[volume.path] = volume
+	input.mu.Unlock()
+
+	// Menu held on the gamepad node, volume pressed on the rocker node.
+	input.processNodeEvent(gamepad, evKeyPress(keyMenu))
+	input.processNodeEvent(volume, evKeyPress(keyVolumeUp))
+	input.processNodeEvent(volume, evKeyRelease(keyVolumeUp))
+	input.processNodeEvent(gamepad, evKeyRelease(keyMenu))
+
+	got := drainShortcuts(input)
+	if len(got) != 1 || got[0] != ShortcutBrightnessUp {
+		t.Fatalf("Menu+Volume across nodes = %v, want [ShortcutBrightnessUp] and no ShortcutMenu", got)
+	}
+
+	// Standalone volume on the rocker node still reports volume.
+	input.processNodeEvent(volume, evKeyPress(keyVolumeDown))
+	input.processNodeEvent(volume, evKeyRelease(keyVolumeDown))
+	got = drainShortcuts(input)
+	if len(got) != 1 || got[0] != ShortcutVolumeDown {
+		t.Fatalf("standalone volume = %v, want [ShortcutVolumeDown]", got)
+	}
+}

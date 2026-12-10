@@ -718,6 +718,20 @@ func (b *Browser) rescan() {
 	}
 }
 
+// SeedInput re-arms the button state after another screen (the in-game menu, a
+// game session) hands control back, so buttons held through the handoff do not
+// register as presses — or, on release, as launches — in the browser.
+func (b *Browser) SeedInput() {
+	var mask uint32
+	if b.input != nil {
+		mask = b.input.RawState()
+	}
+	b.mu.Lock()
+	b.repeater.reset(mask)
+	b.aHeld = false
+	b.mu.Unlock()
+}
+
 // SetHDMIMode switches between the handheld carousel and the TV grid.
 func (b *Browser) SetHDMIMode(on bool) {
 	b.mu.Lock()

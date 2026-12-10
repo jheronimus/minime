@@ -270,24 +270,36 @@ func (a *Audio) volumeWorker() {
 			if a.codecMuted.Load() {
 				continue
 			}
-			if v > 0 {
-				_ = exec.Command("amixer", "-q", "sset", a.mixerControl, strconv.Itoa(v)+"%", "unmute").Run()
-				_ = exec.Command("amixer", "-q", "sset", "DAC", "unmute").Run()
-				_ = exec.Command("amixer", "-q", "sset", "Speaker", "unmute").Run()
-				continue
-			}
-			// Zero means silence, not merely a muted main control: the codec
-			// path can still pass audio through DAC and Speaker at their last
-			// gain, which is the audible residue at level 0. Drive every stage
-			// down and switch it off.
-			_ = exec.Command("amixer", "-q", "sset", a.mixerControl, "0%").Run()
-			_ = exec.Command("amixer", "-q", "sset", a.mixerControl, "mute").Run()
-			_ = exec.Command("amixer", "-q", "sset", "DAC", "0%").Run()
-			_ = exec.Command("amixer", "-q", "sset", "DAC", "mute").Run()
-			_ = exec.Command("amixer", "-q", "sset", "Speaker", "mute").Run()
-			_ = exec.Command("amixer", "-q", "sset", "Speaker Amp", "mute").Run()
+			a.applyMixerVolume(v)
 		}
 	}
+}
+
+// applyMixerVolume applies one level to the audible output. PipeWire owns the
+// hardware volume while its Pulse server is up — the raw mixer controls it
+// exposes either do not track the sink or are overwritten — so the sink gets
+// the level first; the raw mixer writes stay as the fallback for setups
+// without the Pulse compatibility layer.
+func (a *Audio) applyMixerVolume(v int) {
+	if v > 0 {
+		_ = exec.Command("pactl", "set-sink-mute", "@DEFAULT_SINK@", "0").Run()
+		_ = exec.Command("pactl", "set-sink-volume", "@DEFAULT_SINK@", strconv.Itoa(v)+"%").Run()
+		_ = exec.Command("amixer", "-q", "sset", a.mixerControl, strconv.Itoa(v)+"%", "unmute").Run()
+		_ = exec.Command("amixer", "-q", "sset", "DAC", "unmute").Run()
+		_ = exec.Command("amixer", "-q", "sset", "Speaker", "unmute").Run()
+		return
+	}
+	// Zero means silence, not merely a muted main control: the codec path can
+	// still pass audio through DAC and Speaker at their last gain, which is
+	// the audible residue at level 0. Drive every stage down and switch it
+	// off.
+	_ = exec.Command("pactl", "set-sink-mute", "@DEFAULT_SINK@", "1").Run()
+	_ = exec.Command("amixer", "-q", "sset", a.mixerControl, "0%").Run()
+	_ = exec.Command("amixer", "-q", "sset", a.mixerControl, "mute").Run()
+	_ = exec.Command("amixer", "-q", "sset", "DAC", "0%").Run()
+	_ = exec.Command("amixer", "-q", "sset", "DAC", "mute").Run()
+	_ = exec.Command("amixer", "-q", "sset", "Speaker", "mute").Run()
+	_ = exec.Command("amixer", "-q", "sset", "Speaker Amp", "mute").Run()
 }
 
 // VolumeLevel reports the volume on the 0-10 scale the menus use.
@@ -311,7 +323,9 @@ func (a *Audio) AdjustVolume(increase bool) {
 
 // probeAudioMixer discovers the mixer control via amixer. The card layout
 // differs between the supported SoCs (Line Out on H700, Master on RK3566), so
-// try the known controls in order rather than pinning one per board.
+// try the known controls in order rather than pinning one per board. The
+// audible level comes from the Pulse sink when it is up; the raw control's
+// percentage is the fallback.
 func (a *Audio) probeAudioMixer() {
 	if out, err := exec.Command("amixer", "scontrols").Output(); err == nil {
 		str := string(out)
@@ -322,19 +336,45 @@ func (a *Audio) probeAudioMixer() {
 			}
 		}
 	}
+	if v, ok := pulseSinkVolume(); ok {
+		a.mu.Lock()
+		a.volume = v
+		a.mu.Unlock()
+		return
+	}
 	if a.mixerControl != "" {
 		if out, err := exec.Command("amixer", "sget", a.mixerControl).Output(); err == nil {
-			_, rest, ok := strings.Cut(string(out), "[")
-			pct, _, found := strings.Cut(rest, "%]")
-			if ok && found {
-				if val, err := strconv.Atoi(strings.TrimSpace(pct)); err == nil {
-					a.mu.Lock()
-					a.volume = val
-					a.mu.Unlock()
-				}
+			if v, ok := parseAmixerPercent(string(out)); ok {
+				a.mu.Lock()
+				a.volume = v
+				a.mu.Unlock()
 			}
 		}
 	}
+}
+
+// pulseSinkVolume reports the default sink's volume percentage, or ok=false
+// when the Pulse server is unreachable.
+func pulseSinkVolume() (int, bool) {
+	out, err := exec.Command("pactl", "get-sink-volume", "@DEFAULT_SINK@").Output()
+	if err != nil {
+		return 0, false
+	}
+	return parseAmixerPercent(string(out))
+}
+
+// parseAmixerPercent reads the leading "[NN%]" of an amixer/pactl volume line.
+func parseAmixerPercent(out string) (int, bool) {
+	_, rest, ok := strings.Cut(out, "[")
+	pct, _, found := strings.Cut(rest, "%]")
+	if !ok || !found {
+		return 0, false
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(pct))
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 // unmuteCodecOutputs switches the codec's output stages on after the audio
