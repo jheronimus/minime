@@ -464,7 +464,7 @@ func (a *app) initServices() {
 	browser := NewBrowser(a.cards.RomDirs()[0], input)
 	browser.SetRoots(a.cards.RomDirs())
 	browser.SetSounds(sfx)
-	scraper := NewScraper(a.settings, wifi, a.cards.RomDirs()[0], browser.library, browser.InvalidateArt, browser.SetStatus)
+	scraper := NewScraper(a.settings, wifi, a.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
 	browser.SetScraper(scraper)
 
 	menu := NewMenu(audioSvc, input, wifi, bt)
