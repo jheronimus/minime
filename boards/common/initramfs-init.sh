@@ -279,11 +279,14 @@ log_card "[INITRAMFS] Initialized persistent logging on $CARD_DEV"
 
 # Plugging in a charger powers the SoC on. When the PMIC says that is why the
 # device started, show the charging screen instead of the launcher: pressing
-# POWER continues the boot, and without it the screen dims and the device stays
-# in the initramfs while the charger is connected, powering off only once the
-# cable has been out for a moment. The check runs before the data card, the
-# DDR3 swap and the first-boot probe so a charger start never triggers a reboot
-# of its own.
+# POWER continues the boot, and without it the device returns to the off state
+# once the message has been up long enough to read. Keeping it off while it
+# charges is deliberate: a device left on the charger all night should not stay
+# powered and warm. Note that the AXP717 only starts the SoC from a VBUS
+# insertion when it was powered off with the cable out, so a replug after this
+# power-off needs the POWER key. The check runs before the data card, the DDR3
+# swap and the first-boot probe so a charger start never triggers a reboot of
+# its own.
 #
 # A warm reboot does not clear the PMIC's power-on register (the RK817 keeps
 # it across PSCI resets), so a charger start that POWER already released is
@@ -302,10 +305,9 @@ fi
 if [ "$CHARGER_BOOT" -eq 1 ] && [ ! -f "$CHARGER_SESSION" ]; then
     log_card "[INITRAMFS] Powered on by charger, blocking boot"
     if mount_system /mnt/sdcard/.minime/system && stage_boot_ui; then
-        # Exit codes: 0 boots on, 1 means the charger is gone (or the screen
-        # timed out with no USB supply to watch). Anything else means the
-        # screen could not run at all, and booting normally is safer than
-        # powering off a device whose UI just failed.
+        # Exit codes: 0 boots on, 1 means the message timed out. Anything else
+        # means the screen could not run at all, and booting normally is safer
+        # than powering off a device whose UI just failed.
         # Keep the screen's boot-profile lines on the card: if a charger
         # start shows no picture, the log says whether the DRM display was
         # opened and a frame presented at all.
