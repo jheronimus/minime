@@ -21,8 +21,8 @@ import (
 )
 
 // main boots the launcher in a fixed order: CLI commands, process/runtime
-// setup, platform (display, battery, mixer), audio, then the launcher services
-// behind the boot splash, and finally the Ebiten loop.
+// setup, settings, audio warm-up, card probe, the domain loops behind the
+// boot splash, and finally the Ebiten loop.
 func main() {
 	opts, handled, code := HandleCLI(os.Args[1:])
 	if handled {
@@ -862,13 +862,6 @@ func (a *app) runDispatched() {
 	}
 }
 
-// checkLowBattery holds the frame while the power domain's low-battery
-// countdown runs, so nothing overwrites its message or races the session save
-// before the power-off request fires.
-func (a *app) checkLowBattery() bool {
-	return a.power.ShuttingDown()
-}
-
 // gameplayActive reports whether in-game shortcuts should act: a session is
 // running and the menu is not covering it.
 func (a *app) gameplayActive() bool {
@@ -903,7 +896,10 @@ func (a *app) update() error {
 		return ebiten.Termination
 	}
 
-	if a.checkLowBattery() {
+	// The power domain's low-battery countdown holds the frame, so nothing
+	// overwrites its message or races the session save before the power-off
+	// request fires.
+	if a.power.ShuttingDown() {
 		return nil
 	}
 
@@ -1101,16 +1097,14 @@ func (a *app) updateDialog() {
 // launcher chrome.
 func (a *app) drawLauncherChrome(screen *ebiten.Image) {
 	var s StatusBar
-	if a.menu != nil {
-		if a.menu.wifi != nil {
-			s.WiFi = a.menu.wifi.State().ConnectedSSID != ""
-		}
-		if a.menu.bt != nil {
-			for _, d := range a.menu.bt.State().Devices {
-				if d.Connected {
-					s.Bluetooth = true
-					break
-				}
+	if a.wifi != nil {
+		s.WiFi = a.wifi.State().ConnectedSSID != ""
+	}
+	if a.bt != nil {
+		for _, d := range a.bt.State().Devices {
+			if d.Connected {
+				s.Bluetooth = true
+				break
 			}
 		}
 	}

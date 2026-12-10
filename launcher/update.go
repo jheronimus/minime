@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -385,4 +386,105 @@ func (e *extractReader) Read(buf []byte) (int, error) {
 		}
 	}
 	return n, err
+}
+
+// Updater owns the interactive OTA flow's state: the pending release found by
+// a check and the live install progress. The background workers run here; the
+// menu's update pages only render this state and forward button presses.
+// Hooks are wired once by the menu: setStatus reports check outcomes, setBusy
+// gates menu navigation, onMain marshals navigation onto the UI goroutine.
+type Updater struct {
+	mu       sync.Mutex
+	pending  *Update
+	progress UpdateProgress
+
+	onMain    func(fn func())
+	setStatus func(string)
+	setBusy   func(bool)
+}
+
+func NewUpdater(onMain func(fn func()), setStatus func(string), setBusy func(bool)) *Updater {
+	return &Updater{onMain: onMain, setStatus: setStatus, setBusy: setBusy}
+}
+
+// Check looks up the testing release in the background. A failed or
+// up-to-date check reports through status; an available release is stored as
+// pending and navigate runs on the UI goroutine to open the confirm page.
+func (u *Updater) Check(navigate func()) {
+	u.setStatus("Checking for testing release...")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		update, err := CheckUpdates(ctx, appRoot())
+		u.setBusy(false)
+		if err != nil {
+			u.setStatus("Update check failed: " + err.Error())
+			return
+		}
+		if !update.Available {
+			u.setStatus("Already up to date")
+			return
+		}
+		u.mu.Lock()
+		u.pending = &update
+		u.mu.Unlock()
+		u.onMain(func() {
+			u.setStatus("")
+			navigate()
+		})
+	}()
+}
+
+// Pending returns the available release, nil when the check found none.
+func (u *Updater) Pending() *Update {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.pending == nil || !u.pending.Available {
+		return nil
+	}
+	update := *u.pending
+	return &update
+}
+
+// Progress returns the live install progress.
+func (u *Updater) Progress() UpdateProgress {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.progress
+}
+
+// Apply installs the pending release in the background, streaming progress.
+// start runs synchronously so the caller can switch to the progress page; a
+// failed install reports through fail on the UI goroutine; a successful one
+// ends in reboot.
+func (u *Updater) Apply(start func(), fail func(error), reboot func()) {
+	u.mu.Lock()
+	pending := u.pending
+	u.progress = UpdateProgress{Phase: "download", Message: "Starting update...", Percent: -1}
+	u.mu.Unlock()
+	if pending == nil {
+		return
+	}
+	go func() {
+		err := ApplyUpdate(context.Background(), appRoot(), *pending, func(p UpdateProgress) {
+			u.mu.Lock()
+			u.progress = p
+			u.mu.Unlock()
+		})
+		u.setBusy(false)
+		if err != nil {
+			u.mu.Lock()
+			u.progress = UpdateProgress{}
+			u.mu.Unlock()
+			u.onMain(func() { fail(err) })
+			return
+		}
+		u.mu.Lock()
+		u.progress = UpdateProgress{Phase: "reboot", Message: "Rebooting now", Percent: -1}
+		u.mu.Unlock()
+		reboot()
+	}()
+	if start != nil {
+		start()
+	}
 }

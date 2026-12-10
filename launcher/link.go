@@ -1225,3 +1225,62 @@ func (d *dbusLoop) run(refresh func()) {
 		}
 	}
 }
+
+// --- Wi-Fi page policy ---
+
+// WiFiScanPolicy paces the Wi-Fi page's background scans: they start 5s apart
+// and double up to 30s while the page idles, resetting whenever the user
+// interacts so a fresh list appears quickly again.
+type WiFiScanPolicy struct {
+	interval time.Duration
+	last     time.Time
+}
+
+// Reset returns the cadence to its fastest step with no scan scheduled; call
+// it on user interaction and power toggles.
+func (p *WiFiScanPolicy) Reset() {
+	p.interval = 5 * time.Second
+	p.last = time.Time{}
+}
+
+// Kick schedules the next scan a full interval out; call it right after
+// issuing the entry scan on page open or a power toggle.
+func (p *WiFiScanPolicy) Kick() { p.last = time.Now() }
+
+// Tick fires a background scan when the current interval has elapsed and the
+// radio is idle. Call it once per UI frame while the Wi-Fi page is open.
+func (p *WiFiScanPolicy) Tick(w WiFiBackend) {
+	if w == nil {
+		return
+	}
+	st := w.State()
+	if !st.Available || !st.Powered || st.Scanning || st.ConnectingPath != "" {
+		return
+	}
+	if p.interval <= 0 {
+		p.interval = 5 * time.Second
+	}
+	if time.Since(p.last) >= p.interval {
+		p.last = time.Now()
+		p.interval = min(30*time.Second, p.interval*2)
+		w.ScanAsync()
+	}
+}
+
+// ConnectNetwork joins net and reconciles after a failed attempt: a wrong
+// passphrase is reported through onWrongPass, and a stale or unavailable
+// network is dropped and followed by a refresh scan. It blocks; run it on a
+// goroutine.
+func ConnectNetwork(w WiFiBackend, net WiFiNetwork, passphrase string, onWrongPass func()) {
+	err := w.Connect(net, passphrase)
+	if err == nil {
+		return
+	}
+	if errors.Is(err, ErrWrongPassphrase) {
+		onWrongPass()
+		return
+	}
+	// Silently drop stale/unavailable network and refresh scan.
+	w.DropNetwork(net.Path)
+	_ = w.Scan()
+}

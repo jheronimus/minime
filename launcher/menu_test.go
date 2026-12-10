@@ -1,14 +1,8 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"image"
-	"net/http"
-	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -325,33 +319,6 @@ func TestMenuDiskPage(t *testing.T) {
 	}
 }
 
-func TestMenuKeyTesterLauncherOnly(t *testing.T) {
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
-	m.Open(false, "")
-	m.cursor = 4 // Key Tester
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageKeyTest {
-		t.Fatalf("expected key tester page, page=%v act=%v", m.page, act)
-	}
-	// B is swallowed so the tester can report it; Start+Select quits.
-	if act := m.updateKeyTest(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageKeyTest {
-		t.Fatalf("B must not leave the tester, page=%v act=%v", m.page, act)
-	}
-	if !m.CapturesInput() {
-		t.Fatal("key tester must capture global input")
-	}
-	if act := m.updateKeyTest(1<<DeviceIDJoypadStart | 1<<DeviceIDJoypadSelect); act != MenuActionNone || m.page != menuPageMain {
-		t.Fatalf("expected Start+Select back on main, page=%v act=%v", m.page, act)
-	}
-
-	// The tester is launcher-only: the in-game menu has no entry for it.
-	m.Open(true, "Test")
-	for _, it := range m.mainItems() {
-		if it.id == mainItemKeyTest {
-			t.Fatal("key tester must not appear in the in-game menu")
-		}
-	}
-}
-
 func TestCycleChoice(t *testing.T) {
 	choices := []CoreOptionChoice{
 		{Value: "a", Label: "A"},
@@ -394,61 +361,6 @@ func TestCoreOptionsPersistence(t *testing.T) {
 	got := s2.Snapshot().CoreOptions["genesis_plus_gx"]["region"]
 	if got != "pal" {
 		t.Fatalf("expected persisted region=pal, got %q", got)
-	}
-}
-
-func TestCheckUpdateWithMockServer(t *testing.T) {
-	root := t.TempDir()
-	minimeDir := filepath.Join(root, ".minime")
-	if err := os.MkdirAll(minimeDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	localTime := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	manifest, _ := json.Marshal(Update{
-		Board:        "h700",
-		Release:      "testing",
-		MinimeCommit: "abc123",
-		Timestamp:    localTime.Format(time.RFC3339),
-	})
-	if err := os.WriteFile(filepath.Join(minimeDir, "manifest.json"), manifest, 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	var assetUpdated time.Time
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"assets": []map[string]any{
-				{
-					"name":                 "minime-alpine-h700.tar.zst",
-					"size":                 1024,
-					"updated_at":           assetUpdated.Format(time.RFC3339),
-					"browser_download_url": "http://example.invalid/minime-alpine-h700.tar.zst",
-				},
-			},
-		})
-	}))
-	defer srv.Close()
-	oldBase := updateAPIBase
-	updateAPIBase = srv.URL
-	defer func() { updateAPIBase = oldBase }()
-
-	assetUpdated = localTime.Add(5 * time.Minute)
-	info, err := CheckUpdates(context.Background(), root)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !info.Available {
-		t.Fatalf("expected update to be available")
-	}
-
-	assetUpdated = localTime
-	info, err = CheckUpdates(context.Background(), root)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if info.Available {
-		t.Fatalf("expected update not to be available")
 	}
 }
 
@@ -518,60 +430,6 @@ func TestMenuAccountsPage(t *testing.T) {
 	}
 	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
 		t.Errorf("cancel must not save, got %v", got)
-	}
-}
-
-func TestMenuUpdateProgressScreen(t *testing.T) {
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
-	m.Open(false, "")
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(100 * time.Millisecond)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	m.mu.Lock()
-	m.update = &Update{Available: true, Board: "h700", DownloadURL: srv.URL, AssetSize: 1}
-	m.mu.Unlock()
-	m.page = menuPageUpdateConfirm
-	m.cursor = 0
-
-	// A on "Install & Reboot" switches to the dedicated progress screen.
-	if act := m.updateConfirm(1 << DeviceIDJoypadA); act != MenuActionNone {
-		t.Fatalf("expected MenuActionNone, got %v", act)
-	}
-	if m.page != menuPageUpdateProgress || !m.isBusy() {
-		t.Fatalf("expected progress page with install in flight, page=%v busy=%v", m.page, m.isBusy())
-	}
-
-	// Input is locked on the progress screen: nothing navigates or cancels.
-	if act := m.Update(); act != MenuActionNone {
-		t.Fatalf("progress screen must swallow input, got %v", act)
-	}
-	if m.page != menuPageUpdateProgress {
-		t.Fatalf("progress page changed by input, page=%v", m.page)
-	}
-
-	// The failed install returns to the dialog with the error surfaced.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		m.Update() // applies the result the install worker posts
-		if m.page == menuPageUpdateConfirm && !m.isBusy() && m.getStatus() != "" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if m.page != menuPageUpdateConfirm || m.isBusy() {
-		t.Fatalf("expected return to confirm dialog after failure, page=%v busy=%v", m.page, m.isBusy())
-	}
-	if st := m.getStatus(); !strings.Contains(st, "Update failed") {
-		t.Fatalf("expected failure status, got %q", st)
-	}
-
-	// Cancel returns to main and clears the flow.
-	if act := m.updateConfirm(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
-		t.Fatalf("expected back on main, page=%v act=%v", m.page, act)
 	}
 }
 

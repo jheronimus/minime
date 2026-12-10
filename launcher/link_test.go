@@ -4,7 +4,9 @@ package main
 
 import (
 	"reflect"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestWiFiNotice(t *testing.T) {
@@ -112,5 +114,61 @@ func TestBluezPublishDeviceDiff(t *testing.T) {
 	}
 	if !reflect.DeepEqual(c.prevConnected, []BluetoothDevice{{Address: "aa", Name: "Pad", Kind: BTKindGamepad, Connected: true}}) {
 		t.Fatalf("prevConnected not updated: %+v", c.prevConnected)
+	}
+}
+
+// scanCountWiFi counts background scans issued by the page policy.
+type scanCountWiFi struct {
+	*stubWiFi
+	scans atomic.Int64
+}
+
+func (s *scanCountWiFi) ScanAsync() { s.scans.Add(1) }
+
+func TestWiFiScanPolicy(t *testing.T) {
+	w := &scanCountWiFi{stubWiFi: newStubWiFi()}
+
+	// A nil backend never scans.
+	var p WiFiScanPolicy
+	p.Tick(nil)
+
+	// The first tick scans immediately and arms the next interval.
+	p.Reset()
+	p.Tick(w)
+	if w.scans.Load() != 1 {
+		t.Fatalf("first tick scans = %d, want 1", w.scans.Load())
+	}
+
+	// A tick inside the interval is throttled.
+	p.Tick(w)
+	if w.scans.Load() != 1 {
+		t.Fatalf("throttled tick scans = %d, want 1", w.scans.Load())
+	}
+
+	// After the interval elapses the next tick scans and doubles the interval
+	// again (5s -> 10s on the first scan, 10s -> 20s here).
+	p.last = time.Now().Add(-11 * time.Second)
+	p.Tick(w)
+	if w.scans.Load() != 2 || p.interval != 20*time.Second {
+		t.Fatalf("second scan: scans=%d interval=%v, want 2/20s", w.scans.Load(), p.interval)
+	}
+
+	// The backoff caps at 30s.
+	for range 5 {
+		p.last = time.Now().Add(-time.Hour)
+		p.Tick(w)
+	}
+	if p.interval != 30*time.Second {
+		t.Fatalf("backoff cap interval = %v, want 30s", p.interval)
+	}
+
+	// A radio that is busy scanning or connecting never scans.
+	w.mu.Lock()
+	w.state.Scanning = true
+	w.mu.Unlock()
+	p.last = time.Now().Add(-time.Hour)
+	p.Tick(w)
+	if w.scans.Load() != 7 {
+		t.Fatalf("scanning radio scans = %d, want 7", w.scans.Load())
 	}
 }

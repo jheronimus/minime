@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"image"
 	"strings"
@@ -90,16 +88,16 @@ type Menu struct {
 	// Transient stub notices drawn over the card.
 	osd osd
 
-	// Wi-Fi adaptive background scan backoff while Wi-Fi page is open
-	scanInterval time.Duration
-	lastScanTrig time.Time
+	// wifiScan paces the Wi-Fi page's background scans (policy in link.go).
+	wifiScan WiFiScanPolicy
 
-	// Async status / update state
-	mu         sync.Mutex
-	status     string
-	busy       bool
-	update     *Update        // OTA check result shared with the -update CLI
-	upProgress UpdateProgress // live OTA progress while installing
+	// Async status state
+	mu     sync.Mutex
+	status string
+	busy   bool
+
+	// upd owns the interactive OTA flow; the update pages render it.
+	upd *Updater
 
 	// dispatch hands results from background workers to the Update goroutine,
 	// the only writer of navigation state (page, cursor, OSK request).
@@ -220,14 +218,15 @@ type oskRequest struct {
 
 // NewMenu constructs the unified menu controller.
 func NewMenu(audio *Audio, input *InputService, wifi WiFiBackend, bt BluetoothBackend) *Menu {
-	return &Menu{
-		audio:        audio,
-		input:        input,
-		wifi:         wifi,
-		bt:           bt,
-		scanInterval: 5 * time.Second,
-		dispatch:     make(chan func(), 16),
+	m := &Menu{
+		audio:    audio,
+		input:    input,
+		wifi:     wifi,
+		bt:       bt,
+		dispatch: make(chan func(), 16),
 	}
+	m.upd = NewUpdater(m.onMain, m.setStatus, m.setBusy)
+	return m
 }
 
 // IsOpen reports whether the menu is currently active.
@@ -318,22 +317,6 @@ func (m *Menu) setBusy(b bool) {
 	m.mu.Unlock()
 }
 
-func (m *Menu) getPendingUpdate() *Update {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.update == nil || !m.update.Available {
-		return nil
-	}
-	update := *m.update
-	return &update
-}
-
-func (m *Menu) getUpProgress() UpdateProgress {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.upProgress
-}
-
 func (m *Menu) currentMask() uint32 {
 	if m.input == nil {
 		return 0
@@ -399,7 +382,7 @@ func (m *Menu) Update() MenuAction {
 	}
 
 	if m.page == menuPageWiFi {
-		m.tickWiFiScan()
+		m.wifiScan.Tick(m.wifi)
 	}
 
 	pressed := m.pollButtons()
@@ -485,7 +468,7 @@ func (m *Menu) mainItems() []mainItem {
 
 	themeVal := interfaceThemes[themeIndexByName(m.settingTheme())].name
 	updateVal := "Check for updates"
-	if m.getPendingUpdate() != nil {
+	if m.upd.Pending() != nil {
 		updateVal = "Update ready to install"
 	}
 	items := []mainItem{
@@ -664,84 +647,6 @@ func (m *Menu) drawInterface(screen *ebiten.Image, w, h int) {
 	content := m.drawScreen(screen, w, h)
 	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Theme", Value: themeVal, Stepper: true, Selected: m.cursor == 0, OnScrim: true})
 	drawRow(screen, rowRect(content, 1), RowOptions{Label: "Interface Sounds", Value: soundsVal, Stepper: true, Selected: m.cursor == 1, OnScrim: true})
-}
-
-// --- Key Tester ---
-
-// testKey is one keycap on the Key Tester page.
-type testKey struct {
-	label string
-	bit   uint32
-}
-
-// testGroups mirrors MinUI's minput layout: every physical button grouped by
-// where it sits on the handheld. Pressed state comes from the same raw mask
-// the input service dispatches shortcuts from. L3/R3 only appear when the
-// board actually has clickable sticks.
-func (m *Menu) testGroups() []struct {
-	label string
-	keys  []testKey
-} {
-	groups := []struct {
-		label string
-		keys  []testKey
-	}{
-		{"Left", []testKey{{"L1", 1 << DeviceIDJoypadL}, {"L2", 1 << DeviceIDJoypadL2}}},
-		{"Right", []testKey{{"R1", 1 << DeviceIDJoypadR}, {"R2", 1 << DeviceIDJoypadR2}}},
-		// The font has no arrow glyphs, so drawKeyCap renders these as icons.
-		{"D-pad", []testKey{{"▲", 1 << DeviceIDJoypadUp}, {"▼", 1 << DeviceIDJoypadDown}, {"◀", 1 << DeviceIDJoypadLeft}, {"▶", 1 << DeviceIDJoypadRight}}},
-		{"Face", []testKey{{"X", 1 << DeviceIDJoypadX}, {"B", 1 << DeviceIDJoypadB}, {"Y", 1 << DeviceIDJoypadY}, {"A", 1 << DeviceIDJoypadA}}},
-		{"Volume", []testKey{{"VOL-", 1 << ActionVolumeDown}, {"VOL+", 1 << ActionVolumeUp}}},
-		{"System", []testKey{{"MENU", 1 << ActionMenu}}},
-		{"Meta", []testKey{{"SELECT", 1 << DeviceIDJoypadSelect}, {"START", 1 << DeviceIDJoypadStart}}},
-	}
-	if m.input != nil && m.input.HasSticks() {
-		groups = append(groups, struct {
-			label string
-			keys  []testKey
-		}{"Sticks", []testKey{{"L3", 1 << DeviceIDJoypadL3}, {"R3", 1 << DeviceIDJoypadR3}}})
-	}
-	return groups
-}
-
-const testRowH = 34
-
-// enterKeyTest opens the button tester, which exists only in launcher mode.
-// While it is open the app stops dispatching global shortcuts, so system keys
-// such as B or MENU cannot leave the launcher behind the tester's back.
-func (m *Menu) enterKeyTest() {
-	m.enterPage(menuPageKeyTest)
-}
-
-// CapturesInput reports whether the open page swallows global shortcut input.
-func (m *Menu) CapturesInput() bool {
-	return m.open && m.page == menuPageKeyTest
-}
-
-func (m *Menu) updateKeyTest(pressed uint32) MenuAction {
-	// Start+Select is the only way out; B and every other system chord are
-	// deliberately ignored so the tester can report them.
-	if pressed&(1<<DeviceIDJoypadStart) != 0 && pressed&(1<<DeviceIDJoypadSelect) != 0 {
-		m.backToParent()
-	}
-	return MenuActionNone
-}
-
-func (m *Menu) drawKeyTest(screen *ebiten.Image, w, h int) {
-	content := m.drawScreen(screen, w, h)
-	raw := m.currentMask()
-	for i, g := range m.testGroups() {
-		r := image.Rect(content.Min.X, content.Min.Y+i*testRowH, content.Max.X, content.Min.Y+(i+1)*testRowH)
-		drawText(screen, g.label, float64(r.Min.X+16), float64(vcenterY(r.Min.Y, r.Dy(), textSmall, weightRegular)),
-			TextOptions{Size: textSmall, Color: theme.menuTextMuted})
-		x := r.Min.X + 150
-		y := r.Min.Y + (r.Dy()-30)/2
-		for _, k := range g.keys {
-			kw := keyCapWidth(k.label)
-			drawKeyCap(screen, image.Rect(x, y, x+kw, y+30), k.label, raw&k.bit != 0)
-			x += kw + 8
-		}
-	}
 }
 
 // showStub raises the "Not implemented yet" toast for a placeholder feature.
@@ -1140,25 +1045,9 @@ func (m *Menu) drawAccounts(screen *ebiten.Image, w, h int) {
 
 func (m *Menu) enterWiFi() {
 	m.enterPage(menuPageWiFi)
-	m.scanInterval = 5 * time.Second
-	m.lastScanTrig = time.Time{}
+	m.wifiScan.Reset()
 	if m.wifi != nil && m.wifi.State().Powered {
-		m.lastScanTrig = time.Now()
-		m.wifi.ScanAsync()
-	}
-}
-
-func (m *Menu) tickWiFiScan() {
-	if m.wifi == nil {
-		return
-	}
-	st := m.wifi.State()
-	if !st.Available || !st.Powered || st.Scanning || st.ConnectingPath != "" {
-		return
-	}
-	if time.Since(m.lastScanTrig) >= m.scanInterval {
-		m.lastScanTrig = time.Now()
-		m.scanInterval = min(30*time.Second, m.scanInterval*2)
+		m.wifiScan.Kick()
 		m.wifi.ScanAsync()
 	}
 }
@@ -1181,14 +1070,14 @@ func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 
 	if moved := moveCursor(m.cursor, pressed, totalRows, DeviceIDJoypadUp, DeviceIDJoypadDown); moved != m.cursor {
 		m.cursor = moved
-		m.scanInterval = 5 * time.Second // moved off the idle window: rescan soon
+		m.wifiScan.Reset() // moved off the idle window: rescan soon
 	}
 
 	if m.cursor == 0 {
 		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
 			target := !st.Powered
-			m.scanInterval = 5 * time.Second
-			m.lastScanTrig = time.Now()
+			m.wifiScan.Reset()
+			m.wifiScan.Kick()
 			m.persistWiFiEnabled(target)
 			m.wifi.SetPoweredAsync(target)
 		}
@@ -1224,21 +1113,11 @@ func (m *Menu) wifiOSK(net WiFiNetwork, status string) oskRequest {
 
 func (m *Menu) connectWiFi(net WiFiNetwork, passphrase string) {
 	m.setStatus("")
-	go func() {
-		err := m.wifi.Connect(net, passphrase)
-		if err == nil {
-			return
-		}
-		if errors.Is(err, ErrWrongPassphrase) {
-			m.onMain(func() {
-				m.openOSK(m.wifiOSK(net, "Wrong passphrase"))
-			})
-			return
-		}
-		// Silently drop stale/unavailable network and refresh scan.
-		m.wifi.DropNetwork(net.Path)
-		_ = m.wifi.Scan()
-	}()
+	go ConnectNetwork(m.wifi, net, passphrase, func() {
+		m.onMain(func() {
+			m.openOSK(m.wifiOSK(net, "Wrong passphrase"))
+		})
+	})
 }
 
 func (m *Menu) enterBT() {
@@ -1335,29 +1214,10 @@ func (m *Menu) submitOSK() {
 
 func (m *Menu) startUpdateCheck() {
 	m.setBusy(true)
-	m.setStatus("Checking for testing release...")
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		update, err := CheckUpdates(ctx, appRoot())
-		m.setBusy(false)
-		if err != nil {
-			m.setStatus("Update check failed: " + err.Error())
-			return
-		}
-		if !update.Available {
-			m.setStatus("Already up to date")
-			return
-		}
-		m.mu.Lock()
-		m.update = &update
-		m.mu.Unlock()
-		m.onMain(func() {
-			m.setStatus("")
-			m.cursor = 0
-			m.page = menuPageUpdateConfirm
-		})
-	}()
+	m.upd.Check(func() {
+		m.cursor = 0
+		m.page = menuPageUpdateConfirm
+	})
 }
 
 func (m *Menu) updateConfirm(pressed uint32) MenuAction {
@@ -1376,44 +1236,26 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 			m.backToParent()
 			return MenuActionNone
 		}
-		update := m.getPendingUpdate()
-		if update == nil {
+		if m.upd.Pending() == nil {
 			m.backToParent()
 			return MenuActionNone
 		}
 		m.setBusy(true)
-		m.mu.Lock()
-		m.upProgress = UpdateProgress{Phase: "download", Message: "Starting update...", Percent: -1}
-		m.mu.Unlock()
-		m.page = menuPageUpdateProgress
-		go func() {
-			err := ApplyUpdate(context.Background(), appRoot(), *update, func(p UpdateProgress) {
-				m.mu.Lock()
-				m.upProgress = p
-				m.mu.Unlock()
-			})
-			m.setBusy(false)
-			if err != nil {
-				m.mu.Lock()
-				m.upProgress = UpdateProgress{}
-				m.mu.Unlock()
-				m.onMain(func() {
-					m.page = menuPageUpdateConfirm
-					m.cursor = 0
-					m.setStatus("Update failed: " + err.Error())
-				})
-				return
-			}
-			m.mu.Lock()
-			m.upProgress = UpdateProgress{Phase: "reboot", Message: "Rebooting now", Percent: -1}
-			m.mu.Unlock()
-			switch {
-			case m.onRestart != nil:
-				m.onRestart()
-			default:
-				rebootDevice()
-			}
-		}()
+		m.upd.Apply(
+			func() { m.page = menuPageUpdateProgress },
+			func(err error) {
+				m.page = menuPageUpdateConfirm
+				m.cursor = 0
+				m.setStatus("Update failed: " + err.Error())
+			},
+			func() {
+				if m.onRestart != nil {
+					m.onRestart()
+				} else {
+					rebootDevice()
+				}
+			},
+		)
 	}
 	return MenuActionNone
 }
@@ -1977,7 +1819,7 @@ func (m *Menu) drawSaveConfirm(screen *ebiten.Image) {
 }
 
 func (m *Menu) drawUpdateConfirm(screen *ebiten.Image) {
-	info := m.getPendingUpdate()
+	info := m.upd.Pending()
 
 	msg := "A new testing release is available."
 	if info != nil {
@@ -1995,7 +1837,7 @@ func (m *Menu) drawUpdateConfirm(screen *ebiten.Image) {
 // drawUpdateProgress renders the OTA install screen: status line, progress
 // bar and a no-power-off note. Input is locked until the reboot.
 func (m *Menu) drawUpdateProgress(screen *ebiten.Image, w, h int) {
-	p := m.getUpProgress()
+	p := m.upd.Progress()
 
 	content := m.drawScreen(screen, w, h)
 
