@@ -409,19 +409,35 @@ func TestVolumeChordAcrossNodes(t *testing.T) {
 	// Menu held on the gamepad node, volume pressed on the rocker node.
 	input.processNodeEvent(gamepad, evKeyPress(keyMenu))
 	input.processNodeEvent(volume, evKeyPress(keyVolumeUp))
+	// Holding Menu+Volume repeats the brightness chord at evdev's repeat rate.
+	input.processNodeEvent(volume, inputEvent{Type: evKey, Code: keyVolumeUp, Value: 2})
 	input.processNodeEvent(volume, evKeyRelease(keyVolumeUp))
 	input.processNodeEvent(gamepad, evKeyRelease(keyMenu))
 
 	got := drainShortcuts(input)
-	if len(got) != 1 || got[0] != ShortcutBrightnessUp {
-		t.Fatalf("Menu+Volume across nodes = %v, want [ShortcutBrightnessUp] and no ShortcutMenu", got)
+	if len(got) != 2 || got[0] != ShortcutBrightnessUp || got[1] != ShortcutBrightnessUp {
+		t.Fatalf("Menu+Volume across nodes = %v, want repeated ShortcutBrightnessUp and no ShortcutMenu", got)
 	}
 
-	// Standalone volume on the rocker node still reports volume.
+	// A brightness hold keeps stepping brightness even if Menu is released
+	// mid-hold, instead of flipping to standalone volume.
+	input.processNodeEvent(gamepad, evKeyPress(keyMenu))
+	input.processNodeEvent(volume, evKeyPress(keyVolumeUp))
+	input.processNodeEvent(gamepad, evKeyRelease(keyMenu))
+	input.processNodeEvent(volume, inputEvent{Type: evKey, Code: keyVolumeUp, Value: 2})
+	input.processNodeEvent(volume, evKeyRelease(keyVolumeUp))
+
+	got = drainShortcuts(input)
+	if len(got) != 2 || got[0] != ShortcutBrightnessUp || got[1] != ShortcutBrightnessUp {
+		t.Fatalf("brightness hold across Menu release = %v, want repeated ShortcutBrightnessUp", got)
+	}
+
+	// Standalone volume on the rocker node still reports volume, repeats included.
 	input.processNodeEvent(volume, evKeyPress(keyVolumeDown))
+	input.processNodeEvent(volume, inputEvent{Type: evKey, Code: keyVolumeDown, Value: 2})
 	input.processNodeEvent(volume, evKeyRelease(keyVolumeDown))
 	got = drainShortcuts(input)
-	if len(got) != 1 || got[0] != ShortcutVolumeDown {
-		t.Fatalf("standalone volume = %v, want [ShortcutVolumeDown]", got)
+	if len(got) != 2 || got[0] != ShortcutVolumeDown || got[1] != ShortcutVolumeDown {
+		t.Fatalf("standalone volume = %v, want repeated ShortcutVolumeDown", got)
 	}
 }
