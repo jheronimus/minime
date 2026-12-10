@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"image"
+	"maps"
 	"path/filepath"
 	"testing"
 	"time"
@@ -136,21 +138,26 @@ func TestMenuContextSwitching(t *testing.T) {
 	}
 }
 
-// stubCoreOptions records backend calls for menu page tests.
+// stubCoreOptions records ApplyOptions calls for menu page tests.
 type stubCoreOptions struct {
 	options []CoreOption
-	set     []string
-	resets  []string
+	applied []appliedCoreOptions
+	err     error
+}
+
+type appliedCoreOptions struct {
+	values map[string]string
+	scope  CoreOptionScope
 }
 
 func (s *stubCoreOptions) Options() []CoreOption { return s.options }
 
-func (s *stubCoreOptions) SetOption(key, value string) {
-	s.set = append(s.set, key+"="+value)
-}
-
-func (s *stubCoreOptions) ResetOption(key string) {
-	s.resets = append(s.resets, key)
+func (s *stubCoreOptions) ApplyOptions(values map[string]string, scope CoreOptionScope) error {
+	if s.err != nil {
+		return s.err
+	}
+	s.applied = append(s.applied, appliedCoreOptions{values: maps.Clone(values), scope: scope})
+	return nil
 }
 
 func TestMenuGameSettingsPage(t *testing.T) {
@@ -193,41 +200,127 @@ func TestMenuGameSettingsPage(t *testing.T) {
 		t.Fatalf("expected 2 options, got %d", len(m.gsItems))
 	}
 
-	// Right cycles region forward: auto -> ntsc-u.
+	// Right stages a change; the backend is untouched until a save.
 	m.updateGameSettings(1 << DeviceIDJoypadRight)
-	if len(backend.set) != 1 || backend.set[0] != "region=ntsc-u" {
-		t.Fatalf("expected region=ntsc-u set, got %v", backend.set)
+	if len(backend.applied) != 0 {
+		t.Fatalf("editing reached the core: %+v", backend.applied)
+	}
+	if m.gsDraft["region"] != "ntsc-u" || m.gsItems[0].Value != "ntsc-u" {
+		t.Fatalf("draft = %v value = %q", m.gsDraft, m.gsItems[0].Value)
 	}
 
-	// Left cycles backward (stub snapshot refreshed to the applied value): ntsc-u -> auto.
-	m.gsItems[0].Value = "ntsc-u"
+	// Left stages the previous choice.
 	m.updateGameSettings(1 << DeviceIDJoypadLeft)
-	if len(backend.set) != 2 || backend.set[1] != "region=auto" {
-		t.Fatalf("expected region=auto set, got %v", backend.set)
+	if m.gsDraft["region"] != "auto" || m.gsItems[0].Value != "auto" {
+		t.Fatalf("draft = %v value = %q", m.gsDraft, m.gsItems[0].Value)
 	}
 
-	// Down to the choice-less option; Left/Right must not change anything.
+	// Down to the choice-less option; Left/Right must not add a draft entry.
 	m.updateGameSettings(1 << DeviceIDJoypadDown)
 	if m.cursor != 1 {
 		t.Fatalf("expected cursor 1, got %d", m.cursor)
 	}
 	m.updateGameSettings(1<<DeviceIDJoypadLeft | 1<<DeviceIDJoypadRight)
-	if len(backend.set) != 2 {
-		t.Fatalf("expected no sets for choice-less option, got %v", backend.set)
+	if _, ok := m.gsDraft["locked"]; ok {
+		t.Fatalf("choice-less option was staged: %v", m.gsDraft)
 	}
 
-	// X resets the current option.
+	// X resets the focused option to its default in the draft.
+	m.updateGameSettings(1 << DeviceIDJoypadUp)
+	m.updateGameSettings(1 << DeviceIDJoypadRight)
 	m.updateGameSettings(1 << DeviceIDJoypadX)
-	if len(backend.resets) != 1 || backend.resets[0] != "locked" {
-		t.Fatalf("expected locked reset, got %v", backend.resets)
+	if m.gsDraft["region"] != "auto" || m.gsItems[0].Value != "auto" {
+		t.Fatalf("X did not reset the draft: %v", m.gsDraft)
 	}
 
-	// B returns to Options, and B again to the main page.
+	// B opens the save-scope prompt; B again returns to the list.
+	m.updateGameSettings(1 << DeviceIDJoypadB)
+	if !m.gsSavePrompt || m.page != menuPageGameSettings {
+		t.Fatalf("expected save prompt, prompt=%v page=%v", m.gsSavePrompt, m.page)
+	}
+	m.updateGameSettings(1 << DeviceIDJoypadB)
+	if m.gsSavePrompt || m.page != menuPageGameSettings {
+		t.Fatalf("B should return to the list, prompt=%v page=%v", m.gsSavePrompt, m.page)
+	}
+
+	// X in the prompt discards the draft and leaves; nothing was saved.
+	m.updateGameSettings(1 << DeviceIDJoypadB)
+	m.updateGameSettings(1 << DeviceIDJoypadX)
+	if m.gsSavePrompt || m.page != menuPageOptions || len(backend.applied) != 0 {
+		t.Fatalf("discard: prompt=%v page=%v applied=%v", m.gsSavePrompt, m.page, backend.applied)
+	}
+
+	// Re-enter, stage a change and save it for this game.
+	m.cursor = 2
+	m.updateOptions(1 << DeviceIDJoypadA)
+	m.updateGameSettings(1 << DeviceIDJoypadRight)
+	m.updateGameSettings(1 << DeviceIDJoypadB)
+	m.updateGameSettings(1 << DeviceIDJoypadA)
+	if len(backend.applied) != 1 || backend.applied[0].scope != CoreOptionsForGame {
+		t.Fatalf("game save = %+v", backend.applied)
+	}
+	if backend.applied[0].values["region"] != "ntsc-u" || m.page != menuPageOptions {
+		t.Fatalf("game save values = %v page=%v", backend.applied[0].values, m.page)
+	}
+
+	// Re-enter and save for the core.
+	m.cursor = 2
+	m.updateOptions(1 << DeviceIDJoypadA)
+	m.updateGameSettings(1 << DeviceIDJoypadRight)
+	m.updateGameSettings(1 << DeviceIDJoypadB)
+	m.updateGameSettings(1 << DeviceIDJoypadRight) // choose Always
+	m.updateGameSettings(1 << DeviceIDJoypadA)
+	if len(backend.applied) != 2 || backend.applied[1].scope != CoreOptionsForCore {
+		t.Fatalf("core save = %+v", backend.applied)
+	}
+
+	// A failed save keeps the prompt open and reports the error.
+	backend.err = errors.New("disk full")
+	m.cursor = 2
+	m.updateOptions(1 << DeviceIDJoypadA)
+	m.updateGameSettings(1 << DeviceIDJoypadRight)
+	m.updateGameSettings(1 << DeviceIDJoypadB)
+	m.updateGameSettings(1 << DeviceIDJoypadA)
+	if !m.gsSavePrompt || m.page != menuPageGameSettings {
+		t.Fatalf("failed save closed the prompt, prompt=%v page=%v", m.gsSavePrompt, m.page)
+	}
+	if m.getStatus() == "" {
+		t.Fatal("failed save did not report an error")
+	}
+	backend.err = nil
+
+	// With no draft, B leaves without a prompt.
+	m.updateGameSettings(1 << DeviceIDJoypadX) // discard the failed draft, back to Options
+	m.cursor = 2
+	m.updateOptions(1 << DeviceIDJoypadA)
 	if act := m.updateGameSettings(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageOptions {
 		t.Fatalf("expected back on options page, page=%v act=%v", m.page, act)
 	}
 	if act := m.updateOptions(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
 		t.Fatalf("expected back on main page, page=%v act=%v", m.page, act)
+	}
+}
+
+func TestMenuCloseDropsCoreOptionDraft(t *testing.T) {
+	backend := &stubCoreOptions{options: []CoreOption{
+		{Key: "region", Label: "Region", Default: "auto", Value: "auto",
+			Choices: []CoreOptionChoice{{Value: "auto"}, {Value: "pal"}}},
+	}}
+	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m.SetCoreOptions(backend)
+	m.Open(true, "Test")
+	m.enterGameSettings()
+	m.updateGameSettings(1 << DeviceIDJoypadRight)
+	if m.gsDraft == nil {
+		t.Fatal("expected a staged edit")
+	}
+
+	m.Close()
+	if m.gsDraft != nil || m.gsSavePrompt {
+		t.Fatalf("close kept the draft: %v prompt=%v", m.gsDraft, m.gsSavePrompt)
+	}
+	if len(backend.applied) != 0 {
+		t.Fatalf("close applied staged edits: %+v", backend.applied)
 	}
 }
 

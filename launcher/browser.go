@@ -115,6 +115,7 @@ func (g GameEntry) SaveDir() string { return filepath.Join(g.Root, "saves") }
 type LaunchRequest struct {
 	CorePath string
 	ROMPath  string
+	System   string // roms/ folder name, used for bezel artwork
 	Root     string
 	Title    string
 	Slot     int
@@ -127,6 +128,16 @@ func saveDirFor(req *LaunchRequest) string {
 	}
 	saveDir, _ := filepath.Abs("saves")
 	return saveDir
+}
+
+// romsDirFor returns the ROM root of the card the game lives on, whose
+// library.json holds the game-scoped core settings.
+func romsDirFor(req *LaunchRequest) string {
+	if req != nil && req.Root != "" {
+		return filepath.Join(req.Root, "roms")
+	}
+	romsDir, _ := filepath.Abs("roms")
+	return romsDir
 }
 
 // launchPrompt is the resume / start-over prompt shown when launching a game
@@ -969,6 +980,7 @@ func (b *Browser) buildLaunch(system, romPath, root, title string) *LaunchReques
 	return &LaunchRequest{
 		CorePath: corePath,
 		ROMPath:  romPath,
+		System:   system,
 		Root:     root,
 		Title:    title,
 		Slot:     -1,

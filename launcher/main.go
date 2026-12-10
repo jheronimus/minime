@@ -592,6 +592,7 @@ func (a *app) bootMode() {
 	a.launch(&LaunchRequest{
 		CorePath: corePath,
 		ROMPath:  rom,
+		System:   os.Getenv("MINIME_LAUNCH_SYSTEM"),
 		Title:    os.Getenv("MINIME_LAUNCH_TITLE"),
 		Slot:     slot,
 	})
@@ -611,8 +612,10 @@ func (a *app) launch(req *LaunchRequest) {
 		CorePath:  req.CorePath,
 		ROMPath:   req.ROMPath,
 		Title:     req.Title,
+		System:    req.System,
 		SystemDir: sysDir,
 		SaveDir:   saveDir,
+		RomsDir:   romsDirFor(req),
 		Video:     a.video,
 		Input:     a.input,
 		Audio:     a.audio,
@@ -644,6 +647,7 @@ func (a *app) launch(req *LaunchRequest) {
 	a.menu.SetCoreOptions(session)
 	a.menu.SetSavestates(session)
 	a.menu.SetDiscs(session)
+	a.menu.SetEffects(session.Effects())
 	// The app loop presents the newest frame; the session paces the core on its
 	// own goroutine from here on.
 	ebiten.SetTPS(ebiten.SyncWithFPS)
@@ -666,6 +670,7 @@ func (a *app) closeSession() {
 	a.menu.SetCoreOptions(nil)
 	a.menu.SetSavestates(nil)
 	a.menu.SetDiscs(nil)
+	a.menu.SetEffects(nil)
 	_ = a.session.Close()
 	a.session = nil
 	a.currentLaunch = nil

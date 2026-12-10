@@ -239,10 +239,12 @@ func (q *frameQueue) Capture() (Frame, bool) {
 	return Frame{Width: f.Width, Height: f.Height, RGBA: append([]byte(nil), f.RGBA[:n]...)}, true
 }
 
-// FrameRenderer handles drawing video frames to the Ebitengine screen with aspect-fit scaling.
+// FrameRenderer handles drawing video frames to the Ebitengine screen. The
+// session attaches its Effects, which own the scaling mode, overlays and bezel.
 type FrameRenderer struct {
 	cachedImage *ebiten.Image
 	prof        *frameProfiler
+	effects     *Effects
 }
 
 // Upload copies a converted frame into the GPU-side image.
@@ -258,10 +260,17 @@ func (r *FrameRenderer) Upload(frame Frame) {
 	r.prof.record(&r.prof.upload, start)
 }
 
-// Present scales and centers the uploaded frame onto the screen, preserving the
-// target aspect ratio.
+// Present draws the uploaded frame through the session's effects. A renderer
+// without effects falls back to plain aspect-fit scaling.
 func (r *FrameRenderer) Present(screen *ebiten.Image, aspectRatio float64) {
 	if r.cachedImage == nil {
+		return
+	}
+
+	start := r.prof.now()
+	if r.effects != nil {
+		r.effects.Draw(screen, r.cachedImage, aspectRatio)
+		r.prof.record(&r.prof.present, start)
 		return
 	}
 
@@ -283,7 +292,6 @@ func (r *FrameRenderer) Present(screen *ebiten.Image, aspectRatio float64) {
 	opts.GeoM.Scale(boxW/cw, boxH/ch)
 	opts.GeoM.Translate(float64(sb.Min.X)+float64(ox), float64(sb.Min.Y)+float64(oy))
 
-	start := r.prof.now()
 	screen.DrawImage(r.cachedImage, opts)
 	r.prof.record(&r.prof.present, start)
 }

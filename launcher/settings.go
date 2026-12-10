@@ -27,6 +27,9 @@ type Settings struct {
 	// game run with that core. Missing keys fall back to the core's default.
 	CoreOptions map[string]map[string]string `json:"core_options,omitempty"`
 
+	// VideoEffects holds the Effects page preferences (effects.go).
+	VideoEffects EffectsConfig `json:"video_effects,omitzero"`
+
 	// ScreenScraper account used by the background art scraper. A nil pointer
 	// means the account was never configured.
 	ScreenscraperUser     *string `json:"screenscraper_user,omitempty"`
