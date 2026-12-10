@@ -1022,7 +1022,7 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 		drawText(screen, s, 16, float64(h-26), TextOptions{Size: textSmall, Color: theme.textMuted})
 	} else {
 		drawKeyHints(screen, 16, h-32, []KeyHint{
-			{"A", "Launch"},
+			{"A", "Play"},
 			{"SELECT", "Edit"},
 			{"MENU", "Settings"},
 		}, false)
