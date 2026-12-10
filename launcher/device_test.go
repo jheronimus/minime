@@ -55,7 +55,7 @@ func evKeyRelease(code uint16) inputEvent {
 
 // TestInputServiceHotkeys follows the volume and Menu chord paths end to end.
 func TestInputServiceHotkeys(t *testing.T) {
-	input := NewInputService()
+	input := NewInputService(nil)
 	defer func() {
 		_ = input.Close()
 	}()
@@ -241,7 +241,7 @@ func TestMenuChordsNeverOpenMenu(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			input := NewInputService()
+			input := NewInputService(nil)
 			defer func() { _ = input.Close() }()
 			for _, ev := range tt.seq {
 				input.processNodeEvent(input.fallback, ev)
@@ -280,7 +280,7 @@ func TestDesktopShortcutChords(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			input := NewInputService()
+			input := NewInputService(nil)
 			defer func() { _ = input.Close() }()
 			var prev uint32
 			for _, raw := range tt.masks {
@@ -300,7 +300,7 @@ func TestDesktopShortcutChords(t *testing.T) {
 }
 
 func TestVolumeRepeat(t *testing.T) {
-	input := NewInputService()
+	input := NewInputService(nil)
 	defer func() { _ = input.Close() }()
 
 	input.processNodeEvent(input.fallback, evKeyPress(keyVolumeDown))

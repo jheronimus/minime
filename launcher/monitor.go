@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -15,26 +14,14 @@ import (
 // watches every hotpluggable surface — SD cards, the 3.5mm jack, Bluetooth
 // devices, HDMI and the lid — and dispatches transitions to main.go.
 // Subsystems only expose state: cards/bluetooth do not decide what happens
-// when something connects, and the audio route is owned by the audio domain.
-// The notice wording each transition produces is part of this domain too.
-
-// Controller describes one externally connected gamepad. Port is the libretro
-// player port: external pads fill ports from 0 upward and displace the built-in
-// handheld controls, which only supply port 0 when no pad is connected.
-type Controller struct {
-	Name     string
-	Port     int
-	Scheme   InputScheme
-	Wireless bool
-}
+// when something connects, and the audio route and the controller-port policy
+// are owned by the audio and input domains.
 
 // MonitorEventKind identifies one hotplug transition.
 type MonitorEventKind int
 
 const (
-	EventControllerConnected MonitorEventKind = iota
-	EventControllerDisconnected
-	EventLidClosed
+	EventLidClosed MonitorEventKind = iota
 	EventLidOpened
 	EventSDCardMounted
 	EventSDCardRemoved
@@ -45,7 +32,6 @@ const (
 type MonitorEvent struct {
 	Kind MonitorEventKind
 
-	Controller Controller
 	// Device is the block device of an SD card transition.
 	Device string
 }
@@ -54,13 +40,6 @@ type MonitorEvent struct {
 // no toast of its own. Device wording lives here, with the device domain.
 func (ev MonitorEvent) Notice() (NoticeOptions, bool) {
 	switch ev.Kind {
-	case EventControllerConnected:
-		return NoticeOptions{
-			Icon: IconBluetoothConnected, Tint: noticeNeutral, Title: "Controller Connected",
-			Subtitle: fmt.Sprintf("%s · Player %d", ev.Controller.Name, ev.Controller.Port+1), Placement: noticeTopLeft,
-		}, true
-	case EventControllerDisconnected:
-		return NoticeOptions{Icon: IconBluetoothOff, Tint: noticeNeutral, Title: "Controller Disconnected", Subtitle: ev.Controller.Name, Placement: noticeTopLeft}, true
 	case EventSDCardMounted:
 		return NoticeOptions{Icon: IconCheck, Title: "SD Card Mounted", Subtitle: ev.Device, Placement: noticeTopLeft}, true
 	case EventSDCardRemoved:
@@ -74,7 +53,6 @@ type MonitorState struct {
 	Headphones     bool
 	BluetoothAudio bool
 	LidClosed      bool
-	Controllers    []Controller
 
 	SDCard   dataCardState
 	SDDevice string
@@ -149,9 +127,7 @@ func NewMonitorService(audio *Audio, video *Video, input *InputService, bt Bluet
 func (s *MonitorService) State() MonitorState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	st := s.state
-	st.Controllers = append([]Controller(nil), s.state.Controllers...)
-	return st
+	return s.state
 }
 
 // Events returns the receive-only hotplug channel.
@@ -228,10 +204,6 @@ func (s *MonitorService) poll(emit bool) {
 			}
 		}
 	}
-	if s.input != nil {
-		next.Controllers = s.input.ExternalControllers()
-	}
-
 	s.mu.Lock()
 	s.state = next
 	addr := s.btAudioAddress
@@ -269,16 +241,6 @@ func (s *MonitorService) poll(emit bool) {
 			s.emit(MonitorEvent{Kind: EventSDCardRemoved, Device: old.SDDevice})
 		}
 	}
-	for _, c := range next.Controllers {
-		if !containsController(old.Controllers, c) {
-			s.emit(MonitorEvent{Kind: EventControllerConnected, Controller: c})
-		}
-	}
-	for _, c := range old.Controllers {
-		if !containsController(next.Controllers, c) {
-			s.emit(MonitorEvent{Kind: EventControllerDisconnected, Controller: c})
-		}
-	}
 }
 
 func (s *MonitorService) emit(ev MonitorEvent) {
@@ -290,15 +252,6 @@ func (s *MonitorService) emit(ev MonitorEvent) {
 	case s.events <- ev:
 	case <-s.stopCh:
 	}
-}
-
-func containsController(list []Controller, c Controller) bool {
-	for _, other := range list {
-		if other.Port == c.Port && other.Name == c.Name {
-			return true
-		}
-	}
-	return false
 }
 
 // --- Hardware probing ---

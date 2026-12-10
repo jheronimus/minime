@@ -197,6 +197,16 @@ type inputNode struct {
 	closeOnce sync.Once
 }
 
+// Controller describes one externally connected gamepad. Port is the libretro
+// player port: external pads fill ports from 0 upward and displace the built-in
+// handheld controls, which only supply port 0 when no pad is connected.
+type Controller struct {
+	Name     string
+	Port     int
+	Scheme   InputScheme
+	Wireless bool
+}
+
 // InputService manages input from Linux evdev devices and the desktop
 // keyboard/gamepad. The handheld's own nodes feed player port 0; each external
 // Bluetooth gamepad is assigned its own port (1-3).
@@ -217,15 +227,24 @@ type InputService struct {
 
 	onSwitch func(code uint16, value int32)
 
+	// notify words the external-pad toasts; lastControllers is the snapshot
+	// they diff against, primed silently on the first observation so pads
+	// already attached at boot stay quiet. Guarded by mu.
+	notify            func(NoticeOptions)
+	controllersSynced bool
+	lastControllers   []Controller
+
 	events    chan ShortcutAction
 	stopCh    chan struct{}
 	closeOnce sync.Once
 	wg        sync.WaitGroup
 }
 
-// NewInputService initializes device input listeners.
-func NewInputService() *InputService {
+// NewInputService initializes device input listeners. notify words the
+// external-pad connect/disconnect toasts.
+func NewInputService(notify func(NoticeOptions)) *InputService {
 	svc := &InputService{
+		notify:   notify,
 		nodes:    make(map[string]*inputNode),
 		ports:    make(map[string]int),
 		events:   make(chan ShortcutAction, 16),
@@ -291,6 +310,7 @@ func (is *InputService) Rescan() {
 		}
 		is.addNode(path)
 	}
+	is.notifyControllers()
 }
 
 // addNode inspects a device node, assigns its player port and starts its
@@ -375,6 +395,56 @@ func (is *InputService) dropNode(n *inputNode) {
 		}
 	}
 	is.mu.Unlock()
+	is.notifyControllers()
+}
+
+// notifyControllers diffs the external pad list against the last observation
+// and words the connect/disconnect toasts. The first observation only primes
+// the snapshot, so pads already attached at boot stay quiet.
+func (is *InputService) notifyControllers() {
+	if is.notify == nil {
+		return
+	}
+	cur := is.ExternalControllers()
+	is.mu.Lock()
+	var connected, disconnected []Controller
+	if !is.controllersSynced {
+		is.controllersSynced = true
+	} else {
+		for _, c := range cur {
+			if !containsController(is.lastControllers, c) {
+				connected = append(connected, c)
+			}
+		}
+		for _, c := range is.lastControllers {
+			if !containsController(cur, c) {
+				disconnected = append(disconnected, c)
+			}
+		}
+	}
+	is.lastControllers = cur
+	is.mu.Unlock()
+	for _, c := range connected {
+		is.notify(NoticeOptions{
+			Icon: IconBluetoothConnected, Tint: noticeNeutral, Title: "Controller Connected",
+			Subtitle: fmt.Sprintf("%s · Player %d", c.Name, c.Port+1), Placement: noticeTopLeft,
+		})
+	}
+	for _, c := range disconnected {
+		is.notify(NoticeOptions{
+			Icon: IconBluetoothOff, Tint: noticeNeutral, Title: "Controller Disconnected",
+			Subtitle: c.Name, Placement: noticeTopLeft,
+		})
+	}
+}
+
+func containsController(list []Controller, c Controller) bool {
+	for _, other := range list {
+		if other.Port == c.Port && other.Name == c.Name {
+			return true
+		}
+	}
+	return false
 }
 
 // ExternalControllers returns the connected external gamepads grouped by port,
