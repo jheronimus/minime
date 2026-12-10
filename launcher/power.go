@@ -1,7 +1,4 @@
-// power.go owns the power domain: the battery gauge, the backlight, hardware
-// suspend, the lid sleep policy and the low-battery shutdown sequence. The lid
-// switch is read by the monitor's evdev poller; power consumes the transition
-// and applies the policy. main receives only a power-off request.
+// power.go owns the power domain: the battery gauge, the backlight, hardware suspend, the lid sleep policy and the low-battery shutdown sequence.
 package main
 
 import (
@@ -68,8 +65,7 @@ type Power struct {
 	lowBatteryAt atomic.Int64
 }
 
-// NewPower probes the battery and backlight, restores the persisted
-// brightness, and starts the battery poll loop.
+// NewPower probes the battery and backlight, restores the persisted brightness, and starts the battery poll loop.
 func NewPower(deps PowerDeps) *Power {
 	p := &Power{
 		battery:       BatteryState{Percent: 100, Charging: true},
@@ -111,8 +107,7 @@ func (p *Power) Battery() BatteryState {
 	return p.battery
 }
 
-// ShuttingDown reports that the low-battery power-off is counting down and
-// the frame loop should hold still until it fires.
+// ShuttingDown reports that the low-battery power-off is counting down and the frame loop should hold still until it fires.
 func (p *Power) ShuttingDown() bool {
 	return p.lowBatteryAt.Load() != 0
 }
@@ -174,9 +169,7 @@ func (p *Power) AdjustBrightness(increase bool) {
 	_ = p.SetBrightness(target)
 }
 
-// probeBacklight discovers the backlight device. The chosen path is fixed
-// during initialization and immutable afterwards, so SetBrightness may read
-// it under the state mutex alone.
+// probeBacklight discovers the backlight device. The chosen path is fixed during initialization and immutable afterwards, so SetBrightness may read it under the state mutex alone.
 func (p *Power) probeBacklight() {
 	entries, err := filepath.Glob("/sys/class/backlight/*")
 	if err != nil || len(entries) == 0 {
@@ -225,9 +218,7 @@ func (p *Power) suspendHW() {
 	_ = os.WriteFile("/sys/power/state", []byte("freeze\n"), 0644)
 }
 
-// LidClosed applies the sleep policy for a lid transition: a closed lid means
-// sleep only when the handheld screen is still the display; on HDMI the
-// device keeps running on the TV.
+// LidClosed applies the sleep policy for a lid transition: a closed lid means sleep only when the handheld screen is still the display; on HDMI the device keeps running on the TV.
 func (p *Power) LidClosed(closed bool) {
 	if closed && (p.deps.HDMIActive == nil || !p.deps.HDMIActive()) {
 		p.Suspend()
@@ -236,8 +227,7 @@ func (p *Power) LidClosed(closed bool) {
 
 // --- Battery ---
 
-// probeBattery reads the power supplies and reconciles the gauge with the
-// cell voltage.
+// probeBattery reads the power supplies and reconciles the gauge with the cell voltage.
 func (p *Power) probeBattery() {
 	supplies, err := filepath.Glob("/sys/class/power_supply/*")
 	if err != nil || len(supplies) == 0 {
@@ -299,9 +289,7 @@ func (p *Power) probeBattery() {
 	p.mu.Unlock()
 }
 
-// liionPercent maps a single-cell Li-ion voltage to a conservative charge
-// percent (empty ≈ 3.3V, full ≈ 4.2V). The low end is deliberately
-// pessimistic so low-battery shutdown still triggers in time.
+// liionPercent maps a single-cell Li-ion voltage to a conservative charge percent (empty ≈ 3.3V, full ≈ 4.2V). The low end is deliberately pessimistic so low-battery shutdown still triggers in time.
 func liionPercent(uv int) int {
 	switch mv := uv / 1000; {
 	case mv >= 4100:
@@ -331,8 +319,7 @@ func liionPercent(uv int) int {
 	}
 }
 
-// rebootDevice is the power-layer reboot primitive, also used by the CLI
-// update path before the launcher UI exists.
+// rebootDevice is the power-layer reboot primitive, also used by the CLI update path before the launcher UI exists.
 func rebootDevice() {
 	if runtime.GOOS == "linux" {
 		_ = exec.Command("reboot").Run()
@@ -366,11 +353,7 @@ func (p *Power) pollLoop() {
 // before the power-off request fires. It is a var so tests can shrink it.
 var lowBatteryDeadline = 4 * time.Second
 
-// checkLowBattery arms the low-battery countdown on a critically empty cell
-// and fires the power-off request when the deadline passes. The notice and
-// the session save run through OnMain so the save never races the emulation
-// goroutine; the countdown itself sleeps on the poll goroutine so the
-// power-off lands on time.
+// checkLowBattery arms the low-battery countdown on a critically empty cell and fires the power-off request when the deadline passes. The notice and the session save run through OnMain so the save never races the emulation goroutine; the countdown itself sleeps on the poll goroutine so the power-off lands on time.
 func (p *Power) checkLowBattery() {
 	if p.lowBatteryAt.Load() != 0 {
 		return // countdown already armed; its sleeper fires the request
@@ -404,8 +387,7 @@ func (p *Power) checkLowBattery() {
 	go p.fireLowBattery(armed)
 }
 
-// fireLowBattery waits out the countdown and requests the power-off, unless
-// the countdown was rearmed in the meantime (then the new sleeper fires).
+// fireLowBattery waits out the countdown and requests the power-off, unless the countdown was rearmed in the meantime (then the new sleeper fires).
 func (p *Power) fireLowBattery(armed int64) {
 	time.Sleep(time.Until(time.Unix(0, armed)))
 	if p.lowBatteryAt.CompareAndSwap(armed, 0) && p.deps.PowerOffRequest != nil {

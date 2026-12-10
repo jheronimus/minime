@@ -1,6 +1,4 @@
-// keyboard.go owns the on-screen keyboard: QWERTY layers, keycap badges and
-// glyphs, the 2D cursor, and the oskEvent interface its hosts consume. All
-// drawing goes through the ui.go primitives.
+// keyboard.go owns the on-screen keyboard: QWERTY layers, keycap badges and glyphs, the 2D cursor, and the oskEvent interface its hosts consume.
 package main
 
 import (
@@ -172,9 +170,7 @@ func (k *osk) update(pressed uint32) oskEvent {
 	return oskNone
 }
 
-// draw renders the input field and keycap grid inside r — the content rect of
-// the keyboard's modal card. masked prompts hide characters, revealing only
-// the last typed one for 700ms.
+// draw renders the input field and keycap grid inside r — the content rect of the keyboard's modal card. masked prompts hide characters, revealing only the last typed one for 700ms.
 func (k *osk) draw(screen *ebiten.Image, r image.Rectangle, masked bool) {
 	const (
 		fieldH = 40

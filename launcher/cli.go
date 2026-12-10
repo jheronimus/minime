@@ -14,9 +14,7 @@ type cliOptions struct {
 	Shutdown bool
 }
 
-// HandleCLI parses the command line and runs the one-shot commands (-update)
-// before the GUI exists. handled is true when the process must exit with code
-// instead of starting the launcher.
+// HandleCLI parses the command line and runs the one-shot commands (-update) before the GUI exists. handled is true when the process must exit with code instead of starting the launcher.
 func HandleCLI(args []string) (opts cliOptions, handled bool, code int) {
 	fs := flag.NewFlagSet("minime", flag.ContinueOnError)
 	doUpdate := fs.Bool("update", false, "check and install latest testing release")

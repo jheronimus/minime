@@ -134,8 +134,7 @@ func saveDirFor(req *LaunchRequest) string {
 	return saveDir
 }
 
-// romsDirFor returns the ROM root of the card the game lives on, whose
-// library.json holds the game-scoped core settings.
+// romsDirFor returns the ROM root of the card the game lives on, whose library.json holds the game-scoped core settings.
 func romsDirFor(req *LaunchRequest) string {
 	if req != nil && req.Root != "" {
 		return filepath.Join(req.Root, "roms")
@@ -206,8 +205,7 @@ func coreDisplayName(core string) string {
 	return base
 }
 
-// ResolveCorePath locates the default libretro core binary for a system: the
-// first of its candidate cores installed on this device.
+// ResolveCorePath locates the default libretro core binary for a system: the first of its candidate cores installed on this device.
 func ResolveCorePath(system string) (string, error) {
 	if _, ok := systemCoreChoices[system]; !ok {
 		return "", fmt.Errorf("unknown system: %s", system)
@@ -220,9 +218,7 @@ func ResolveCorePath(system string) (string, error) {
 	return "", fmt.Errorf("no core installed for %s", system)
 }
 
-// AvailableCores lists the cores a system's games can run on, most preferred
-// first. The game options menu shows the core picker only when this returns
-// more than one.
+// AvailableCores lists the cores a system's games can run on, most preferred first. The game options menu shows the core picker only when this returns more than one.
 func AvailableCores(system string) []string {
 	var available []string
 	for _, core := range systemCoreChoices[system] {
@@ -233,10 +229,7 @@ func AvailableCores(system string) []string {
 	return available
 }
 
-// ScanROMs scans one or more ROM roots and merges them into a single list.
-// Each card is scanned separately: two copies of the same game stay two
-// entries, because Minime libraries are small enough that a stray duplicate is
-// a non-issue and silently hiding a file would be worse.
+// ScanROMs scans one or more ROM roots and merges them into a single list. Each card is scanned separately: two copies of the same game stay two entries, because Minime libraries are small enough that a stray duplicate is a non-issue and silently hiding a file would be worse.
 func ScanROMs(romsDirs ...string) ([]GameEntry, error) {
 	var all []GameEntry
 	for _, dir := range romsDirs {
@@ -258,8 +251,7 @@ func ScanROMs(romsDirs ...string) ([]GameEntry, error) {
 	return all, nil
 }
 
-// scanROMsRoot walks roms/<system> folders, hides playlist-referenced images and
-// dot-prefixed entries, collapses multi-disc/multi-version files, and sorts alphabetically.
+// scanROMsRoot walks roms/<system> folders, hides playlist-referenced images and dot-prefixed entries, collapses multi-disc/multi-version files, and sorts alphabetically.
 func scanROMsRoot(romsDir string) ([]GameEntry, error) {
 	cardRoot := filepath.Dir(filepath.Clean(romsDir))
 	type groupKey struct {
@@ -412,8 +404,7 @@ func parseBaseTitle(filename string) string {
 	return strings.TrimSpace(base)
 }
 
-// collapseMultiDisc groups (Disc N)/(Disk N) files of the same version into one
-// entry (preferring .m3u or Disc 1) so multi-disc games don't trigger version picking.
+// collapseMultiDisc groups (Disc N)/(Disk N) files of the same version into one entry (preferring .m3u or Disc 1) so multi-disc games don't trigger version picking.
 func collapseMultiDisc(versions []GameVersion) []GameVersion {
 	if len(versions) <= 1 {
 		return versions
@@ -525,8 +516,7 @@ type Browser struct {
 	wg      sync.WaitGroup
 }
 
-// NewBrowser scans romsDir and starts watching for filesystem changes.
-// Watch setup failures are tolerated: the list just won't refresh live.
+// NewBrowser scans romsDir and starts watching for filesystem changes. Watch setup failures are tolerated: the list just won't refresh live.
 func NewBrowser(romsDir string, input *InputService) *Browser {
 	b := &Browser{
 		roots:    []string{romsDir},
@@ -556,8 +546,7 @@ func NewBrowser(romsDir string, input *InputService) *Browser {
 	return b
 }
 
-// SetRoots replaces the scanned ROM roots, e.g. when a data card is inserted
-// or removed, and rescans immediately so the list reflects the new cards.
+// SetRoots replaces the scanned ROM roots, e.g. when a data card is inserted or removed, and rescans immediately so the list reflects the new cards.
 func (b *Browser) SetRoots(romsDirs []string) {
 	b.mu.Lock()
 	changed := !slices.Equal(b.roots, romsDirs)
@@ -576,14 +565,12 @@ func (b *Browser) SetRoots(romsDirs []string) {
 	b.rescan()
 }
 
-// SetSounds attaches the interface sounds played while resolving the launch
-// prompt.
+// SetSounds attaches the interface sounds played while resolving the launch prompt.
 func (b *Browser) SetSounds(sfx *SoundEffects) {
 	b.sfx = sfx
 }
 
-// SetScraper attaches the background art scraper and enqueues the current
-// library. Rescans made before this call skip scraping.
+// SetScraper attaches the background art scraper and enqueues the current library. Rescans made before this call skip scraping.
 func (b *Browser) SetScraper(s *Scraper) {
 	b.mu.Lock()
 	b.scraper = s
@@ -720,9 +707,7 @@ func (b *Browser) rescan() {
 	}
 }
 
-// SeedInput re-arms the button state after another screen (the in-game menu, a
-// game session) hands control back, so buttons held through the handoff do not
-// register as presses in the browser.
+// SeedInput re-arms the button state after another screen (the in-game menu, a game session) hands control back, so buttons held through the handoff do not register as presses in the browser.
 func (b *Browser) SeedInput() {
 	var mask uint32
 	if b.input != nil {
@@ -847,9 +832,7 @@ func (b *Browser) beginLaunch(g GameEntry) *LaunchRequest {
 	return b.withPrompt(b.launchOrPick(g))
 }
 
-// withPrompt shows the resume prompt when the game already has savestates, so
-// progress is never resumed or restarted by accident. It returns the request
-// only when launching can proceed directly.
+// withPrompt shows the resume prompt when the game already has savestates, so progress is never resumed or restarted by accident. It returns the request only when launching can proceed directly.
 func (b *Browser) withPrompt(req *LaunchRequest) *LaunchRequest {
 	if req == nil {
 		return nil
@@ -861,8 +844,7 @@ func (b *Browser) withPrompt(req *LaunchRequest) *LaunchRequest {
 	return req
 }
 
-// updatePrompt resolves the Resume / Start Over chooser and returns the request
-// with its savestate slot set when the player confirms.
+// updatePrompt resolves the Resume / Start Over chooser and returns the request with its savestate slot set when the player confirms.
 func (b *Browser) updatePrompt(mask uint32) *LaunchRequest {
 	pressed := b.promptRepeater.poll(mask) // edge-only: no auto-repeat
 	p := b.prompt
@@ -884,8 +866,7 @@ func (b *Browser) updatePrompt(mask uint32) *LaunchRequest {
 	return nil
 }
 
-// drawPrompt renders the resume prompt (mockup 06): the saved frame with its
-// badge above the Resume / Start Over actions.
+// drawPrompt renders the resume prompt (mockup 06): the saved frame with its badge above the Resume / Start Over actions.
 func (b *Browser) drawPrompt(screen *ebiten.Image) {
 	p := b.prompt
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
@@ -925,8 +906,7 @@ func (b *Browser) drawPrompt(screen *ebiten.Image) {
 	drawKeyHints(screen, 24, h-52, []KeyHint{{"A", "Confirm"}, {"B", "Cancel"}}, false)
 }
 
-// launchOrPick resolves the version to launch: the one remembered in the
-// game's library record, else the game's original (first detected) version.
+// launchOrPick resolves the version to launch: the one remembered in the game's library record, else the game's original (first detected) version.
 func (b *Browser) launchOrPick(g GameEntry) *LaunchRequest {
 	if len(g.Versions) > 1 {
 		if saved := libraryRecord(g.RomsDir(), g.System, g.Title).Version; saved != "" {
@@ -940,14 +920,12 @@ func (b *Browser) launchOrPick(g GameEntry) *LaunchRequest {
 	return b.buildLaunch(g.System, g.Versions[0].Path, g.Root, g.Title)
 }
 
-// pollButtons edge-detects button presses and auto-repeats held horizontal
-// directions (250ms delay, 60ms rate) for fast scrolling through the grid.
+// pollButtons edge-detects button presses and auto-repeats held horizontal directions (250ms delay, 60ms rate) for fast scrolling through the grid.
 func (b *Browser) pollButtons(mask uint32) (pressed uint32) {
 	return b.repeater.poll(mask, DeviceIDJoypadLeft, DeviceIDJoypadRight)
 }
 
-// onMain schedules fn on the Update goroutine, the only writer of browser UI
-// state. Background workers post their results this way.
+// onMain schedules fn on the Update goroutine, the only writer of browser UI state. Background workers post their results this way.
 func (b *Browser) onMain(fn func()) {
 	b.dispatch <- fn
 }
@@ -993,8 +971,7 @@ func (b *Browser) buildLaunch(system, romPath, root, title string) *LaunchReques
 	}
 }
 
-// coreFor resolves a game's launch core: the one remembered in its library
-// record when still installed, else the system default.
+// coreFor resolves a game's launch core: the one remembered in its library record when still installed, else the system default.
 func (b *Browser) coreFor(romsDir, system, title string) (string, error) {
 	if core := libraryRecord(romsDir, system, title).Core; core != "" && corePath(core) != "" {
 		return corePath(core), nil
@@ -1066,8 +1043,7 @@ const (
 	gridRows    = 3
 )
 
-// drawGrid renders the HDMI launcher page: a 3×3 card grid with the focused
-// card ringed in the accent color. The cursor selects the page implicitly.
+// drawGrid renders the HDMI launcher page: a 3×3 card grid with the focused card ringed in the accent color. The cursor selects the page implicitly.
 func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 	const (
 		margin = 22
@@ -1139,9 +1115,7 @@ func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 // slideDuration is the carousel glide time between cursor positions.
 const slideDuration = 150 * time.Millisecond
 
-// drawCarousel renders the flat horizontal carousel (mockup 01): a full-bleed
-// center card with the adjacent library peeking from the screen edges, each
-// card showing its scraped art under a scrim and title.
+// drawCarousel renders the flat horizontal carousel (mockup 01): a full-bleed center card with the adjacent library peeking from the screen edges, each card showing its scraped art under a scrim and title.
 func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 	const gap = 48
 	cardW := w * 68 / 100
@@ -1202,11 +1176,7 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 	}
 }
 
-// ensureArt returns the artwork slot for a game, queueing a decode job the
-// first time it is seen. near holds the keys that must survive eviction; the
-// caller passes it while already holding b.mu for reading. thumbW/thumbH is
-// the card box the background draws into, which sizes the thumbnail cache
-// entry (0,0 decodes the original, e.g. for preview panes).
+// ensureArt returns the artwork slot for a game, queueing a decode job the first time it is seen. near holds the keys that must survive eviction; the caller passes it while already holding b.mu for reading. thumbW/thumbH is the card box the background draws into, which sizes the thumbnail cache entry (0,0 decodes the original, e.g. for preview panes).
 func (b *Browser) ensureArt(g GameEntry, near map[string]bool, thumbW, thumbH int) *artSlot {
 	key := artKey(g)
 	b.artMu.Lock()
@@ -1247,8 +1217,7 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool, thumbW, thumbH in
 	return slot
 }
 
-// evictArtLocked trims the art cache down to the games near the cursor. Must
-// be called with artMu held.
+// evictArtLocked trims the art cache down to the games near the cursor. Must be called with artMu held.
 func (b *Browser) evictArtLocked(near map[string]bool) {
 	limit := 8
 	if b.hdmi {
@@ -1265,8 +1234,7 @@ func (b *Browser) evictArtLocked(near map[string]bool) {
 	}
 }
 
-// drainArt consumes finished decode jobs on the main goroutine, uploading
-// decoded images as Ebiten textures.
+// drainArt consumes finished decode jobs on the main goroutine, uploading decoded images as Ebiten textures.
 func (b *Browser) drainArt() {
 	for {
 		select {
@@ -1289,8 +1257,7 @@ func (b *Browser) drainArt() {
 	}
 }
 
-// artLoop decodes artwork files off the main goroutine. It primes the
-// thumbnail cache prune once, then serves decode jobs.
+// artLoop decodes artwork files off the main goroutine. It primes the thumbnail cache prune once, then serves decode jobs.
 func (b *Browser) artLoop() {
 	pruneThumbCache()
 	for {
@@ -1322,11 +1289,7 @@ const (
 	thumbPrunDays = 30
 )
 
-// decodeFirstCached decodes the first path that yields a usable image,
-// preferring the card-sized thumbnail cache over the full-size source.
-// w/h of 0 decodes the source directly (no caching). skipBlack mirrors
-// decodeFirstNonBlackImage for savestate fallbacks; the cache is only
-// written from sources that passed the same check.
+// decodeFirstCached decodes the first path that yields a usable image, preferring the card-sized thumbnail cache over the full-size source. w/h of 0 decodes the source directly (no caching). skipBlack mirrors decodeFirstNonBlackImage for savestate fallbacks; the cache is only written from sources that passed the same check.
 func decodeFirstCached(paths []string, w, h int, skipBlack bool) image.Image {
 	for _, path := range paths {
 		cached := thumbCachePath(path, w, h)
@@ -1359,10 +1322,7 @@ func decodeFirstCached(paths []string, w, h int, skipBlack bool) image.Image {
 	return nil
 }
 
-// thumbCachePath maps a source art file to its cached card-sized copy,
-// folding the file's size and mtime into the name: a rescrape writes new
-// source files, which then simply address a fresh cache entry. An empty
-// result means "no cache for this source" (missing file, or w/h unset).
+// thumbCachePath maps a source art file to its cached card-sized copy, folding the file's size and mtime into the name: a rescrape writes new source files, which then simply address a fresh cache entry. An empty result means "no cache for this source" (missing file, or w/h unset).
 func thumbCachePath(src string, w, h int) string {
 	if w <= 0 || h <= 0 {
 		return ""
@@ -1377,10 +1337,7 @@ func thumbCachePath(src string, w, h int) string {
 		fmt.Sprintf("%016x-%dx%d.png", hash.Sum64(), w, h))
 }
 
-// coverScaleToBox scales img to exactly w×h with a center-crop cover fit —
-// the same pixels the card blits, so the draw-side filter works 1:1 both for
-// downscales and for the small screenshots the scraper saves. ok is false
-// only when there is no box to fit.
+// coverScaleToBox scales img to exactly w×h with a center-crop cover fit — the same pixels the card blits, so the draw-side filter works 1:1 both for downscales and for the small screenshots the scraper saves. ok is false only when there is no box to fit.
 func coverScaleToBox(img image.Image, w, h int) (image.Image, bool) {
 	b := img.Bounds()
 	if w <= 0 || h <= 0 {
@@ -1396,9 +1353,7 @@ func coverScaleToBox(img image.Image, w, h int) (image.Image, bool) {
 	return out, true
 }
 
-// writeThumbCache encodes the prepared box image to the cache atomically:
-// a temp file plus rename, so a crash never leaves a half-written PNG that
-// a later decode would fail on (the miss path just re-decodes the source).
+// writeThumbCache encodes the prepared box image to the cache atomically: a temp file plus rename, so a crash never leaves a half-written PNG that a later decode would fail on (the miss path just re-decodes the source).
 func writeThumbCache(cached string, img image.Image) {
 	dir := filepath.Dir(cached)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1416,9 +1371,7 @@ func writeThumbCache(cached string, img image.Image) {
 	}
 }
 
-// pruneThumbCache removes thumbnail cache files older than thumbPrunDays;
-// rescraped sources leave their old entries behind by design (the key folds
-// in the source identity), so age is the only cheap orphan signal.
+// pruneThumbCache removes thumbnail cache files older than thumbPrunDays; rescraped sources leave their old entries behind by design (the key folds in the source identity), so age is the only cheap orphan signal.
 func pruneThumbCache() {
 	entries, err := os.ReadDir(artCacheDir)
 	if err != nil {
@@ -1444,9 +1397,7 @@ func (b *Browser) invalidateRootArt(root string) {
 	b.artMu.Unlock()
 }
 
-// InvalidateArt drops the cached artwork for a game so the next Draw reloads
-// it from disk. Called by the scraper when new art has landed. A title can
-// exist on both cards, so every matching entry is dropped.
+// InvalidateArt drops the cached artwork for a game so the next Draw reloads it from disk. Called by the scraper when new art has landed. A title can exist on both cards, so every matching entry is dropped.
 func (b *Browser) InvalidateArt(system, title string) {
 	suffix := "\x00" + system + "\x00" + title
 	b.artMu.Lock()

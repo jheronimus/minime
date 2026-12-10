@@ -2,9 +2,7 @@ package main
 
 import "testing"
 
-// TestXboxSchemeChords covers the external-pad scheme: Select replaces the
-// missing Menu button, so Select+X opens the menu and every Menu combo becomes
-// a Select combo.
+// TestXboxSchemeChords covers the external-pad scheme: Select replaces the missing Menu button, so Select+X opens the menu and every Menu combo becomes a Select combo.
 func TestXboxSchemeChords(t *testing.T) {
 	const (
 		keySelect = 314 // BTN_SELECT
@@ -81,9 +79,7 @@ func TestXboxFaceLayout(t *testing.T) {
 	}
 }
 
-// TestDefaultShortcutTable pins the documented default chords. The table is
-// the single source of truth for shortcuts, so any accidental rebind shows up
-// here.
+// TestDefaultShortcutTable pins the documented default chords. The table is the single source of truth for shortcuts, so any accidental rebind shows up here.
 func TestDefaultShortcutTable(t *testing.T) {
 	want := map[ShortcutAction]uint32{
 		ShortcutMenu:           1 << ActionMenu,
@@ -239,8 +235,7 @@ func TestInputServicePublishPortOwnership(t *testing.T) {
 	}
 }
 
-// TestMenuChordsNeverOpenMenu covers the regression where releasing Menu after
-// a shortcut used to open it, including when Menu was pressed last.
+// TestMenuChordsNeverOpenMenu covers the regression where releasing Menu after a shortcut used to open it, including when Menu was pressed last.
 func TestMenuChordsNeverOpenMenu(t *testing.T) {
 	const (
 		keyR1     = 18  // KEY_E -> R1 (BTN_TR is 311)
@@ -336,8 +331,7 @@ func TestMenuChordsNeverOpenMenu(t *testing.T) {
 	}
 }
 
-// TestDesktopShortcutChords exercises the desktop mask transition path the
-// same way Poll feeds it, including Menu pressed last.
+// TestDesktopShortcutChords exercises the desktop mask transition path the same way Poll feeds it, including Menu pressed last.
 func TestDesktopShortcutChords(t *testing.T) {
 	const (
 		menu = 1 << ActionMenu
@@ -392,9 +386,7 @@ func TestVolumeRepeat(t *testing.T) {
 	}
 }
 
-// TestVolumeChordAcrossNodes covers the handheld's split evdev topology: the
-// volume rocker is its own node, so Menu+Volume must still form the brightness
-// chord and Menu's release must not open the menu afterwards.
+// TestVolumeChordAcrossNodes covers the handheld's split evdev topology: the volume rocker is its own node, so Menu+Volume must still form the brightness chord and Menu's release must not open the menu afterwards.
 func TestVolumeChordAcrossNodes(t *testing.T) {
 	input := NewInputService(nil)
 	defer func() { _ = input.Close() }()

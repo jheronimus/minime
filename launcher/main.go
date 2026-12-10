@@ -20,9 +20,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-// main boots the launcher in a fixed order: CLI commands, process/runtime
-// setup, settings, audio warm-up, card probe, the domain loops behind the
-// boot splash, and finally the Ebiten loop.
+// main boots the launcher in a fixed order: CLI commands, process/runtime setup, settings, audio warm-up, card probe, the domain loops behind the boot splash, and finally the Ebiten loop.
 func main() {
 	opts, handled, code := HandleCLI(os.Args[1:])
 	if handled {
@@ -106,9 +104,7 @@ func main() {
 	}
 }
 
-// initRuntime prepares the process: it moves into the persistent app root and
-// fixes the musl process-name pointers before any GL/DRM call, then makes sure
-// the directory layout exists and no stale ROM extraction is left behind.
+// initRuntime prepares the process: it moves into the persistent app root and fixes the musl process-name pointers before any GL/DRM call, then makes sure the directory layout exists and no stale ROM extraction is left behind.
 func initRuntime() {
 	initLogging()
 	bootProfile("main.start")
@@ -130,9 +126,7 @@ func initRuntime() {
 	bootProfile("startup.cleanup.done")
 }
 
-// preferRuntimeCache moves regenerable caches off the FAT card. Mesa reads its
-// shader cache during Ebiten/GL initialization, so keeping it on tmpfs avoids
-// card page-in on every boot. An explicit non-card XDG_CACHE_HOME is respected.
+// preferRuntimeCache moves regenerable caches off the FAT card. Mesa reads its shader cache during Ebiten/GL initialization, so keeping it on tmpfs avoids card page-in on every boot. An explicit non-card XDG_CACHE_HOME is respected.
 func preferRuntimeCache() {
 	if runtime.GOOS != "linux" {
 		return
@@ -148,8 +142,7 @@ func preferRuntimeCache() {
 	_ = os.Setenv("XDG_CACHE_HOME", dir)
 }
 
-// bootSettings loads the persisted settings and applies the saved interface
-// theme. It runs before anything that needs the theme or the user's volume.
+// bootSettings loads the persisted settings and applies the saved interface theme. It runs before anything that needs the theme or the user's volume.
 func bootSettings() *SettingsStore {
 	bootProfile("settings.load.begin")
 	settings := NewSettingsStore(DefaultSettingsPath())
@@ -158,9 +151,7 @@ func bootSettings() *SettingsStore {
 	return settings
 }
 
-// bootCards probes the hardware and both SD slots. The boot card is mounted
-// by the initramfs; cards inserted later are picked up by the cards watch
-// loop.
+// bootCards probes the hardware and both SD slots. The boot card is mounted by the initramfs; cards inserted later are picked up by the cards watch loop.
 func bootCards() *CardManager {
 	cards := NewCardManager(appRoot())
 	bootProfile("cards.probe.begin")
@@ -214,8 +205,7 @@ func bootAudio(settings *SettingsStore) *audioBoot {
 	return b
 }
 
-// soundsNow reports the sound effects once they exist without blocking, and
-// done=true when the warm-up has finished either way.
+// soundsNow reports the sound effects once they exist without blocking, and done=true when the warm-up has finished either way.
 func (b *audioBoot) soundsNow() (*SoundEffects, bool) {
 	select {
 	case <-b.ready:
@@ -250,9 +240,7 @@ func bootProfile(stage string) {
 		time.Since(bootProfileStart).Round(time.Millisecond), kernelUptime(), stage)
 }
 
-// kernelUptime reports seconds since the kernel started, so the launcher's
-// stages can be lined up with dmesg and the initramfs. It is only for boot
-// diagnostics; the file is cheap to read and never missing on Linux.
+// kernelUptime reports seconds since the kernel started, so the launcher's stages can be lined up with dmesg and the initramfs. It is only for boot diagnostics; the file is cheap to read and never missing on Linux.
 func kernelUptime() string {
 	data, err := os.ReadFile("/proc/uptime")
 	if err != nil {
@@ -265,9 +253,7 @@ func kernelUptime() string {
 	return fields[0]
 }
 
-// initMusl fixes uninitialized process name pointers in musl libc.
-// Purego/non-CGO Go binaries bypass musl's __libc_start_main, leaving __progname
-// NULL. Mesa's drirc queries it during GBM startup and crashes if uninitialized.
+// initMusl fixes uninitialized process name pointers in musl libc. Purego/non-CGO Go binaries bypass musl's __libc_start_main, leaving __progname NULL. Mesa's drirc queries it during GBM startup and crashes if uninitialized.
 func initMusl() {
 	for _, libName := range []string{"libc.musl-aarch64.so.1", "libc.musl-armhf.so.1", "libc.musl-x86_64.so.1"} {
 		libc, err := purego.Dlopen(libName, purego.RTLD_LAZY|purego.RTLD_GLOBAL)
@@ -367,10 +353,7 @@ type app struct {
 	closeOnce sync.Once
 }
 
-// newApp creates the loop's app shell immediately and wires the services in
-// the background, so Ebiten and the framebuffer splash can start without
-// waiting for audio, the browser scan or the D-Bus clients. The splash stays up
-// until both the animation and initServices are done.
+// newApp creates the loop's app shell immediately and wires the services in the background, so Ebiten and the framebuffer splash can start without waiting for audio, the browser scan or the D-Bus clients. The splash stays up until both the animation and initServices are done.
 func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, audio *audioBoot) (*app, error) {
 	ebiten.SetWindowTitle("Minime")
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
@@ -411,9 +394,7 @@ func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, a
 	return a, nil
 }
 
-// initServices builds every launcher service and publishes it to the app. It
-// runs off the main goroutine, so the splash owns the screen while this work
-// and Ebiten's own initialization proceed in parallel.
+// initServices builds every launcher service and publishes it to the app. It runs off the main goroutine, so the splash owns the screen while this work and Ebiten's own initialization proceed in parallel.
 func (a *app) initServices() {
 	audioSvc, sfx, err := a.audioBoot.wait()
 	if err != nil {
@@ -493,8 +474,7 @@ func (a *app) initServices() {
 	close(a.ready)
 }
 
-// Close shuts the services down in reverse boot order, after banking the
-// running game's state.
+// Close shuts the services down in reverse boot order, after banking the running game's state.
 func (a *app) stopFramebufferSplash() {
 	if a.splashStop == nil {
 		return
@@ -513,8 +493,7 @@ const (
 // requestPowerOff asks for a clean shutdown; safe from a worker goroutine.
 func (a *app) requestPowerOff() { a.powerReq.Store(powerOff) }
 
-// requestRestart asks for a clean restart, used by the update and card-settings
-// paths; safe from a worker goroutine.
+// requestRestart asks for a clean restart, used by the update and card-settings paths; safe from a worker goroutine.
 func (a *app) requestRestart() { a.powerReq.Store(powerRestart) }
 
 func (a *app) Close() {
@@ -560,12 +539,7 @@ func (a *app) close() {
 	}
 }
 
-// bootMode applies the boot-time launch switches: MINIME_LAUNCH_SYSTEM and
-// MINIME_LAUNCH_ROM boot straight into a game for on-device profiling and
-// smoke tests, MINIME_LAUNCH_SLOT resumes a savestate slot on the way in.
-// MINIME_LAUNCH_CORE/TITLE and MINIME_RESTART_SLOT are set by the display
-// restart so the replacement process can resume and then delete its
-// temporary slot. All are unset in normal runs.
+// bootMode applies the boot-time launch switches: MINIME_LAUNCH_SYSTEM and MINIME_LAUNCH_ROM boot straight into a game for on-device profiling and smoke tests, MINIME_LAUNCH_SLOT resumes a savestate slot on the way in. MINIME_LAUNCH_CORE/TITLE and MINIME_RESTART_SLOT are set by the display restart so the replacement process can resume and then delete its temporary slot. All are unset in normal runs.
 func (a *app) bootMode() {
 	rom := os.Getenv("MINIME_LAUNCH_ROM")
 	if rom == "" {
@@ -605,8 +579,7 @@ func (a *app) bootMode() {
 	}
 }
 
-// launch creates the game session for req, resuming its savestate slot when
-// one is set.
+// launch creates the game session for req, resuming its savestate slot when one is set.
 func (a *app) launch(req *LaunchRequest) {
 	// The data card's BIOS files are merged into the boot card's bios/ when the
 	// card mounts, so the cores keep one real system directory.
@@ -788,8 +761,7 @@ func (a *app) pollGlobalHotkeys() {
 	}
 }
 
-// adjustVolume steps the hardware mixer and shows its OSD pill; a running game
-// follows the same level so emulation and interface stay at unity gain.
+// adjustVolume steps the hardware mixer and shows its OSD pill; a running game follows the same level so emulation and interface stay at unity gain.
 func (a *app) adjustVolume(up bool) {
 	if a.audio == nil {
 		return
@@ -822,14 +794,12 @@ func (a *app) adjustBrightness(up bool) {
 	})
 }
 
-// notify shows an OSD notice; safe from domain goroutines, which must not
-// touch UI state the frame loop reads.
+// notify shows an OSD notice; safe from domain goroutines, which must not touch UI state the frame loop reads.
 func (a *app) notify(o NoticeOptions) {
 	a.onMain(func() { a.osd.show(o) })
 }
 
-// withFrozenPlayback pauses session audio around fn, used by the power domain
-// around hardware suspend so the DAC does not hold the codec awake.
+// withFrozenPlayback pauses session audio around fn, used by the power domain around hardware suspend so the DAC does not hold the codec awake.
 func (a *app) withFrozenPlayback(fn func()) {
 	if a.session != nil {
 		a.session.PauseAudio()
@@ -840,8 +810,7 @@ func (a *app) withFrozenPlayback(fn func()) {
 	}
 }
 
-// bankStateForPowerOff banks the running game before a power-off and returns
-// the OSD subtitle describing the outcome. It runs on the main goroutine.
+// bankStateForPowerOff banks the running game before a power-off and returns the OSD subtitle describing the outcome. It runs on the main goroutine.
 func (a *app) bankStateForPowerOff() string {
 	subtitle := "Powering off..."
 	if a.session != nil {
@@ -858,8 +827,7 @@ func (a *app) bankStateForPowerOff() string {
 	return subtitle
 }
 
-// onMain schedules fn to run on the next Update. Background workers post
-// results this way instead of mutating UI state the frame loop reads.
+// onMain schedules fn to run on the next Update. Background workers post results this way instead of mutating UI state the frame loop reads.
 func (a *app) onMain(fn func()) {
 	a.dispatch <- fn
 }
@@ -876,8 +844,7 @@ func (a *app) runDispatched() {
 	}
 }
 
-// gameplayActive reports whether in-game shortcuts should act: a session is
-// running and the menu is not covering it.
+// gameplayActive reports whether in-game shortcuts should act: a session is running and the menu is not covering it.
 func (a *app) gameplayActive() bool {
 	return a.session != nil && (a.menu == nil || !a.menu.IsOpen())
 }
@@ -1043,9 +1010,7 @@ func (a *app) draw(screen *ebiten.Image) {
 	a.drawOverlays(screen, a.session == nil)
 }
 
-// drawHDMI presents the launcher and menu through a 640x480 logical canvas
-// scaled to the TV output. Gameplay frames go straight to the screen so cores
-// keep their native resolution; the canvas then only carries overlays.
+// drawHDMI presents the launcher and menu through a 640x480 logical canvas scaled to the TV output. Gameplay frames go straight to the screen so cores keep their native resolution; the canvas then only carries overlays.
 func (a *app) drawHDMI(screen *ebiten.Image) bool {
 	if a.uiCanvas == nil {
 		a.uiCanvas = ebiten.NewImage(defaultWidth, defaultHeight)
@@ -1068,8 +1033,7 @@ func (a *app) drawHDMI(screen *ebiten.Image) bool {
 	return true
 }
 
-// drawOverlays renders everything above the base screen: pause label, menu,
-// launcher chrome, FPS readout, dialog and OSD.
+// drawOverlays renders everything above the base screen: pause label, menu, launcher chrome, FPS readout, dialog and OSD.
 func (a *app) drawOverlays(dst *ebiten.Image, browserBase bool) {
 	// The pause shortcut freezes the game under a small label; the menu has
 	// its own paused card, so only draw this while no overlay is open.
@@ -1096,8 +1060,7 @@ func (a *app) drawOverlays(dst *ebiten.Image, browserBase bool) {
 	a.osd.draw(dst)
 }
 
-// updateDialog routes one input poll through the open dialog, plays the matching
-// interface sound and runs its answer when it closes.
+// updateDialog routes one input poll through the open dialog, plays the matching interface sound and runs its answer when it closes.
 func (a *app) updateDialog() {
 	var mask uint32
 	if a.input != nil {
@@ -1120,9 +1083,7 @@ func (a *app) updateDialog() {
 	}
 }
 
-// drawLauncherChrome renders the launcher status bar (mockup 01): Wi-Fi,
-// Bluetooth, battery and clock at the top-right. Gameplay frames don't show
-// launcher chrome.
+// drawLauncherChrome renders the launcher status bar (mockup 01): Wi-Fi, Bluetooth, battery and clock at the top-right. Gameplay frames don't show launcher chrome.
 func (a *app) drawLauncherChrome(screen *ebiten.Image) {
 	var s StatusBar
 	if a.wifi != nil {

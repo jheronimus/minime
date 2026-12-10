@@ -472,9 +472,7 @@ func (s *GameSession) Title() string {
 	return s.title
 }
 
-// Start begins emulation on its own goroutine. Everything that touches the
-// core from the app loop (menu options, savestates) must happen before Start
-// or between Pause and Resume.
+// Start begins emulation on its own goroutine. Everything that touches the core from the app loop (menu options, savestates) must happen before Start or between Pause and Resume.
 func (s *GameSession) Start() {
 	if s.running {
 		return
@@ -498,9 +496,7 @@ func (s *GameSession) stopCore() {
 	s.running = false
 }
 
-// coreLoop runs the core on its own clock. The presenter samples the newest
-// completed frame, so a frame that overruns its period costs one repeated
-// picture instead of a stall of the whole pipeline.
+// coreLoop runs the core on its own clock. The presenter samples the newest completed frame, so a frame that overruns its period costs one repeated picture instead of a stall of the whole pipeline.
 func (s *GameSession) coreLoop(stop <-chan struct{}) {
 	timer := time.NewTimer(time.Hour)
 	if !timer.Stop() {
@@ -543,8 +539,7 @@ func (s *GameSession) coreLoop(stop <-chan struct{}) {
 	}
 }
 
-// Pause stops emulation so the menu can touch core state, and switches the app
-// loop to 60 Hz for navigation.
+// Pause stops emulation so the menu can touch core state, and switches the app loop to 60 Hz for navigation.
 func (s *GameSession) Pause() {
 	s.stopCore()
 	s.frame.OnPause()
@@ -573,9 +568,7 @@ func (s *GameSession) ResumeAudio() {
 	}
 }
 
-// SetOutputVolume scales the desktop player's volume to the platform mixer
-// level. Handhelds own volume in the ALSA mixer and keep the player at unity
-// gain, so this is a no-op on Linux.
+// SetOutputVolume scales the desktop player's volume to the platform mixer level. Handhelds own volume in the ALSA mixer and keep the player at unity gain, so this is a no-op on Linux.
 func (s *GameSession) SetOutputVolume(percent int) {
 	if runtime.GOOS == "linux" || s.audioPlayer == nil {
 		return
@@ -583,8 +576,7 @@ func (s *GameSession) SetOutputVolume(percent int) {
 	s.audioPlayer.SetVolume(float64(percent) / 100.0)
 }
 
-// suspendPlayback pauses the player and drops buffered samples so a held
-// fast-forward/rewind never plays stale sound.
+// suspendPlayback pauses the player and drops buffered samples so a held fast-forward/rewind never plays stale sound.
 func (s *GameSession) suspendPlayback() {
 	s.PauseAudio()
 	s.audioBuf.Reset()
@@ -597,8 +589,7 @@ func (s *GameSession) restorePlayback() {
 	s.ResumeAudio()
 }
 
-// Options returns a snapshot of the options the core declared, with current
-// values filled in and options the core hides omitted.
+// Options returns a snapshot of the options the core declared, with current values filled in and options the core hides omitted.
 func (s *GameSession) Options() []CoreOption {
 	if len(s.optionDefs) == 0 {
 		return nil
@@ -615,9 +606,7 @@ func (s *GameSession) Options() []CoreOption {
 	return opts
 }
 
-// optionValue returns the saved override for key, or the core's default. It
-// runs while the core declares its options, so load-time reads already see
-// user values instead of only the live menu changes.
+// optionValue returns the saved override for key, or the core's default. It runs while the core declares its options, so load-time reads already see user values instead of only the live menu changes.
 func (s *GameSession) optionValue(key, def string) string {
 	if val, ok := s.persistedOptions[key]; ok && val != def {
 		s.optionsChanged = true
@@ -638,10 +627,7 @@ const (
 	CoreOptionsForCore
 )
 
-// persistedCoreOptions merges the overrides that apply when this game's core
-// declares its options: per-core settings first, then this game's overrides on
-// top. The game identity is the clean title, so every version resolves to the
-// same record.
+// persistedCoreOptions merges the overrides that apply when this game's core declares its options: per-core settings first, then this game's overrides on top. The game identity is the clean title, so every version resolves to the same record.
 func persistedCoreOptions(settings *SettingsStore, romsDir, system, title, coreID string) map[string]string {
 	merged := make(map[string]string)
 	if settings != nil {
@@ -660,10 +646,7 @@ func persistedCoreOptions(settings *SettingsStore, romsDir, system, title, coreI
 	return merged
 }
 
-// ApplyOptions persists the staged changes at the chosen scope and then hands
-// them to the running core. Nothing reaches the core before this call: the
-// Emulation page edits a draft, so an abandoned edit is simply dropped.
-// Unknown keys are ignored.
+// ApplyOptions persists the staged changes at the chosen scope and then hands them to the running core. Nothing reaches the core before this call: the Emulation page edits a draft, so an abandoned edit is simply dropped. Unknown keys are ignored.
 func (s *GameSession) ApplyOptions(values map[string]string, scope CoreOptionScope) error {
 	changed := make(map[string]string, len(values))
 	for key, value := range values {
@@ -711,9 +694,7 @@ func (s *GameSession) persistGameOptions(values map[string]string) error {
 	})
 }
 
-// persistCoreOptions stores overrides in settings.json and removes the same
-// keys from this game's record, so an earlier game-only choice cannot shadow
-// the new always-on value.
+// persistCoreOptions stores overrides in settings.json and removes the same keys from this game's record, so an earlier game-only choice cannot shadow the new always-on value.
 func (s *GameSession) persistCoreOptions(values map[string]string) error {
 	if s.settings != nil {
 		if err := s.settings.Update(func(cfg *Settings) {
@@ -752,8 +733,7 @@ func (s *GameSession) persistCoreOptions(values map[string]string) error {
 
 // --- DiscsBackend, consumed by the menu ---
 
-// DiskCount reports how many discs the loaded game exposes. Cores without
-// disk control, and single-disc games, report 0 or 1.
+// DiskCount reports how many discs the loaded game exposes. Cores without disk control, and single-disc games, report 0 or 1.
 func (s *GameSession) DiskCount() int {
 	dc := s.core.DiskControlCallback
 	if dc == nil || dc.GetNumImages == nil {
@@ -771,8 +751,7 @@ func (s *GameSession) CurrentDisk() int {
 	return int(dc.GetImageIndex())
 }
 
-// SwapDisk ejects the tray, selects the given disc and closes it again. The
-// menu calls this only while the session is paused.
+// SwapDisk ejects the tray, selects the given disc and closes it again. The menu calls this only while the session is paused.
 func (s *GameSession) SwapDisk(index int) error {
 	dc := s.core.DiskControlCallback
 	if dc == nil || dc.SetImageIndex == nil || dc.GetNumImages == nil {
@@ -795,8 +774,7 @@ func (s *GameSession) SwapDisk(index int) error {
 	return nil
 }
 
-// Update implements ebiten.Game. Emulation runs on its own goroutine, so the
-// app loop has nothing to advance here.
+// Update implements ebiten.Game. Emulation runs on its own goroutine, so the app loop has nothing to advance here.
 func (s *GameSession) Update() error {
 	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
 		return ebiten.Termination
@@ -813,8 +791,7 @@ var (
 	presentEnabled   = os.Getenv("MINIME_NOPRESENT") == ""
 )
 
-// Draw implements ebiten.Game: upload the newest completed frame, if one
-// arrived, and present it.
+// Draw implements ebiten.Game: upload the newest completed frame, if one arrived, and present it.
 func (s *GameSession) Draw(screen *ebiten.Image) {
 	// MINIME_NOPRESENT is a profiling A/B switch: it leaves the GPU blit out of
 	// the frame so the fixed present cost can be measured on its own.
@@ -863,12 +840,10 @@ func (s *GameSession) Close() error {
 
 // --- SavestatesBackend, consumed by the menu ---
 
-// SaveState serializes the game into the active slot, then advances the
-// active slot to the next empty one.
+// SaveState serializes the game into the active slot, then advances the active slot to the next empty one.
 func (s *GameSession) SaveState() (int, error) { return s.frame.SaveSavestate() }
 
-// SaveStateSlot serializes the game into the given slot, used by menu saves
-// where the player picked the slot.
+// SaveStateSlot serializes the game into the given slot, used by menu saves where the player picked the slot.
 func (s *GameSession) SaveStateSlot(slot int) error { return s.frame.SaveSavestateSlot(slot) }
 
 // SaveOnQuit stores the current state in the active slot before teardown.
@@ -884,8 +859,7 @@ func (s *GameSession) ActiveStateSlot() int { return s.frame.ActiveSlot() }
 // SetActiveStateSlot moves the shortcut save target.
 func (s *GameSession) SetActiveStateSlot(slot int) { s.frame.SetActiveSlot(slot) }
 
-// NewestStateSlot returns the most recently written slot, or -1 when the game
-// has no savestates.
+// NewestStateSlot returns the most recently written slot, or -1 when the game has no savestates.
 func (s *GameSession) NewestStateSlot() int { return s.frame.NewestSlot() }
 
 // Slots reports the savestate slots of the running game.
@@ -927,11 +901,7 @@ func extractZipToTemp(romPath string) (string, string, error) {
 	return outPath, dir, nil
 }
 
-// sweepStaleTempROMs removes extraction directories left behind by a run that
-// was killed before it could clean up. Without it a 32 MB /tmp fills after a few
-// power losses. Directories are tagged with their owner's pid, so a live
-// instance is never disturbed; an untagged directory predates the tag and is
-// stale by definition.
+// sweepStaleTempROMs removes extraction directories left behind by a run that was killed before it could clean up. Without it a 32 MB /tmp fills after a few power losses. Directories are tagged with their owner's pid, so a live instance is never disturbed; an untagged directory predates the tag and is stale by definition.
 func sweepStaleTempROMs() {
 	tmp := os.TempDir()
 	entries, err := os.ReadDir(tmp)
@@ -976,8 +946,7 @@ func processAlive(pid int) bool {
 	return err == nil || errors.Is(err, os.ErrPermission)
 }
 
-// coreName derives the core identifier used for settings storage from a core
-// library path, e.g. "/usr/lib/libretro/genesis_plus_gx_libretro.so" → "genesis_plus_gx".
+// coreName derives the core identifier used for settings storage from a core library path, e.g. "/usr/lib/libretro/genesis_plus_gx_libretro.so" → "genesis_plus_gx".
 func coreName(corePath string) string {
 	base := filepath.Base(corePath)
 	base = strings.TrimSuffix(base, filepath.Ext(base))

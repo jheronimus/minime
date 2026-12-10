@@ -12,10 +12,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-// Screenshots live in a screenshots/ directory at the card root. System
-// screenshots (launcher and menus) go to the boot card's directory only; game
-// screenshots go under screenshots/<rom title>/ on the card the game came from.
-// The archive form is system<N>.png, numbered independently per directory.
+// Screenshots live in a screenshots/ directory at the card root. System screenshots (launcher and menus) go to the boot card's directory only; game screenshots go under screenshots/<rom title>/ on the card the game came from. The archive form is system<N>.png, numbered independently per directory.
 func screenshotRoot(root string) string { return filepath.Join(root, "screenshots") }
 
 func gameScreenshotDir(root, romPath string) string {
@@ -74,8 +71,7 @@ func writeScreenshotPNG(path string, frame Frame) error {
 	return nil
 }
 
-// Screenshot writes the game's last presented frame into its per-title
-// screenshots folder on the same card as the ROM.
+// Screenshot writes the game's last presented frame into its per-title screenshots folder on the same card as the ROM.
 func (s *GameSession) Screenshot() (string, error) {
 	frame, ok := s.frames.Capture()
 	if !ok {
@@ -92,9 +88,7 @@ func (s *GameSession) Screenshot() (string, error) {
 	return path, nil
 }
 
-// takeScreenshot stores a running game's frame. Menus and the launcher use the
-// system path because their content lives in the Ebiten screen, not the core
-// frame queue.
+// takeScreenshot stores a running game's frame. Menus and the launcher use the system path because their content lives in the Ebiten screen, not the core frame queue.
 func (a *app) takeScreenshot() {
 	path, err := a.session.Screenshot()
 	if err != nil {
@@ -113,8 +107,7 @@ func (a *app) takeScreenshot() {
 	})
 }
 
-// requestSystemScreenshot defers the capture to Draw, after every overlay has
-// been composited. The toast is shown only once the pixels are safely on disk.
+// requestSystemScreenshot defers the capture to Draw, after every overlay has been composited. The toast is shown only once the pixels are safely on disk.
 func (a *app) requestSystemScreenshot() { a.screenshotRequested = true }
 
 func (a *app) captureSystemScreenshot(screen *ebiten.Image) {

@@ -88,8 +88,7 @@ func TestLibraryReconcileRemovesMissingGames(t *testing.T) {
 	}
 }
 
-// TestLibraryReconcileCleansRemovedGameMedia pins the watcher contract: when
-// a game's ROM disappears from the card, its scraped art goes with it.
+// TestLibraryReconcileCleansRemovedGameMedia pins the watcher contract: when a game's ROM disappears from the card, its scraped art goes with it.
 func TestLibraryReconcileCleansRemovedGameMedia(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "roms")
 	game := GameEntry{Root: filepath.Dir(root), System: "gb", Title: "Zelda"}
@@ -201,8 +200,7 @@ func TestLibraryCoreOptionsPersistAcrossReconcile(t *testing.T) {
 	}
 }
 
-// TestLibraryUpdateSavesInPlaceMapEdits pins the deep copy in libraryUpdate:
-// promotion deletes keys from the nested map rather than replacing it.
+// TestLibraryUpdateSavesInPlaceMapEdits pins the deep copy in libraryUpdate: promotion deletes keys from the nested map rather than replacing it.
 func TestLibraryUpdateSavesInPlaceMapEdits(t *testing.T) {
 	root := t.TempDir()
 	if err := libraryUpdate(root, "gba", "Game", func(record *LibraryGame) {
@@ -240,8 +238,7 @@ func TestLibraryRemoveDropsCoreOptions(t *testing.T) {
 	}
 }
 
-// gameOptionsFixture builds a card with a two-version GBA game, a fake core
-// directory carrying two GBA cores, and a browser to post results through.
+// gameOptionsFixture builds a card with a two-version GBA game, a fake core directory carrying two GBA cores, and a browser to post results through.
 func gameOptionsFixture(t *testing.T) (*Browser, *gameOptions, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -276,8 +273,7 @@ func gameOptionsFixture(t *testing.T) (*Browser, *gameOptions, string) {
 	return b, o, filepath.Join(root, "roms")
 }
 
-// drainDispatch drains the browser's posted results; cond-style helpers call
-// it before checking their condition.
+// drainDispatch drains the browser's posted results; cond-style helpers call it before checking their condition.
 func drainDispatch(b *Browser) {
 	for {
 		select {
@@ -339,8 +335,7 @@ func TestGameOptionsVersionAndCore(t *testing.T) {
 	}
 }
 
-// TestBrowserLaunchVersionDefaults pins the picker removal: a launch uses the
-// remembered version, else the game's original (first) version.
+// TestBrowserLaunchVersionDefaults pins the picker removal: a launch uses the remembered version, else the game's original (first) version.
 func TestBrowserLaunchVersionDefaults(t *testing.T) {
 	b, o, roms := gameOptionsFixture(t)
 	g := o.game
@@ -359,8 +354,7 @@ func TestBrowserLaunchVersionDefaults(t *testing.T) {
 	}
 }
 
-// TestBrowserSelectOpensOptions covers the Select trigger: Select opens the
-// game options menu, A still launches.
+// TestBrowserSelectOpensOptions covers the Select trigger: Select opens the game options menu, A still launches.
 func TestBrowserSelectOpensOptions(t *testing.T) {
 	b, o, _ := gameOptionsFixture(t)
 	b.games = []GameEntry{o.game}
@@ -384,8 +378,7 @@ func TestBrowserSelectOpensOptions(t *testing.T) {
 	}
 }
 
-// TestGameOptionsRescrapeFlow drives the whole rescrape path against a stub
-// server: keyboard → search → preview → back to matches → preview → apply.
+// TestGameOptionsRescrapeFlow drives the whole rescrape path against a stub server: keyboard → search → preview → back to matches → preview → apply.
 func TestGameOptionsRescrapeFlow(t *testing.T) {
 	b, o, roms := gameOptionsFixture(t)
 	scraper := rescrapeStub(t, roms)
@@ -450,8 +443,7 @@ func TestGameOptionsRescrapeFlow(t *testing.T) {
 	}
 }
 
-// TestGameOptionsRescrapeBackToMenu covers the full back walk: matches →
-// keyboard (text kept) → options menu.
+// TestGameOptionsRescrapeBackToMenu covers the full back walk: matches → keyboard (text kept) → options menu.
 func TestGameOptionsRescrapeBackToMenu(t *testing.T) {
 	b, o, roms := gameOptionsFixture(t)
 	scraper := rescrapeStub(t, roms)
@@ -547,8 +539,7 @@ func TestGameOptionsDelete(t *testing.T) {
 	}
 }
 
-// rescrapeStub builds a scraper pointed at a stub ScreenScraper server whose
-// search finds two matches and whose jeuInfos serves png art for the first.
+// rescrapeStub builds a scraper pointed at a stub ScreenScraper server whose search finds two matches and whose jeuInfos serves png art for the first.
 func rescrapeStub(t *testing.T, romsDir string) *Scraper {
 	t.Helper()
 	var srvURL string

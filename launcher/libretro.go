@@ -297,8 +297,7 @@ type CoreOption struct {
 	Value string
 }
 
-// coreOptionFromVariable copies a v0 core option into Go-owned memory. The
-// first choice is the default per the v0 variable contract.
+// coreOptionFromVariable copies a v0 core option into Go-owned memory. The first choice is the default per the v0 variable contract.
 func coreOptionFromVariable(v *Variable) CoreOption {
 	opt := CoreOption{
 		Key:     v.Key(),
@@ -311,8 +310,7 @@ func coreOptionFromVariable(v *Variable) CoreOption {
 	return opt
 }
 
-// coreOptionFromDefinition copies a v1 core option definition into Go-owned
-// memory, preferring human-readable labels over raw values.
+// coreOptionFromDefinition copies a v1 core option definition into Go-owned memory, preferring human-readable labels over raw values.
 func coreOptionFromDefinition(d *CoreOptionDefinition) CoreOption {
 	opt := CoreOption{
 		Key:         d.Key(),
@@ -638,8 +636,7 @@ func (core *Core) Deinit() {
 	core.UnloadHandle()
 }
 
-// UnloadHandle closes the dlopen handle and clears callback state without
-// calling retro_deinit (for error paths before Init was called).
+// UnloadHandle closes the dlopen handle and clears callback state without calling retro_deinit (for error paths before Init was called).
 func (core *Core) UnloadHandle() {
 	if core.handle != 0 {
 		_ = purego.Dlclose(core.handle)
@@ -714,8 +711,7 @@ func (core *Core) Serialize(size uint) ([]byte, error) {
 	return buf, nil
 }
 
-// SerializeInto serializes internal state into buf. The buffer must be at
-// least SerializeSize bytes long.
+// SerializeInto serializes internal state into buf. The buffer must be at least SerializeSize bytes long.
 func (core *Core) SerializeInto(buf []byte) error {
 	if len(buf) == 0 || !core.retroSerialize(unsafe.Pointer(&buf[0]), uintptr(len(buf))) {
 		return errors.New("retro_serialize failed")
@@ -787,9 +783,7 @@ func (core *Core) BindPerfCallback(data unsafe.Pointer, f getTimeUsecFunc) {
 	cb.getTimeUsec = cbGetTimeUsec
 }
 
-// BindLogCallback installs the no-op log trampoline into the callback struct
-// a core passes via GET_LOG_INTERFACE. retro_log_printf_t is variadic, so a
-// purego frontend cannot format the message; see coreLogCallback.
+// BindLogCallback installs the no-op log trampoline into the callback struct a core passes via GET_LOG_INTERFACE. retro_log_printf_t is variadic, so a purego frontend cannot format the message; see coreLogCallback.
 func (core *Core) BindLogCallback(data unsafe.Pointer) {
 	(*cLogCallback)(data).log = cbLogCallback
 }
@@ -852,14 +846,10 @@ func coreGetTimeUsec() uintptr {
 	return uintptr(getTimeUsec())
 }
 
-// coreLogCallback is a no-op: retro_log_printf_t is variadic, which purego
-// callbacks cannot express, so the fixed prefix (level, format string) is all
-// a Go callee can receive. Cores like fceumm call log_cb unconditionally, so
-// the pointer must still be valid.
+// coreLogCallback is a no-op: retro_log_printf_t is variadic, which purego callbacks cannot express, so the fixed prefix (level, format string) is all a Go callee can receive. Cores like fceumm call log_cb unconditionally, so the pointer must still be valid.
 func coreLogCallback(level uint32, format *byte) {}
 
-// SetData is a setter for the data of a GameInfo type.
-// Callers passing a Go slice should keep it alive for the duration of LoadGame.
+// SetData is a setter for the data of a GameInfo type. Callers passing a Go slice should keep it alive for the duration of LoadGame.
 func (gi *GameInfo) SetData(bytes []byte) {
 	if len(bytes) == 0 {
 		gi.Data = nil

@@ -27,8 +27,7 @@ import (
 	"time"
 )
 
-// ssGameInfo queries ScreenScraper for the game matching a local ROM file by
-// hash and returns its available media entries.
+// ssGameInfo queries ScreenScraper for the game matching a local ROM file by hash and returns its available media entries.
 func ssGameInfo(ctx context.Context, user, pass, system, path string) ([]ssMedia, error) {
 	h, err := ssHashROM(path)
 	if err != nil {
@@ -37,8 +36,7 @@ func ssGameInfo(ctx context.Context, user, pass, system, path string) ([]ssMedia
 	return ssLookup(ctx, user, pass, system, h, true)
 }
 
-// stubScraperEnv points the screenscraper client at baseURL with developer
-// credentials filled in, restoring the originals after the test.
+// stubScraperEnv points the screenscraper client at baseURL with developer credentials filled in, restoring the originals after the test.
 func stubScraperEnv(t *testing.T, baseURL string) {
 	t.Helper()
 	oldBase, oldSearch, oldID, oldPass, oldInterval, oldOffline := ssBaseURL, ssSearchURL, ssDevID, ssDevPassword, ssMinInterval, ssOfflineWait
@@ -291,8 +289,7 @@ func TestSSPickMedia(t *testing.T) {
 	}
 }
 
-// scraperHarness wires a Scraper against a stub API server and records
-// onArt/onStatus callbacks.
+// scraperHarness wires a Scraper against a stub API server and records onArt/onStatus callbacks.
 func scraperHarness(t *testing.T, romsDir string) (*Scraper, *atomic.Int32, *atomic.Int32, func() []string, func() []string) {
 	t.Helper()
 
@@ -394,8 +391,7 @@ func TestScraperDownloadsArt(t *testing.T) {
 	}
 }
 
-// TestScraperNameFallback covers the case that made most zipped ROMs fail:
-// the hash query misses and the scraper must retry with the filename.
+// TestScraperNameFallback covers the case that made most zipped ROMs fail: the hash query misses and the scraper must retry with the filename.
 func TestScraperNameFallback(t *testing.T) {
 	romsDir := t.TempDir()
 	rom := filepath.Join(romsDir, "sfc", "Super Game (USA).zip")
@@ -450,8 +446,7 @@ func TestScraperNameFallback(t *testing.T) {
 	}
 }
 
-// TestScraperBackfillsWheel makes sure a screenshot-only library gets one
-// lookup for the missing wheel when no final status is recorded.
+// TestScraperBackfillsWheel makes sure a screenshot-only library gets one lookup for the missing wheel when no final status is recorded.
 func TestScraperBackfillsWheel(t *testing.T) {
 	romsDir := t.TempDir()
 	rom := filepath.Join(romsDir, "sfc", "Super Game (USA).sfc")
@@ -618,9 +613,7 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 	})
 }
 
-// TestSSSearchQueriesByName covers the rescrape flow's search endpoint: the
-// request carries no system filter and the results keep id, name, platform
-// and regions.
+// TestSSSearchQueriesByName covers the rescrape flow's search endpoint: the request carries no system filter and the results keep id, name, platform and regions.
 func TestSSSearchQueriesByName(t *testing.T) {
 	var query url.Values
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -658,9 +651,7 @@ func TestSSSearchQueriesByName(t *testing.T) {
 	}
 }
 
-// TestScraperInteractiveRescrape drives MatchArt and ApplyMatch against a
-// stub server: preview bytes download, apply writes both art layers under the
-// game's title, removes stale art in other formats and marks the game scraped.
+// TestScraperInteractiveRescrape drives MatchArt and ApplyMatch against a stub server: preview bytes download, apply writes both art layers under the game's title, removes stale art in other formats and marks the game scraped.
 func TestScraperInteractiveRescrape(t *testing.T) {
 	romsDir := filepath.Join(t.TempDir(), "roms")
 	pngData := testPNG(t, 8, 6)

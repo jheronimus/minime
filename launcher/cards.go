@@ -39,15 +39,13 @@ func (c Card) RomsDir() string { return filepath.Join(c.Root, "roms") }
 // SaveDir holds savestates and screenshots for the card's games.
 func (c Card) SaveDir() string { return filepath.Join(c.Root, "saves") }
 
-// BiosDir holds BIOS files. Cores take a single system directory, so files
-// from the data card are merged into the boot card's copy.
+// BiosDir holds BIOS files. Cores take a single system directory, so files from the data card are merged into the boot card's copy.
 func (c Card) BiosDir() string { return filepath.Join(c.Root, "bios") }
 
 // ConfigDir holds the settings replica.
 func (c Card) ConfigDir() string { return filepath.Join(c.Root, ".minime", "config") }
 
-// CheckDirs creates the card's directory layout: one roms folder per system
-// plus bios, saves and screenshots.
+// CheckDirs creates the card's directory layout: one roms folder per system plus bios, saves and screenshots.
 func CheckDirs(root string) error {
 	for _, sys := range Systems {
 		if err := os.MkdirAll(filepath.Join(root, "roms", sys), 0755); err != nil {
@@ -113,15 +111,10 @@ func (m *CardManager) SetNotify(f func(NoticeOptions)) { m.notify = f }
 // SetOnChange wires the slot-transition consumer. It runs before Watch.
 func (m *CardManager) SetOnChange(f func(state dataCardState, device string)) { m.onChange = f }
 
-// SetPolling enables or disables slot probing. Main turns it off while a game
-// or splash owns the cards, matching the policy that cards never mount or
-// unmount under a running game.
+// SetPolling enables or disables slot probing. Main turns it off while a game or splash owns the cards, matching the policy that cards never mount or unmount under a running game.
 func (m *CardManager) SetPolling(on bool) { m.polling.Store(on) }
 
-// Watch polls the second slot once a second, words the mount/removal toasts
-// and reports transitions to onChange. The first tick surfaces a card that was
-// already mounted at boot, so the launcher offers its settings replica and
-// shows the library without waiting for a hotplug event.
+// Watch polls the second slot once a second, words the mount/removal toasts and reports transitions to onChange. The first tick surfaces a card that was already mounted at boot, so the launcher offers its settings replica and shows the library without waiting for a hotplug event.
 func (m *CardManager) Watch() {
 	if runtime.GOOS != "linux" {
 		return
@@ -218,10 +211,7 @@ func (m *CardManager) DataCard() (Card, bool) {
 	return *m.data, true
 }
 
-// ProbeAsync schedules a slot probe off the caller's goroutine. Mounting a
-// card or repairing its FAT can take seconds, and the monitor loop must keep
-// servicing input and hotplug events meanwhile. A second request while a
-// probe is already running is coalesced.
+// ProbeAsync schedules a slot probe off the caller's goroutine. Mounting a card or repairing its FAT can take seconds, and the monitor loop must keep servicing input and hotplug events meanwhile. A second request while a probe is already running is coalesced.
 func (m *CardManager) ProbeAsync() {
 	if !m.probing.CompareAndSwap(false, true) {
 		return
@@ -232,9 +222,7 @@ func (m *CardManager) ProbeAsync() {
 	}()
 }
 
-// Probe re-reads the second slot and reports whether anything changed. It only
-// stats block devices unless a card actually appeared or disappeared, so it is
-// cheap enough for the update loop.
+// Probe re-reads the second slot and reports whether anything changed. It only stats block devices unless a card actually appeared or disappeared, so it is cheap enough for the update loop.
 func (m *CardManager) Probe() bool {
 	if runtime.GOOS != "linux" {
 		return false
@@ -309,9 +297,7 @@ func (m *CardManager) Probe() bool {
 	return true
 }
 
-// FormatPending erases the card in the second slot, recreates it as FAT32
-// labelled "roms" with the standard directory layout, and mounts it. Every
-// byte on the card is lost.
+// FormatPending erases the card in the second slot, recreates it as FAT32 labelled "roms" with the standard directory layout, and mounts it. Every byte on the card is lost.
 func (m *CardManager) FormatPending() error {
 	m.op.Lock()
 	defer m.op.Unlock()
@@ -341,8 +327,7 @@ func (m *CardManager) FormatPending() error {
 	return nil
 }
 
-// secondSlotDevice finds a card that is not the boot card: its first FAT
-// partition, or the whole device when it carries no partition table.
+// secondSlotDevice finds a card that is not the boot card: its first FAT partition, or the whole device when it carries no partition table.
 func secondSlotDevice(systemRoot string) string {
 	sysDev := mountSource(systemRoot)
 	sysDisk := baseDisk(sysDev)
@@ -373,8 +358,7 @@ func secondSlotDevice(systemRoot string) string {
 	return found[0]
 }
 
-// baseDisk strips a partition suffix: /dev/mmcblk0p1 and /dev/sda1 both map to
-// their whole device.
+// baseDisk strips a partition suffix: /dev/mmcblk0p1 and /dev/sda1 both map to their whole device.
 func baseDisk(dev string) string {
 	if i := strings.LastIndex(dev, "p"); i > 0 {
 		if _, err := strconv.Atoi(dev[i+1:]); err == nil {
@@ -404,15 +388,13 @@ func mountSource(path string) string {
 	return ""
 }
 
-// devicePresent reports whether a block device is still enumerated, which is
-// how an ejected card is noticed without touching the dead mount.
+// devicePresent reports whether a block device is still enumerated, which is how an ejected card is noticed without touching the dead mount.
 func devicePresent(dev string) bool {
 	_, err := os.Stat(filepath.Join("/sys/class/block", filepath.Base(dev)))
 	return err == nil
 }
 
-// mountDataCard mounts dev at the data root and makes sure the standard
-// directory layout exists on it.
+// mountDataCard mounts dev at the data root and makes sure the standard directory layout exists on it.
 func mountDataCard(dev, root string) (Card, error) {
 	if err := os.MkdirAll(root, 0755); err != nil {
 		return Card{}, err
@@ -433,10 +415,7 @@ func mountDataCard(dev, root string) (Card, error) {
 	return card, nil
 }
 
-// mergeBIOSLocked copies any BIOS file from the data card that the boot card
-// does not have yet. Cores get one system directory and may write into it, so
-// the boot card's copy stays authoritative and real. Must hold m.mu for
-// writing.
+// mergeBIOSLocked copies any BIOS file from the data card that the boot card does not have yet. Cores get one system directory and may write into it, so the boot card's copy stays authoritative and real. Must hold m.mu for writing.
 func (m *CardManager) mergeBIOSLocked() {
 	if m.data == nil {
 		return
@@ -500,8 +479,7 @@ func unmountDir(path string) {
 // them with the format and settings-replica dialogs below. The dialog
 // primitive itself lives in ui.go.
 
-// raiseFormatPrompt offers to prepare an unusable card. Formatting erases the
-// card, so it always takes an explicit yes.
+// raiseFormatPrompt offers to prepare an unusable card. Formatting erases the card, so it always takes an explicit yes.
 func (a *app) raiseFormatPrompt() {
 	a.cardPrompted = true
 	a.dialog = &dialog{
@@ -528,9 +506,7 @@ func (a *app) raiseFormatPrompt() {
 	}
 }
 
-// checkSettingsReplica reconciles the boot card's live settings with the data
-// card's mirror. It runs once per card change, on its own goroutine: the
-// adoption prompt blocks until the user has answered.
+// checkSettingsReplica reconciles the boot card's live settings with the data card's mirror. It runs once per card change, on its own goroutine: the adoption prompt blocks until the user has answered.
 func (a *app) checkSettingsReplica() {
 	if a.settingsChecked {
 		return
@@ -552,8 +528,7 @@ func (a *app) checkSettingsReplica() {
 	}()
 }
 
-// promptSettingsSync asks whether to adopt the data card's settings. It blocks
-// until the user has answered, so it runs on the sync goroutine.
+// promptSettingsSync asks whether to adopt the data card's settings. It blocks until the user has answered, so it runs on the sync goroutine.
 func (a *app) promptSettingsSync(d SyncDecision) bool {
 	answer := make(chan int, 1)
 	a.onMain(func() {
@@ -568,8 +543,7 @@ func (a *app) promptSettingsSync(d SyncDecision) bool {
 	return <-answer == 0
 }
 
-// confirmSettingsAdoption offers a reboot after the data card's settings were
-// applied: they only take effect on a fresh boot.
+// confirmSettingsAdoption offers a reboot after the data card's settings were applied: they only take effect on a fresh boot.
 func (a *app) confirmSettingsAdoption() {
 	a.dialog = &dialog{
 		Title:   "Settings Applied",
@@ -583,8 +557,7 @@ func (a *app) confirmSettingsAdoption() {
 	}
 }
 
-// applyCardChange refreshes the browser library and per-card save layout after
-// the second slot changes.
+// applyCardChange refreshes the browser library and per-card save layout after the second slot changes.
 func (a *app) applyCardChange() {
 	if a.cards == nil {
 		return

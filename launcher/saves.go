@@ -1,12 +1,4 @@
-// saves.go drives the per-tick frame flow of a running game: fast-forward and
-// rewind holds, savestate slots with thumbnails, and the rewind state buffer.
-//
-// The rewind buffer is a Go port of the minarch rewind design: captures
-// are spaced a cadence apart, XOR-diffed against the previously encoded state,
-// LZ4-compressed by an asynchronous worker, and committed to a byte ring
-// bounded by a fixed memory budget. Restores pop the newest entry and reverse
-// the delta chain; the encoder is re-anchored to the walk's last decoded state
-// when forward playback resumes, which keeps the remaining history decodeable.
+// saves.go drives the per-tick frame flow of a running game: fast-forward and rewind holds, savestate slots with thumbnails, and the rewind state buffer.
 package main
 
 import (
@@ -125,8 +117,7 @@ type walkResult struct {
 	idx int
 }
 
-// NewRewindBuffer builds a rewind buffer for the runner with the default
-// memory budget. The runner must already have a loaded game.
+// NewRewindBuffer builds a rewind buffer for the runner with the default memory budget. The runner must already have a loaded game.
 func NewRewindBuffer(runner coreRunner) *RewindBuffer {
 	return newRewindBuffer(runner, rewindBudgetBytes)
 }
@@ -149,8 +140,7 @@ func newRewindBuffer(runner coreRunner, budget int) *RewindBuffer {
 	return rw
 }
 
-// allocate (re)builds every state-sized buffer under the lock. It is called
-// with no captures in flight.
+// allocate (re)builds every state-sized buffer under the lock. It is called with no captures in flight.
 func (rw *RewindBuffer) allocate(size int) {
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
@@ -189,11 +179,7 @@ func (rw *RewindBuffer) work() {
 	}
 }
 
-// Capture serializes the current core state into a free pool slot and queues
-// it for compression. size is the size the caller already probed this frame:
-// retro_serialize_size is a core call that can cost milliseconds (mGBA spends
-// ~5.5 ms in it), so it must not run on the frame path more than necessary.
-// Call on the emulation goroutine after core.Run.
+// Capture serializes the current core state into a free pool slot and queues it for compression. size is the size the caller already probed this frame: retro_serialize_size is a core call that can cost milliseconds (mGBA spends ~5.5 ms in it), so it must not run on the frame path more than necessary. Call on the emulation goroutine after core.Run.
 func (rw *RewindBuffer) Capture(size int) {
 	// Cores may report a new size before their first run or mid-session
 	// (e.g. mgba); (re)build the buffers whenever the size drifts.
@@ -238,8 +224,7 @@ func (rw *RewindBuffer) release(slot int) {
 	rw.freeSlots <- slot
 }
 
-// encode compresses one queued capture and commits it. Captures invalidated
-// by a Reset are discarded instead of committed.
+// encode compresses one queued capture and commits it. Captures invalidated by a Reset are discarded instead of committed.
 func (rw *RewindBuffer) encode(capture rewindCapture) {
 	defer rw.release(capture.slot)
 
@@ -282,9 +267,7 @@ func (rw *RewindBuffer) encode(capture rewindCapture) {
 	rw.reseed = true
 }
 
-// commitLocked writes data at head, splitting it across the end of the ring
-// when it would not fit contiguously, evicting oldest entries until the free
-// space suffices. It reports whether the data was committed.
+// commitLocked writes data at head, splitting it across the end of the ring when it would not fit contiguously, evicting oldest entries until the free space suffices. It reports whether the data was committed.
 func (rw *RewindBuffer) commitLocked(data []byte, keyframe bool) bool {
 	size := len(data)
 	if size > len(rw.buf) {
@@ -359,10 +342,7 @@ func (rw *RewindBuffer) popNewestLocked() (rewindEntry, bool) {
 	return e, true
 }
 
-// entrySrcLocked returns the entry's compressed bytes, reassembling entries
-// that wrap the end of the ring into compBuf. compBuf is sized
-// CompressBlockBound(stateSize) in allocate, which bounds every committed
-// entry. Called with mu held.
+// entrySrcLocked returns the entry's compressed bytes, reassembling entries that wrap the end of the ring into compBuf. compBuf is sized CompressBlockBound(stateSize) in allocate, which bounds every committed entry. Called with mu held.
 func (rw *RewindBuffer) entrySrcLocked(e rewindEntry) []byte {
 	if e.offset+e.size <= len(rw.buf) {
 		return rw.buf[e.offset : e.offset+e.size]
@@ -372,11 +352,7 @@ func (rw *RewindBuffer) entrySrcLocked(e rewindEntry) []byte {
 	return rw.compBuf[:e.size]
 }
 
-// StartWalk begins a rewind walk. Queued captures are drained first so no
-// commit can land mid-walk, then the walk worker decodes buffered states ahead
-// of playback: decompression and the delta XOR run off the emulation
-// goroutine, which keeps only the core Unserialize on the frame path. Call on
-// the emulation goroutine.
+// StartWalk begins a rewind walk. Queued captures are drained first so no commit can land mid-walk, then the walk worker decodes buffered states ahead of playback: decompression and the delta XOR run off the emulation goroutine, which keeps only the core Unserialize on the frame path. Call on the emulation goroutine.
 func (rw *RewindBuffer) StartWalk() {
 	rw.EndWalk()
 	rw.Drain()
@@ -400,10 +376,7 @@ func (rw *RewindBuffer) StartWalk() {
 	req <- struct{}{}
 }
 
-// walkDecode decodes one state per request, alternating between the two walk
-// buffers so the state the emulation goroutine is unserializing is never
-// overwritten. It exits when the history is exhausted or the walk stops, and
-// closes res so a later StepBack reports no state instead of blocking.
+// walkDecode decodes one state per request, alternating between the two walk buffers so the state the emulation goroutine is unserializing is never overwritten. It exits when the history is exhausted or the walk stops, and closes res so a later StepBack reports no state instead of blocking.
 func (rw *RewindBuffer) walkDecode(stop <-chan struct{}, req <-chan struct{}, res chan<- walkResult) {
 	defer close(res)
 	src := -1 // buffer holding the state the next delta applies to
@@ -475,10 +448,7 @@ func (rw *RewindBuffer) walkDecode(stop <-chan struct{}, req <-chan struct{}, re
 	}
 }
 
-// StepBack unserializes the next decoded state into the core and reports
-// whether one was available. Only the core call happens here: the state was
-// already decompressed and delta-decoded by the walk worker. Call on the
-// emulation goroutine during a walk, then core.Run to render the frame.
+// StepBack unserializes the next decoded state into the core and reports whether one was available. Only the core call happens here: the state was already decompressed and delta-decoded by the walk worker. Call on the emulation goroutine during a walk, then core.Run to render the frame.
 func (rw *RewindBuffer) StepBack() bool {
 	rw.mu.Lock()
 	res, req := rw.walkRes, rw.walkReq
@@ -506,9 +476,7 @@ func (rw *RewindBuffer) StepBack() bool {
 	return true
 }
 
-// EndWalk stops the decode worker and re-anchors the encoder to the last
-// state actually restored, which is exactly the source state of the next
-// unpopped entry, so the remaining history stays decodeable.
+// EndWalk stops the decode worker and re-anchors the encoder to the last state actually restored, which is exactly the source state of the next unpopped entry, so the remaining history stays decodeable.
 func (rw *RewindBuffer) EndWalk() {
 	rw.mu.Lock()
 	stop, done, last := rw.walkStop, rw.walkDone, rw.walkLast
@@ -541,10 +509,7 @@ func (rw *RewindBuffer) Reset() {
 	rw.reseed = true
 }
 
-// Drain waits until every queued capture has been committed or discarded.
-// Rewind walks call it before their first step so no commit can land mid-walk
-// and break the decode chain. Callers are serialized on the emulation
-// goroutine; Drain is not safe to overlap with itself.
+// Drain waits until every queued capture has been committed or discarded. Rewind walks call it before their first step so no commit can land mid-walk and break the decode chain. Callers are serialized on the emulation goroutine; Drain is not safe to overlap with itself.
 func (rw *RewindBuffer) Drain() {
 	rw.mu.Lock()
 	if rw.inFlight == 0 {
@@ -557,9 +522,7 @@ func (rw *RewindBuffer) Drain() {
 	<-drained
 }
 
-// Close stops the worker after draining any queued captures. The queue is
-// never closed, so a Capture racing Close parks on quit instead of panicking
-// on a send to a closed channel.
+// Close stops the worker after draining any queued captures. The queue is never closed, so a Capture racing Close parks on quit instead of panicking on a send to a closed channel.
 func (rw *RewindBuffer) Close() {
 	rw.EndWalk()
 	if rw.queue == nil {
@@ -600,9 +563,7 @@ const (
 // Savestate files are a fixed 16-byte header followed by one LZ4 block:
 // magic "MNST", version byte, 3 reserved bytes, LE u32 raw size, 4 reserved.
 
-// gameSaveDir is the folder holding one game's savestates. Keeping them apart
-// rather than side by side in saves/ keeps games (and different versions of
-// one game) from ever picking up each other's states.
+// gameSaveDir is the folder holding one game's savestates. Keeping them apart rather than side by side in saves/ keeps games (and different versions of one game) from ever picking up each other's states.
 func gameSaveDir(saveDir, title string) string {
 	return filepath.Join(saveDir, title)
 }
@@ -615,10 +576,7 @@ func thumbnailPath(saveDir, title string, slot int) string {
 	return filepath.Join(gameSaveDir(saveDir, title), fmt.Sprintf("st%d.png", slot))
 }
 
-// migrateSavestateLayout moves states written by older builds, which kept them
-// side by side in saves/ as "<title>.st<N>", into the per-game folders this
-// build uses. Running it on every start is safe: a moved file leaves nothing to
-// match, and an existing destination is never overwritten so a newer state wins.
+// migrateSavestateLayout moves states written by older builds, which kept them side by side in saves/ as "<title>.st<N>", into the per-game folders this build uses. Running it on every start is safe: a moved file leaves nothing to match, and an existing destination is never overwritten so a newer state wins.
 func migrateSavestateLayout(saveDir string) int {
 	entries, err := os.ReadDir(saveDir)
 	if err != nil {
@@ -671,11 +629,7 @@ func allDigits(s string) bool {
 	return true
 }
 
-// FindSavestates scans the game's save folder for its savestate slots. Slots
-// are unlimited: the returned slice is indexed by slot number and extends to
-// the highest slot found (empty when the game has no states). Files are
-// matched by their exact "st<N>" name rather than globbed: titles routinely
-// contain glob metacharacters, and a half-written "st2.tmp" must not count.
+// FindSavestates scans the game's save folder for its savestate slots. Slots are unlimited: the returned slice is indexed by slot number and extends to the highest slot found (empty when the game has no states). Files are matched by their exact "st<N>" name rather than globbed: titles routinely contain glob metacharacters, and a half-written "st2.tmp" must not count.
 func FindSavestates(saveDir, title string) []SavestateSlot {
 	entries, err := os.ReadDir(gameSaveDir(saveDir, title))
 	if err != nil {
@@ -738,12 +692,7 @@ func FindSavestates(saveDir, title string) []SavestateSlot {
 	return slots
 }
 
-// nextEmptySlot returns the first empty slot after the given slot, wrapping at
-// the end. When every slot is occupied it returns the slot after 'after' — the
-// rotation target. 'after' may be -1 for "before the first slot".
-// nextEmptySlot returns the first free slot after the given one. When every
-// slot up to the current end is occupied it returns len(slots), extending the
-// unlimited slot list by one.
+// nextEmptySlot returns the first empty slot after the given slot, wrapping at the end. When every slot is occupied it returns the slot after 'after' — the rotation target. 'after' may be -1 for "before the first slot". nextEmptySlot returns the first free slot after the given one. When every slot up to the current end is occupied it returns len(slots), extending the unlimited slot list by one.
 func nextEmptySlot(slots []SavestateSlot, after int) int {
 	for slot := after + 1; slot < len(slots); slot++ {
 		if !slots[slot].Exists {
@@ -753,8 +702,7 @@ func nextEmptySlot(slots []SavestateSlot, after int) int {
 	return max(after+1, len(slots))
 }
 
-// previousStateSlot picks the preview after deleting the given slot: the
-// nearest preceding state, else the newest survivor, or -1 when none are left.
+// previousStateSlot picks the preview after deleting the given slot: the nearest preceding state, else the newest survivor, or -1 when none are left.
 func previousStateSlot(slots []SavestateSlot, deleted int) int {
 	for i := min(deleted-1, len(slots)-1); i >= 0; i-- {
 		if slots[i].Exists {
@@ -767,8 +715,7 @@ func previousStateSlot(slots []SavestateSlot, deleted int) int {
 	return -1
 }
 
-// newestSavestate returns the most recently written existing slot, or nil
-// when the game has no savestates.
+// newestSavestate returns the most recently written existing slot, or nil when the game has no savestates.
 func newestSavestate(slots []SavestateSlot) *SavestateSlot {
 	var newest *SavestateSlot
 	for i := range slots {
@@ -783,8 +730,7 @@ func newestSavestate(slots []SavestateSlot) *SavestateSlot {
 	return newest
 }
 
-// savestateThumbnailCandidates lists available game-version thumbnails,
-// newest first, so cards can fall back past black or unreadable captures.
+// savestateThumbnailCandidates lists available game-version thumbnails, newest first, so cards can fall back past black or unreadable captures.
 func savestateThumbnailCandidates(g GameEntry) []string {
 	type candidate struct {
 		path    string
@@ -822,8 +768,7 @@ func savestateThumbnailCandidates(g GameEntry) []string {
 	return paths
 }
 
-// writeStateFile stores a serialized core state compressed behind the header,
-// written to a temp file and renamed for crash-safe commits.
+// writeStateFile stores a serialized core state compressed behind the header, written to a temp file and renamed for crash-safe commits.
 func writeStateFile(path string, raw []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create save folder: %w", err)
@@ -844,10 +789,7 @@ func writeStateFile(path string, raw []byte) error {
 	return nil
 }
 
-// writeFileAtomic writes data to path through a temp file and rename, so a
-// crash never leaves a truncated file behind. Update extraction and the art
-// download keep their own writers: one runs under os.Root confinement, the
-// other streams the response body.
+// writeFileAtomic writes data to path through a temp file and rename, so a crash never leaves a truncated file behind. Update extraction and the art download keep their own writers: one runs under os.Root confinement, the other streams the response body.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, perm); err != nil {
@@ -860,8 +802,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// readStateFile loads and decompresses a state file, trusting the stored raw
-// size so cores whose reported serialize size drifts still load.
+// readStateFile loads and decompresses a state file, trusting the stored raw size so cores whose reported serialize size drifts still load.
 func readStateFile(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -886,8 +827,7 @@ func readStateFile(path string) ([]byte, error) {
 	return raw, nil
 }
 
-// scaleThumbnail downscales a rendered frame into a letterboxed thumbnail
-// canvas with nearest-neighbor sampling.
+// scaleThumbnail downscales a rendered frame into a letterboxed thumbnail canvas with nearest-neighbor sampling.
 func scaleThumbnail(f Frame) *image.RGBA {
 	if f.Width <= 0 || f.Height <= 0 || len(f.RGBA) < f.Width*f.Height*4 {
 		return nil
@@ -1021,20 +961,17 @@ func NewFrameController(cfg FrameConfig) *FrameController {
 	return fc
 }
 
-// SetFPS updates the core refresh rate used to restore TPS after
-// fast-forward.
+// SetFPS updates the core refresh rate used to restore TPS after fast-forward.
 func (fc *FrameController) SetFPS(fps float64) {
 	fc.fps = fps
 }
 
-// FastForwarding reports whether the fast-forward hold is engaged. Cores may
-// query it through ENVIRONMENT_GET_FASTFORWARDING.
+// FastForwarding reports whether the fast-forward hold is engaged. Cores may query it through ENVIRONMENT_GET_FASTFORWARDING.
 func (fc *FrameController) FastForwarding() bool {
 	return fc.ffHold
 }
 
-// Rate returns the core rate the emulation loop should pace itself to: the
-// core's own refresh rate, or a multiple of it while fast-forward is held.
+// Rate returns the core rate the emulation loop should pace itself to: the core's own refresh rate, or a multiple of it while fast-forward is held.
 func (fc *FrameController) Rate() float64 {
 	fps := fc.fps
 	if fps <= 0 {
@@ -1046,8 +983,7 @@ func (fc *FrameController) Rate() float64 {
 	return fps
 }
 
-// Tick advances one emulation frame: it runs the core (or steps rewind back)
-// according to the Menu+L1/R1 holds and captures rewind states at the cadence.
+// Tick advances one emulation frame: it runs the core (or steps rewind back) according to the Menu+L1/R1 holds and captures rewind states at the cadence.
 func (fc *FrameController) Tick() {
 	rewindHeld, ffHeld := holdKeys(fc.rawMask())
 
@@ -1075,8 +1011,7 @@ func (fc *FrameController) rawMask() uint32 {
 	return fc.input.Snapshot()
 }
 
-// holdKeys reports the active hold-mode shortcuts from defaultShortcuts. The
-// holds are mutually exclusive; rewind wins when both are held.
+// holdKeys reports the active hold-mode shortcuts from defaultShortcuts. The holds are mutually exclusive; rewind wins when both are held.
 func holdKeys(mask uint32) (rewindHeld, ffHeld bool) {
 	rewindHeld = shortcutHeld(mask, ShortcutRewind)
 	ffHeld = !rewindHeld && shortcutHeld(mask, ShortcutFastForward)
@@ -1105,8 +1040,7 @@ func (fc *FrameController) runFrame() {
 // call into the core and costs up to several milliseconds.
 const stateSizeProbeFrames = 60
 
-// stateSize returns the cached serialized state size, re-probing the core
-// when the cache expires.
+// stateSize returns the cached serialized state size, re-probing the core when the cache expires.
 func (fc *FrameController) stateSize() int {
 	if fc.sizeProbe <= 0 {
 		start := fc.prof.now()
@@ -1118,11 +1052,7 @@ func (fc *FrameController) stateSize() int {
 	return fc.cachedStateSize
 }
 
-// rewindCadence returns the capture spacing for the current state size. A
-// capture serializes the whole machine state on the emulation thread, so a
-// large-state core (mGBA, PCSX) pays several milliseconds every cadence; the
-// default 16 frames turned that into a visible hitch. Widening the spacing
-// trades rewind granularity for a steady frame rate.
+// rewindCadence returns the capture spacing for the current state size. A capture serializes the whole machine state on the emulation thread, so a large-state core (mGBA, PCSX) pays several milliseconds every cadence; the default 16 frames turned that into a visible hitch. Widening the spacing trades rewind granularity for a steady frame rate.
 func rewindCadence(size int) int {
 	switch {
 	case size >= 4<<20:
@@ -1172,8 +1102,7 @@ func (fc *FrameController) exitRewind() {
 	fc.flushAudio()
 }
 
-// stepRewind steps back one buffered state per playback cadence, holding the
-// current frame between steps so rewind plays at native speed.
+// stepRewind steps back one buffered state per playback cadence, holding the current frame between steps so rewind plays at native speed.
 func (fc *FrameController) stepRewind() {
 	fc.stepPause++
 	if fc.stepPause < fc.cadence {
@@ -1185,8 +1114,7 @@ func (fc *FrameController) stepRewind() {
 	}
 }
 
-// OnPause clears any active fast-forward or rewind hold. The caller owns TPS
-// and audio playback while paused (menu, suspend).
+// OnPause clears any active fast-forward or rewind hold. The caller owns TPS and audio playback while paused (menu, suspend).
 func (fc *FrameController) OnPause() {
 	fc.ffHold = false
 	if fc.rewindHold {
@@ -1210,8 +1138,7 @@ func (fc *FrameController) pauseAudio() {
 	}
 }
 
-// flushAudio drops buffered samples so stale audio from a hold never plays,
-// then resumes playback.
+// flushAudio drops buffered samples so stale audio from a hold never plays, then resumes playback.
 func (fc *FrameController) flushAudio() {
 	if fc.restoreAudio != nil {
 		fc.restoreAudio()
@@ -1220,8 +1147,7 @@ func (fc *FrameController) flushAudio() {
 
 // --- Savestate backend ---
 
-// ActiveSlot returns the slot shortcut saves write to: the first empty slot
-// after the last used one.
+// ActiveSlot returns the slot shortcut saves write to: the first empty slot after the last used one.
 func (fc *FrameController) ActiveSlot() int {
 	// After deleting the highest slots, clamp the shortcut target to the first
 	// free index so a save never leaves a gap behind the last used slot.
@@ -1231,8 +1157,7 @@ func (fc *FrameController) ActiveSlot() int {
 	return fc.activeSlot
 }
 
-// SetActiveSlot moves the shortcut save target, used by the save-slot cycle
-// shortcuts. Slots are unlimited, so only a negative index is invalid.
+// SetActiveSlot moves the shortcut save target, used by the save-slot cycle shortcuts. Slots are unlimited, so only a negative index is invalid.
 func (fc *FrameController) SetActiveSlot(slot int) {
 	if slot < 0 {
 		return
@@ -1240,8 +1165,7 @@ func (fc *FrameController) SetActiveSlot(slot int) {
 	fc.activeSlot = slot
 }
 
-// NewestSlot returns the most recently written existing slot, or -1 when the
-// game has no savestates. Shortcut load restores it.
+// NewestSlot returns the most recently written existing slot, or -1 when the game has no savestates. Shortcut load restores it.
 func (fc *FrameController) NewestSlot() int {
 	if newest := newestSavestate(fc.Slots()); newest != nil {
 		return newest.Slot
@@ -1249,17 +1173,13 @@ func (fc *FrameController) NewestSlot() int {
 	return -1
 }
 
-// SaveSavestate serializes the core into the active slot and captures a
-// thumbnail, returning the slot used. The active slot then advances to the
-// next empty one, so successive shortcut saves never overwrite a state.
+// SaveSavestate serializes the core into the active slot and captures a thumbnail, returning the slot used. The active slot then advances to the next empty one, so successive shortcut saves never overwrite a state.
 func (fc *FrameController) SaveSavestate() (int, error) {
 	slot := fc.ActiveSlot()
 	return slot, fc.SaveSavestateSlot(slot)
 }
 
-// SaveSavestateSlot serializes the core into a specific slot, for menu saves
-// where the user picked the slot. It never prompts for overwrite: the caller
-// owns that decision.
+// SaveSavestateSlot serializes the core into a specific slot, for menu saves where the user picked the slot. It never prompts for overwrite: the caller owns that decision.
 func (fc *FrameController) SaveSavestateSlot(slot int) error {
 	if slot < 0 {
 		return fmt.Errorf("savestate slot %d out of range", slot)
@@ -1355,9 +1275,7 @@ func (fc *FrameController) Thumbnail(slot int) (image.Image, bool) {
 	return img, true
 }
 
-// pausedForTouch stops emulation around a call that touches core state
-// (savestates must not race the emulation goroutine), then resumes unless the
-// player had paused the game explicitly.
+// pausedForTouch stops emulation around a call that touches core state (savestates must not race the emulation goroutine), then resumes unless the player had paused the game explicitly.
 func (a *app) pausedForTouch(fn func() error) error {
 	wasPaused := a.paused
 	a.session.Pause()
@@ -1368,8 +1286,7 @@ func (a *app) pausedForTouch(fn func() error) error {
 	return err
 }
 
-// saveStateSlot serializes the running game into the active slot. Saving into
-// an occupied slot asks for confirmation first, hosted by the pause menu.
+// saveStateSlot serializes the running game into the active slot. Saving into an occupied slot asks for confirmation first, hosted by the pause menu.
 func (a *app) saveStateSlot() {
 	slot := a.session.ActiveStateSlot()
 	slots := a.session.Slots()

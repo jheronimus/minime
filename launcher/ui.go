@@ -1,7 +1,4 @@
-// ui.go holds the shared UI element library: theme, Nunito text, Lucide
-// icons, rounded surfaces, game-media cards, menu rows, OSD notices, dialogs,
-// and the status bar / key hint chrome. menu.go, browser.go and the launch
-// prompt compose these elements into layouts; no screen defines its own.
+// ui.go holds the shared UI element library: theme, Nunito text, Lucide icons, rounded surfaces, game-media cards, menu rows, OSD notices, dialogs, and the status bar / key hint chrome.
 package main
 
 import (
@@ -120,8 +117,7 @@ var interfaceThemes = []struct {
 	{"Dark", darkTheme},
 }
 
-// themeIndexByName returns the interfaceThemes index for a persisted theme
-// name, defaulting to the first palette for unknown or empty names.
+// themeIndexByName returns the interfaceThemes index for a persisted theme name, defaulting to the first palette for unknown or empty names.
 func themeIndexByName(name string) int {
 	for i, t := range interfaceThemes {
 		if t.name == name {
@@ -356,10 +352,7 @@ func cachedLabel(s string, size, weight float64, clr color.RGBA) *ebiten.Image {
 	return img
 }
 
-// drawText draws s anchored horizontally at x per the align option, with the
-// line-box top at y. Single-line labels render from the label cache;
-// multi-line strings keep the direct path because PrimaryAlign aligns each
-// line independently, which a whole-block image cannot reproduce.
+// drawText draws s anchored horizontally at x per the align option, with the line-box top at y. Single-line labels render from the label cache; multi-line strings keep the direct path because PrimaryAlign aligns each line independently, which a whole-block image cannot reproduce.
 func drawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
 	if o.Size == 0 {
 		o.Size = textBody
@@ -402,14 +395,12 @@ func drawLabelDirect(dst *ebiten.Image, s string, x, y float64, o TextOptions, c
 	textv2.Draw(dst, s, textFace(o.Size, o.Weight), opts)
 }
 
-// vcenterY returns the line-box top y that vertically centers size/weight
-// text in a boxH tall band starting at y.
+// vcenterY returns the line-box top y that vertically centers size/weight text in a boxH tall band starting at y.
 func vcenterY(y, boxH int, size, weight float64) int {
 	return y + (boxH-int(textHeight("Ay", size, weight)))/2
 }
 
-// ellipsizeText shortens s to fit maxW on one line, ending with an ellipsis
-// when text had to be dropped.
+// ellipsizeText shortens s to fit maxW on one line, ending with an ellipsis when text had to be dropped.
 func ellipsizeText(s string, maxW, size, weight float64) string {
 	if maxW <= 0 || textWidth(s, size, weight) <= maxW {
 		return s
@@ -427,9 +418,7 @@ func ellipsizeText(s string, maxW, size, weight float64) string {
 	return ell
 }
 
-// wrapText splits s into lines that each fit within maxW according to measure.
-// When a line break is added, trailing short words (<= 3 runes) are carried to
-// the next line, and trailing separator punctuation (:, -, –, —) is stripped.
+// wrapText splits s into lines that each fit within maxW according to measure. When a line break is added, trailing short words (<= 3 runes) are carried to the next line, and trailing separator punctuation (:, -, –, —) is stripped.
 func wrapText(s string, maxW float64, measure func(string) float64) []string {
 	if s == "" || maxW <= 0 || measure(s) <= maxW {
 		return []string{s}
@@ -537,10 +526,7 @@ type AutoScrollOptions struct {
 	Step   time.Duration // how long each further line stays before scrolling on
 }
 
-// autoScrollLine returns the first line shown at elapsed for a wrapped block
-// of lineCount lines with visible lines on screen. It holds at the start, then
-// steps one line per step, rolling over to the beginning after the last line
-// so the whole text can be read in a loop.
+// autoScrollLine returns the first line shown at elapsed for a wrapped block of lineCount lines with visible lines on screen. It holds at the start, then steps one line per step, rolling over to the beginning after the last line so the whole text can be read in a loop.
 func autoScrollLine(lineCount, visible int, elapsed, hold, step time.Duration) int {
 	if visible < 1 || lineCount <= visible {
 		return 0
@@ -552,9 +538,7 @@ func autoScrollLine(lineCount, visible int, elapsed, hold, step time.Duration) i
 	return (int((elapsed-hold)/step) + 1) % pages
 }
 
-// drawAutoScrollText wraps text to r and draws the visible lines, starting at
-// the top and scrolling up one line at a time so long help strings can be read
-// without a separate screen. elapsed is measured from when the text appeared.
+// drawAutoScrollText wraps text to r and draws the visible lines, starting at the top and scrolling up one line at a time so long help strings can be read without a separate screen. elapsed is measured from when the text appeared.
 func drawAutoScrollText(dst *ebiten.Image, r image.Rectangle, text string, elapsed time.Duration, o AutoScrollOptions) {
 	if r.Dx() <= 0 || r.Dy() <= 0 || text == "" {
 		return
@@ -651,9 +635,7 @@ func roundedPath(x, y, w, h, radius float32) *vector.Path {
 	return p
 }
 
-// drawShadow paints a soft drop shadow under r as three inset fills with
-// decreasing reach and increasing opacity. Only surfaces that request it pay
-// for it — rows inside panels draw without shadows.
+// drawShadow paints a soft drop shadow under r as three inset fills with decreasing reach and increasing opacity. Only surfaces that request it pay for it — rows inside panels draw without shadows.
 func drawShadow(dst *ebiten.Image, r image.Rectangle, radius float32) {
 	if r.Dx() <= 0 || r.Dy() <= 0 {
 		return
@@ -762,8 +744,7 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 	dst.DrawImage(content, opts)
 }
 
-// scrimSprite fades the lower part of card artwork enough to keep titles
-// readable without dimming the screenshot at the top.
+// scrimSprite fades the lower part of card artwork enough to keep titles readable without dimming the screenshot at the top.
 func scrimSprite() *ebiten.Image {
 	return gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 232})
 }
@@ -832,8 +813,7 @@ func batteryIcon(percent int, charging bool) IconName {
 	}
 }
 
-// signalIcon picks the Wi-Fi strength glyph for a dBm*100 reading (iwd
-// reports -6500 for -65 dBm), bucketed into weak/medium/strong.
+// signalIcon picks the Wi-Fi strength glyph for a dBm*100 reading (iwd reports -6500 for -65 dBm), bucketed into weak/medium/strong.
 func signalIcon(signal int16) IconName {
 	switch {
 	case signal >= -6000:
@@ -857,8 +837,7 @@ type iconKey struct {
 
 var iconSprites = map[iconKey]*ebiten.Image{}
 
-// iconSprite rasterizes one Lucide SVG at size×size as white-on-transparent
-// glyphs, tinted at draw time so themes never re-rasterize.
+// iconSprite rasterizes one Lucide SVG at size×size as white-on-transparent glyphs, tinted at draw time so themes never re-rasterize.
 func iconSprite(name IconName, size int) *ebiten.Image {
 	if img, ok := iconSprites[iconKey{name, size}]; ok {
 		return img
@@ -1106,8 +1085,7 @@ func fitWheelTitle(title string, box image.Rectangle, style wheelTitleStyle) ([]
 	return nil, 0, nil
 }
 
-// drawScrimBadge paints the bottom-left pill used on savestate previews
-// ("Saved 2h ago · Slot 1").
+// drawScrimBadge paints the bottom-left pill used on savestate previews ("Saved 2h ago · Slot 1").
 func drawScrimBadge(dst *ebiten.Image, r image.Rectangle, s string) {
 	const badgeH = 24
 	w := int(textWidth(s, textSmall, weightRegular)) + 20
@@ -1302,8 +1280,7 @@ func (o *osd) visible() bool {
 	return o.currentTime().Before(o.until)
 }
 
-// draw renders the notice while visible; call it last so it overlays
-// whatever screen is up.
+// draw renders the notice while visible; call it last so it overlays whatever screen is up.
 func (o *osd) draw(screen *ebiten.Image) {
 	if !o.visible() {
 		return
@@ -1334,8 +1311,7 @@ func noticeOrigin(w, h, pw, ph int, p noticePlacement) (int, int) {
 	return x, margin
 }
 
-// drawProgressNotice renders the volume/brightness pill: icon, accent bar,
-// percentage readout (mockup 04).
+// drawProgressNotice renders the volume/brightness pill: icon, accent bar, percentage readout (mockup 04).
 func drawProgressNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
 	const (
 		iconSize = 20
@@ -1360,8 +1336,7 @@ func drawProgressNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
 		TextOptions{Size: textSmall, Color: theme.text})
 }
 
-// drawToastNotice renders the bottom-corner toast: tinted icon badge, title,
-// subtitle (mockup 04).
+// drawToastNotice renders the bottom-corner toast: tinted icon badge, title, subtitle (mockup 04).
 func drawToastNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
 	const (
 		badgeSize = 32
@@ -1413,8 +1388,7 @@ func drawProgressBar(dst *ebiten.Image, r image.Rectangle, frac float64) {
 	drawSurface(dst, image.Rect(r.Min.X, r.Min.Y, r.Min.X+fw, r.Max.Y), SurfaceOptions{Radius: radiusPill, Fill: theme.accent})
 }
 
-// indeterminateBarFrac returns a smoothly oscillating fill fraction for
-// progress bars without a known completion (extraction, syncing).
+// indeterminateBarFrac returns a smoothly oscillating fill fraction for progress bars without a known completion (extraction, syncing).
 func indeterminateBarFrac(now time.Time) float64 {
 	const period = 1600 * time.Millisecond
 	t := float64(now.UnixMilli()%int64(period)) / float64(period)
@@ -1423,8 +1397,7 @@ func indeterminateBarFrac(now time.Time) float64 {
 
 // --- Dialogs ---
 
-// drawModal dims the screen and floats a near-white panel — the shared shell
-// of the menus, dialogs, OSK and pickers.
+// drawModal dims the screen and floats a near-white panel — the shared shell of the menus, dialogs, OSK and pickers.
 func drawModal(dst *ebiten.Image, r image.Rectangle) {
 	dst.Fill(theme.scrim)
 	drawSurface(dst, r, SurfaceOptions{Radius: radiusPanel, Fill: theme.surface, Shadow: true})
@@ -1452,8 +1425,7 @@ type dialog struct {
 	onAnswer func(choice int)
 }
 
-// update edge-detects navigation through the actions. A pulls the trigger,
-// Start confirms the selection and B cancels, answering with the last action.
+// update edge-detects navigation through the actions. A pulls the trigger, Start confirms the selection and B cancels, answering with the last action.
 func (d *dialog) update(pressed uint32) dialogEvent {
 	if len(d.Actions) > 1 && pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
 		d.Selected = 1 - d.Selected
@@ -1469,8 +1441,7 @@ func (d *dialog) update(pressed uint32) dialogEvent {
 	return dialogNone
 }
 
-// draw renders the centered modal with stacked action buttons; the selected
-// action is the accent pill, the others the muted pearl.
+// draw renders the centered modal with stacked action buttons; the selected action is the accent pill, the others the muted pearl.
 func (d *dialog) draw(dst *ebiten.Image) {
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	const (
@@ -1526,8 +1497,7 @@ type StatusBar struct {
 	OnScrim   bool // drawn over the menu backdrop: use its foreground colors
 }
 
-// drawStatusBar draws the indicators right-aligned along the top edge,
-// time rightmost.
+// drawStatusBar draws the indicators right-aligned along the top edge, time rightmost.
 func drawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
 	const (
 		iconSize = 18
@@ -1579,8 +1549,7 @@ type KeyHint struct {
 	Text  string
 }
 
-// drawKeyHints draws the hint row starting at (x, y). onScrim switches both
-// labels and badges to the full-screen menu's palette foreground.
+// drawKeyHints draws the hint row starting at (x, y). onScrim switches both labels and badges to the full-screen menu's palette foreground.
 func drawKeyHints(dst *ebiten.Image, x, y int, hints []KeyHint, onScrim bool) {
 	const badgeH = 24
 	textColor := theme.textMuted
@@ -1595,8 +1564,7 @@ func drawKeyHints(dst *ebiten.Image, x, y int, hints []KeyHint, onScrim bool) {
 	}
 }
 
-// drawKeyBadge draws one button badge — circle for single letters, pill for
-// words, chevron pair for "◀▶" — returning its width.
+// drawKeyBadge draws one button badge — circle for single letters, pill for words, chevron pair for "◀▶" — returning its width.
 func drawKeyBadge(dst *ebiten.Image, x, y int, badge string, onScrim bool) int {
 	const badgeH = 24
 	w := badgeH
@@ -1632,8 +1600,7 @@ var keyCapArrows = map[string]IconName{
 	"▶": IconArrowRight,
 }
 
-// keyCapWidth returns the keycap width needed for a label, using a fixed slot
-// for the icon-only d-pad caps.
+// keyCapWidth returns the keycap width needed for a label, using a fixed slot for the icon-only d-pad caps.
 func keyCapWidth(label string) int {
 	if _, ok := keyCapArrows[label]; ok {
 		return 38
@@ -1658,8 +1625,7 @@ func drawKeyCap(dst *ebiten.Image, r image.Rectangle, label string, pressed bool
 		TextOptions{Size: textTiny, Weight: weightSemiBold, Color: fg, Align: alignCenter})
 }
 
-// drawPageDots draws count round dots centered on centerX with the active one
-// in accent. onScrim switches the idle dots to the menu's light foreground.
+// drawPageDots draws count round dots centered on centerX with the active one in accent. onScrim switches the idle dots to the menu's light foreground.
 func drawPageDots(dst *ebiten.Image, centerX, y, count, active int, onScrim bool) {
 	const dot = 5
 	gap := 15
@@ -1691,9 +1657,7 @@ func drawFPSOverlay(screen *ebiten.Image) {
 
 // --- Image utilities ---
 
-// fitRect returns the uniform scale and centered top-left offset that place a
-// srcW×srcH image in an availW×availH box: fitContain letterboxes, fitCover
-// crops the overflow.
+// fitRect returns the uniform scale and centered top-left offset that place a srcW×srcH image in an availW×availH box: fitContain letterboxes, fitCover crops the overflow.
 func fitRect(srcW, srcH, availW, availH int, fit imageFit) (scale float64, x, y int) {
 	w, h := float64(availW)/float64(srcW), float64(availH)/float64(srcH)
 	scale = min(w, h)
@@ -1716,8 +1680,7 @@ func decodeImageFile(path string) (image.Image, error) {
 	return img, nil
 }
 
-// decodeFirstImage returns the first candidate path that reads and decodes,
-// nil when none does.
+// decodeFirstImage returns the first candidate path that reads and decodes, nil when none does.
 func decodeFirstImage(paths []string) image.Image {
 	for _, p := range paths {
 		if img, err := decodeImageFile(p); err == nil {
@@ -1778,15 +1741,13 @@ type buttonRepeater struct {
 	now         func() time.Time // nil: time.Now
 }
 
-// reset clears repeat state and seeds the mask so buttons already held don't
-// register as newly pressed on the next poll.
+// reset clears repeat state and seeds the mask so buttons already held don't register as newly pressed on the next poll.
 func (r *buttonRepeater) reset(mask uint32) {
 	r.prevMask = mask
 	r.repeatDir = 0
 }
 
-// poll returns the pressed mask (edge-detected against the previous poll)
-// with auto-repeat presses injected for the first held direction in dirs.
+// poll returns the pressed mask (edge-detected against the previous poll) with auto-repeat presses injected for the first held direction in dirs.
 func (r *buttonRepeater) poll(mask uint32, dirs ...uint32) (pressed uint32) {
 	pressed = mask & ^r.prevMask
 	r.prevMask = mask
@@ -1820,9 +1781,7 @@ func (r *buttonRepeater) poll(mask uint32, dirs ...uint32) (pressed uint32) {
 	return pressed
 }
 
-// moveCursor advances cursor by the pressed prev/next buttons, rolling over at
-// either end of count entries. prev and next are DeviceIDJoypad* indices: lists
-// pass Up/Down, the OSK's columns pass Left/Right.
+// moveCursor advances cursor by the pressed prev/next buttons, rolling over at either end of count entries. prev and next are DeviceIDJoypad* indices: lists pass Up/Down, the OSK's columns pass Left/Right.
 func moveCursor(cursor int, pressed uint32, count int, prev, next uint32) int {
 	if count <= 0 {
 		return cursor
@@ -1836,8 +1795,7 @@ func moveCursor(cursor int, pressed uint32, count int, prev, next uint32) int {
 	return cursor
 }
 
-// scrollWindow returns the row window [start, start+maxRows) of a list viewH
-// tall with rowH rows, keeping cursor visible.
+// scrollWindow returns the row window [start, start+maxRows) of a list viewH tall with rowH rows, keeping cursor visible.
 func scrollWindow(cursor, viewH, rowH int) (start, maxRows int) {
 	maxRows = max(1, viewH/rowH)
 	start = max(0, cursor-maxRows+1)

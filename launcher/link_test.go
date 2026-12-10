@@ -82,8 +82,7 @@ func TestBluetoothDeviceNotice(t *testing.T) {
 	}
 }
 
-// TestBluezPublishDeviceDiff runs the real refresh-side diff over synthetic
-// snapshots and asserts exactly one worded notice per transition.
+// TestBluezPublishDeviceDiff runs the real refresh-side diff over synthetic snapshots and asserts exactly one worded notice per transition.
 func TestBluezPublishDeviceDiff(t *testing.T) {
 	var notices []NoticeOptions
 	c := &bluezClient{notify: func(n NoticeOptions) { notices = append(notices, n) }}

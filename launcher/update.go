@@ -187,8 +187,7 @@ func updatePercent(phase string, frac float64) int {
 	}
 }
 
-// ApplyUpdate downloads the testing archive and extracts it onto rootDir.
-// Rebooting afterwards belongs to the caller (platform layer, cli).
+// ApplyUpdate downloads the testing archive and extracts it onto rootDir. Rebooting afterwards belongs to the caller (platform layer, cli).
 func ApplyUpdate(ctx context.Context, rootDir string, update Update, progress func(UpdateProgress)) error {
 	report := func(p UpdateProgress) {
 		if progress != nil {
@@ -407,9 +406,7 @@ func NewUpdater(onMain func(fn func()), setStatus func(string), setBusy func(boo
 	return &Updater{onMain: onMain, setStatus: setStatus, setBusy: setBusy}
 }
 
-// Check looks up the testing release in the background. A failed or
-// up-to-date check reports through status; an available release is stored as
-// pending and navigate runs on the UI goroutine to open the confirm page.
+// Check looks up the testing release in the background. A failed or up-to-date check reports through status; an available release is stored as pending and navigate runs on the UI goroutine to open the confirm page.
 func (u *Updater) Check(navigate func()) {
 	u.setStatus("Checking for testing release...")
 	go func() {
@@ -453,10 +450,7 @@ func (u *Updater) Progress() UpdateProgress {
 	return u.progress
 }
 
-// Apply installs the pending release in the background, streaming progress.
-// start runs synchronously so the caller can switch to the progress page; a
-// failed install reports through fail on the UI goroutine; a successful one
-// ends in reboot.
+// Apply installs the pending release in the background, streaming progress. start runs synchronously so the caller can switch to the progress page; a failed install reports through fail on the UI goroutine; a successful one ends in reboot.
 func (u *Updater) Apply(start func(), fail func(error), reboot func()) {
 	u.mu.Lock()
 	pending := u.pending

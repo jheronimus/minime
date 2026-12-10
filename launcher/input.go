@@ -135,9 +135,7 @@ func shortcutLabel(action ShortcutAction) string {
 	return "Unknown"
 }
 
-// shortcutForPress returns the chord action that pressing btn completes, given
-// prev, the mask before the press. Menu must already be held so pressing Menu
-// last never triggers a chord action.
+// shortcutForPress returns the chord action that pressing btn completes, given prev, the mask before the press. Menu must already be held so pressing Menu last never triggers a chord action.
 func shortcutForPress(prev, btn uint32) (Shortcut, bool) {
 	if prev&(1<<ActionMenu) == 0 || btn == 1<<ActionMenu {
 		return Shortcut{}, false
@@ -247,8 +245,7 @@ type InputService struct {
 	wg        sync.WaitGroup
 }
 
-// NewInputService initializes device input listeners. notify words the
-// external-pad connect/disconnect toasts.
+// NewInputService initializes device input listeners. notify words the external-pad connect/disconnect toasts.
 func NewInputService(notify func(NoticeOptions)) *InputService {
 	svc := &InputService{
 		notify:   notify,
@@ -265,8 +262,7 @@ func NewInputService(notify func(NoticeOptions)) *InputService {
 	return svc
 }
 
-// watchLoop rescans for new evdev nodes once a second: controllers paired
-// after boot appear as new nodes without any other notification.
+// watchLoop rescans for new evdev nodes once a second: controllers paired after boot appear as new nodes without any other notification.
 func (is *InputService) watchLoop() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -280,9 +276,7 @@ func (is *InputService) watchLoop() {
 	}
 }
 
-// SetSwitchHandler installs the lid/headphone switch consumer. main.go wires
-// it to the power and audio domains; the input layer only reports the raw
-// switch.
+// SetSwitchHandler installs the lid/headphone switch consumer. main.go wires it to the power and audio domains; the input layer only reports the raw switch.
 func (is *InputService) SetSwitchHandler(fn func(code uint16, value int32)) {
 	is.mu.Lock()
 	is.onSwitch = fn
@@ -314,10 +308,7 @@ func (is *InputService) Close() error {
 	return nil
 }
 
-// Rescan opens input nodes that appeared since the last call. The watch loop
-// runs it once a second, so a controller paired after boot becomes usable
-// without a restart. Nodes that disappear are removed by their reader when it
-// exits.
+// Rescan opens input nodes that appeared since the last call. The watch loop runs it once a second, so a controller paired after boot becomes usable without a restart. Nodes that disappear are removed by their reader when it exits.
 func (is *InputService) Rescan() {
 	if runtime.GOOS != "linux" {
 		return
@@ -338,8 +329,7 @@ func (is *InputService) Rescan() {
 	is.notifyControllers()
 }
 
-// addNode inspects a device node, assigns its player port and starts its
-// listener.
+// addNode inspects a device node, assigns its player port and starts its listener.
 func (is *InputService) addNode(path string) {
 	name := readSysInput(path, "name")
 	uniq := readSysInput(path, "uniq")
@@ -375,10 +365,7 @@ func (is *InputService) addNode(path string) {
 	})
 }
 
-// claimPortLocked returns the controller's existing port or the lowest free
-// external port, and records it. External pads start at player 1 (port 0):
-// the first connected controller takes over from the built-in controls.
-// Must hold is.mu.
+// claimPortLocked returns the controller's existing port or the lowest free external port, and records it. External pads start at player 1 (port 0): the first connected controller takes over from the built-in controls. Must hold is.mu.
 func (is *InputService) claimPortLocked(uniq string) int {
 	if p, ok := is.ports[uniq]; ok {
 		return p
@@ -399,8 +386,7 @@ func (is *InputService) claimPortLocked(uniq string) int {
 	return len(is.published) - 1
 }
 
-// dropNode forgets a node whose device disappeared and clears its port when it
-// was that controller's last node.
+// dropNode forgets a node whose device disappeared and clears its port when it was that controller's last node.
 func (is *InputService) dropNode(n *inputNode) {
 	n.mask.Store(0)
 	is.mu.Lock()
@@ -423,9 +409,7 @@ func (is *InputService) dropNode(n *inputNode) {
 	is.notifyControllers()
 }
 
-// notifyControllers diffs the external pad list against the last observation
-// and words the connect/disconnect toasts. The first observation only primes
-// the snapshot, so pads already attached at boot stay quiet.
+// notifyControllers diffs the external pad list against the last observation and words the connect/disconnect toasts. The first observation only primes the snapshot, so pads already attached at boot stay quiet.
 func (is *InputService) notifyControllers() {
 	if is.notify == nil {
 		return
@@ -472,8 +456,7 @@ func containsController(list []Controller, c Controller) bool {
 	return false
 }
 
-// ExternalControllers returns the connected external gamepads grouped by port,
-// ordered by port.
+// ExternalControllers returns the connected external gamepads grouped by port, ordered by port.
 func (is *InputService) ExternalControllers() []Controller {
 	is.mu.Lock()
 	defer is.mu.Unlock()
@@ -512,8 +495,7 @@ func readSysInput(path, attr string) string {
 	return strings.TrimSpace(string(data))
 }
 
-// hasKeyCode reports whether the node's key capability bitset includes any of
-// codes. The bitset is a list of 64-bit words printed high-word first.
+// hasKeyCode reports whether the node's key capability bitset includes any of codes. The bitset is a list of 64-bit words printed high-word first.
 func hasKeyCode(path string, codes ...uint16) bool {
 	fields := strings.Fields(readSysInput(path, filepath.Join("capabilities", "key")))
 	for i, f := range fields {
@@ -532,9 +514,7 @@ func hasKeyCode(path string, codes ...uint16) bool {
 	return false
 }
 
-// hasGamepadCapability reports whether the node exposes BTN_GAMEPAD (0x130) or
-// BTN_JOYSTICK (0x120). The key capability bitset is a list of 64-bit words;
-// the gamepad range lives in word 4 (bits 256-319).
+// hasGamepadCapability reports whether the node exposes BTN_GAMEPAD (0x130) or BTN_JOYSTICK (0x120). The key capability bitset is a list of 64-bit words; the gamepad range lives in word 4 (bits 256-319).
 func hasGamepadCapability(path string) bool {
 	raw := readSysInput(path, filepath.Join("capabilities", "key"))
 	fields := strings.Fields(raw)
@@ -563,9 +543,7 @@ func hasGamepadCapability(path string) bool {
 	return false
 }
 
-// RawState returns the full button + virtual action bitmask (including
-// ActionMenu) across every controller. UI navigation uses the union so any
-// connected pad can drive the launcher.
+// RawState returns the full button + virtual action bitmask (including ActionMenu) across every controller. UI navigation uses the union so any connected pad can drive the launcher.
 func (is *InputService) RawState() uint32 {
 	mask := is.desktopMask() | is.fallback.mask.Load()
 	is.mu.Lock()
@@ -594,11 +572,7 @@ func (is *InputService) desktopMask() uint32 {
 	return mask
 }
 
-// Publish snapshots the effective input masks for the emulation goroutine.
-// RawState reaches into Ebiten's input API, which belongs to the game thread,
-// so the app loop publishes once per frame and off-thread readers use the
-// published value. The first external controller takes over player 1 from the
-// built-in controls; with no external pad the handheld keeps port 0.
+// Publish snapshots the effective input masks for the emulation goroutine. RawState reaches into Ebiten's input API, which belongs to the game thread, so the app loop publishes once per frame and off-thread readers use the published value. The first external controller takes over player 1 from the built-in controls; with no external pad the handheld keeps port 0.
 func (is *InputService) Publish() {
 	var ports [4]uint32
 	var internal uint32
@@ -621,8 +595,7 @@ func (is *InputService) Publish() {
 	}
 }
 
-// HasSticks reports whether the built-in controls expose clickable sticks
-// (L3/R3). Stickless handhelds hide those keys from the key tester.
+// HasSticks reports whether the built-in controls expose clickable sticks (L3/R3). Stickless handhelds hide those keys from the key tester.
 func (is *InputService) HasSticks() bool {
 	is.mu.Lock()
 	defer is.mu.Unlock()
@@ -632,9 +605,7 @@ func (is *InputService) HasSticks() bool {
 // Snapshot returns the port-0 mask last published by the app loop.
 func (is *InputService) Snapshot() uint32 { return is.published[0].Load() }
 
-// StateForPort returns the published 16-bit RetroPad bitmask for a player
-// port. The handheld's own port suppresses game input while its Menu button is
-// held so hotkey combos don't leak to the core.
+// StateForPort returns the published 16-bit RetroPad bitmask for a player port. The handheld's own port suppresses game input while its Menu button is held so hotkey combos don't leak to the core.
 func (is *InputService) StateForPort(port int) uint16 {
 	if port < 0 || port >= len(is.published) {
 		return 0
@@ -649,9 +620,7 @@ func (is *InputService) StateForPort(port int) uint16 {
 // State returns the published 16-bit RetroPad button bitmask of player 1.
 func (is *InputService) State() uint16 { return is.StateForPort(0) }
 
-// Poll maintains the shortcut chord state on desktop, where Ebiten owns the
-// keyboard and gamepad input. On Linux the evdev listeners run the same table
-// through processNodeEvent, so Poll is a no-op there.
+// Poll maintains the shortcut chord state on desktop, where Ebiten owns the keyboard and gamepad input. On Linux the evdev listeners run the same table through processNodeEvent, so Poll is a no-op there.
 func (is *InputService) Poll() {
 	if runtime.GOOS == "linux" {
 		return
@@ -659,9 +628,7 @@ func (is *InputService) Poll() {
 	is.prevMask = is.pollMask(is.prevMask, is.RawState())
 }
 
-// pollMask applies one mask transition to the shortcut state machine and
-// returns the new previous mask. Split from Poll so the desktop path is
-// testable without Ebiten's global input state.
+// pollMask applies one mask transition to the shortcut state machine and returns the new previous mask. Split from Poll so the desktop path is testable without Ebiten's global input state.
 func (is *InputService) pollMask(prev, raw uint32) uint32 {
 	menuBefore := prev&(1<<ActionMenu) != 0
 	menuNow := raw&(1<<ActionMenu) != 0
@@ -701,9 +668,7 @@ func (is *InputService) emit(ev ShortcutAction) {
 	}
 }
 
-// menuHeld reports whether the Menu modifier is held on any input node. The
-// volume rocker is its own evdev device, so the modifier can be held on a
-// different node than the key completing the chord.
+// menuHeld reports whether the Menu modifier is held on any input node. The volume rocker is its own evdev device, so the modifier can be held on a different node than the key completing the chord.
 func (is *InputService) menuHeld() bool {
 	if is.fallback.mask.Load()&(1<<ActionMenu) != 0 {
 		return true
@@ -863,11 +828,7 @@ func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 	}
 }
 
-// processVolumeKey maps the volume rocker to its standalone volume action and
-// to its Menu+Volume brightness chord, tracking the virtual volume bit so the
-// chord matcher sees the key as held. Repeats keep the action the key's press
-// chose, so releasing Menu mid-hold never turns a brightness hold into a
-// volume hold (or the reverse).
+// processVolumeKey maps the volume rocker to its standalone volume action and to its Menu+Volume brightness chord, tracking the virtual volume bit so the chord matcher sees the key as held. Repeats keep the action the key's press chose, so releasing Menu mid-hold never turns a brightness hold into a volume hold (or the reverse).
 func (is *InputService) processVolumeKey(n *inputNode, ev inputEvent) {
 	bit := uint32(1) << ActionVolumeUp
 	action, chord := ShortcutVolumeUp, ShortcutBrightnessUp
@@ -905,10 +866,7 @@ func (is *InputService) processVolumeKey(n *inputNode, ev inputEvent) {
 	}
 }
 
-// evdevBind maps an evdev key code to a RetroPad bit for the controller's
-// scheme. The built-in Anbernic controls, like the original handhelds, label
-// face buttons by letter; external pads are treated as Xbox-style with SNES
-// labels, where the left face button is Y and the top one is X.
+// evdevBind maps an evdev key code to a RetroPad bit for the controller's scheme. The built-in Anbernic controls, like the original handhelds, label face buttons by letter; external pads are treated as Xbox-style with SNES labels, where the left face button is Y and the top one is X.
 func evdevBind(scheme InputScheme, code uint16) (uint32, bool) {
 	if scheme == SchemeXbox {
 		if btn, ok := evdevBindsXbox[code]; ok {
@@ -996,10 +954,7 @@ var padBinds = map[ebiten.StandardGamepadButton]uint32{
 	ebiten.StandardGamepadButtonRightStick:       DeviceIDJoypadR3,
 }
 
-// WaitForPowerKey reports whether the power button is pressed on any evdev node
-// before timeout. The charger-idle screen runs from the initramfs, before the
-// input service exists, so it needs its own short listener: the power key is
-// the only input it cares about.
+// WaitForPowerKey reports whether the power button is pressed on any evdev node before timeout. The charger-idle screen runs from the initramfs, before the input service exists, so it needs its own short listener: the power key is the only input it cares about.
 func WaitForPowerKey(timeout time.Duration) bool {
 	if runtime.GOOS != "linux" {
 		time.Sleep(timeout)

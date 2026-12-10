@@ -12,9 +12,7 @@ func TestNewCardManagerUsesInitramfsDataCardMountpoint(t *testing.T) {
 	}
 }
 
-// TestScanROMsTwoCards covers the two-card library: each card is scanned on its
-// own, so a game that exists on both cards stays two entries, and every entry
-// knows the card its saves and art belong to.
+// TestScanROMsTwoCards covers the two-card library: each card is scanned on its own, so a game that exists on both cards stays two entries, and every entry knows the card its saves and art belong to.
 func TestScanROMsTwoCards(t *testing.T) {
 	boot := t.TempDir()
 	data := t.TempDir()

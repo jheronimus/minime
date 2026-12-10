@@ -55,10 +55,7 @@ func buildRGBATables() {
 	}
 }
 
-// Convert converts raw core framebuffer data into standard 32-bit RGBA format,
-// reusing the converter's scratch buffer. The result is only valid until the
-// next conversion; callers that hand the pixels across goroutines use
-// convertInto with a buffer they own.
+// Convert converts raw core framebuffer data into standard 32-bit RGBA format, reusing the converter's scratch buffer. The result is only valid until the next conversion; callers that hand the pixels across goroutines use convertInto with a buffer they own.
 func (vc *VideoConverter) Convert(frameData unsafe.Pointer, width, height, pitch int, pixelFormat uint32) Frame {
 	if frameData == nil || width <= 0 || height <= 0 || pitch <= 0 {
 		return Frame{}
@@ -99,9 +96,7 @@ func (vc *VideoConverter) convertInto(dest []byte, frameData unsafe.Pointer, wid
 	}
 }
 
-// convert16Bit expands 16-bit pixels through a precomputed RGBA table. The
-// tight row path reads and writes 32 bits at a time, so each pixel is one load,
-// one table lookup and one store.
+// convert16Bit expands 16-bit pixels through a precomputed RGBA table. The tight row path reads and writes 32 bits at a time, so each pixel is one load, one table lookup and one store.
 func convert16Bit(dest, sourceBytes []byte, width, height, pitch int, table *[65536]uint32) {
 	out := unsafe.Slice((*uint32)(unsafe.Pointer(&dest[0])), width*height)
 	if pitch == width*2 {
@@ -121,8 +116,7 @@ func convert16Bit(dest, sourceBytes []byte, width, height, pitch int, table *[65
 	}
 }
 
-// convertXRGB8888 rotates each XRGB word into RGBA in place: the core writes
-// B,G,R,X and Ebiten wants R,G,B,A.
+// convertXRGB8888 rotates each XRGB word into RGBA in place: the core writes B,G,R,X and Ebiten wants R,G,B,A.
 func convertXRGB8888(dest, sourceBytes []byte, width, height, pitch int) {
 	out := unsafe.Slice((*uint32)(unsafe.Pointer(&dest[0])), width*height)
 	for y := range height {
@@ -223,8 +217,7 @@ func (q *frameQueue) Take() (Frame, bool) {
 	return q.slots[q.held], true
 }
 
-// Capture returns a private copy of the frame the presenter is showing. Used
-// by the screenshot action, which must not race the producer reusing a slot.
+// Capture returns a private copy of the frame the presenter is showing. Used by the screenshot action, which must not race the producer reusing a slot.
 func (q *frameQueue) Capture() (Frame, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -260,8 +253,7 @@ func (r *FrameRenderer) Upload(frame Frame) {
 	r.prof.record(&r.prof.upload, start)
 }
 
-// Present draws the uploaded frame through the session's effects. A renderer
-// without effects falls back to plain aspect-fit scaling.
+// Present draws the uploaded frame through the session's effects. A renderer without effects falls back to plain aspect-fit scaling.
 func (r *FrameRenderer) Present(screen *ebiten.Image, aspectRatio float64) {
 	if r.cachedImage == nil {
 		return
@@ -338,8 +330,7 @@ type Video struct {
 	closeOnce sync.Once
 }
 
-// NewVideo probes the panel mode and HDMI presence, applies the boot-time
-// DPMS and window layout, and starts the HDMI poll loop.
+// NewVideo probes the panel mode and HDMI presence, applies the boot-time DPMS and window layout, and starts the HDMI poll loop.
 func NewVideo(deps VideoDeps) *Video {
 	v := &Video{deps: deps, stopCh: make(chan struct{})}
 	v.panelW, v.panelH = probePanelMode()
@@ -377,8 +368,7 @@ func (v *Video) loop() {
 	}
 }
 
-// pollHDMI applies a hotplug transition: DPMS on the internal panel, the TV
-// layout, the toast, and the re-exec that makes Ebiten rescan connectors.
+// pollHDMI applies a hotplug transition: DPMS on the internal panel, the TV layout, the toast, and the re-exec that makes Ebiten rescan connectors.
 func (v *Video) pollHDMI() {
 	next := detectHDMI()
 	v.mu.Lock()
@@ -404,8 +394,7 @@ func (v *Video) pollHDMI() {
 	}
 }
 
-// SetHDMIMode switches the launcher between the handheld layout and the
-// scaled TV layout and asks the window for the matching output size.
+// SetHDMIMode switches the launcher between the handheld layout and the scaled TV layout and asks the window for the matching output size.
 func (v *Video) SetHDMIMode(on bool) {
 	if on {
 		ebiten.SetWindowSize(hdmiWidth, hdmiHeight)
@@ -423,8 +412,7 @@ func (v *Video) SetHDMIMode(on bool) {
 	}
 }
 
-// PanelSize returns the panel's native DRM mode, or the launcher default if
-// no connected connector reported one.
+// PanelSize returns the panel's native DRM mode, or the launcher default if no connected connector reported one.
 func (v *Video) PanelSize() (int, int) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -479,8 +467,7 @@ func detectHDMI() bool {
 	return false
 }
 
-// setInternalDPMS powers the internal panel off while HDMI is the display and
-// back on afterwards, leaving the HDMI connector alone.
+// setInternalDPMS powers the internal panel off while HDMI is the display and back on afterwards, leaving the HDMI connector alone.
 func (v *Video) setInternalDPMS(on bool) {
 	if runtime.GOOS != "linux" {
 		return
@@ -503,11 +490,7 @@ func (v *Video) setInternalDPMS(on bool) {
 	}
 }
 
-// prepareDisplayOutput makes Ebiten's GBM backend choose the TV when HDMI is
-// present. Ebiten opens the first connected DRM connector, and the internal
-// panel is always connector 0. This kernel exposes a writable connector status
-// ("off"/"detect"), so the internal connector can be hidden from the backend
-// without patching Ebiten. It is also called on the re-exec after a hotplug.
+// prepareDisplayOutput makes Ebiten's GBM backend choose the TV when HDMI is present. Ebiten opens the first connected DRM connector, and the internal panel is always connector 0. This kernel exposes a writable connector status ("off"/"detect"), so the internal connector can be hidden from the backend without patching Ebiten. It is also called on the re-exec after a hotplug.
 func prepareDisplayOutput() {
 	if runtime.GOOS != "linux" {
 		return

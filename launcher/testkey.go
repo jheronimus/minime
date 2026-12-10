@@ -1,7 +1,4 @@
-// testkey.go is the key tester: the launcher-only page that reports every
-// physical button's pressed state, grouped MinUI-minput style. It renders
-// through ui.go's primitives and swallows global shortcut input while open.
-
+// testkey.go is the key tester: the launcher-only page that reports every physical button's pressed state, grouped MinUI-minput style.
 package main
 
 import (
@@ -16,10 +13,7 @@ type testKey struct {
 	bit   uint32
 }
 
-// testGroups mirrors MinUI's minput layout: every physical button grouped by
-// where it sits on the handheld. Pressed state comes from the same raw mask
-// the input service dispatches shortcuts from. L3/R3 only appear when the
-// board actually has clickable sticks.
+// testGroups mirrors MinUI's minput layout: every physical button grouped by where it sits on the handheld. Pressed state comes from the same raw mask the input service dispatches shortcuts from. L3/R3 only appear when the board actually has clickable sticks.
 func (m *Menu) testGroups() []struct {
 	label string
 	keys  []testKey
@@ -48,9 +42,7 @@ func (m *Menu) testGroups() []struct {
 
 const testRowH = 34
 
-// enterKeyTest opens the button tester, which exists only in launcher mode.
-// While it is open the app stops dispatching global shortcuts, so system keys
-// such as B or MENU cannot leave the launcher behind the tester's back.
+// enterKeyTest opens the button tester, which exists only in launcher mode. While it is open the app stops dispatching global shortcuts, so system keys such as B or MENU cannot leave the launcher behind the tester's back.
 func (m *Menu) enterKeyTest() {
 	m.enterPage(menuPageKeyTest)
 }
