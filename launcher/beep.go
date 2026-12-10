@@ -31,6 +31,13 @@ type note struct {
 // sound is a sequence of notes rendered into one PCM buffer.
 type sound []note
 
+// The jingle notes' shared waveform mix.
+const (
+	jinglePulse = 0.35
+	jingleTri   = 0.45
+	jingleSine  = 0.20
+)
+
 // SoundEffects owns the pre-rendered UI cues and plays them directly into
 // the shared Audio (48 kHz stereo).
 type SoundEffects struct {
@@ -48,13 +55,10 @@ type SoundEffects struct {
 	shutdown []byte
 }
 
-// NewSoundEffects pre-synthesizes all UI and splash sounds once.
-func NewSoundEffects(audio *Audio, settings *SettingsStore) *SoundEffects {
-	const (
-		jinglePulse = 0.35
-		jingleTri   = 0.45
-		jingleSine  = 0.20
-	)
+// NewSoundEffects pre-synthesizes all UI cues and the boot/shutdown jingles
+// once. The jingles come from the splash scenes so the chime and the
+// animation share one schedule.
+func NewSoundEffects(audio *Audio, settings *SettingsStore, boot, shutdown sound) *SoundEffects {
 	return &SoundEffects{
 		audio:    audio,
 		settings: settings,
@@ -70,17 +74,8 @@ func NewSoundEffects(audio *Audio, settings *SettingsStore) *SoundEffects {
 		card: synth(sound{
 			{dur: 0.17, amp: 0.20, attack: 0.025, decay: 7.5, tail: 2.5, glide: 1, noise: 1},
 		}),
-		// v1_gba_chime: mi-ni-mē (G4 · A4 · C#5->D5)
-		boot: synth(sound{
-			{start: 0.30, dur: 0.12, f0: 392, f1: 392, amp: 0.25, attack: 0.010, decay: 2, tail: 4, glide: 0.12, pulse: jinglePulse, tri: jingleTri, sine: jingleSine},
-			{start: 0.48, dur: 0.12, f0: 440, f1: 440, amp: 0.27, attack: 0.010, decay: 2, tail: 4, glide: 0.12, pulse: jinglePulse, tri: jingleTri, sine: jingleSine},
-			{start: 0.68, dur: 0.60, f0: 554.37, f1: 587.33, amp: 0.32, attack: 0.010, decay: 3.2, glide: 0.12, pulse: jinglePulse, tri: jingleTri, sine: jingleSine},
-		}),
-		// Down-tempo descending good-byē (D5 · A4->G4)
-		shutdown: synth(sound{
-			{start: 0.25, dur: 0.24, f0: 587.33, f1: 587.33, amp: 0.26, attack: 0.010, decay: 2, tail: 4, glide: 0.30, pulse: jinglePulse, tri: jingleTri, sine: jingleSine},
-			{start: 0.55, dur: 0.95, f0: 440, f1: 392, amp: 0.30, attack: 0.010, decay: 3.0, glide: 0.30, pulse: jinglePulse, tri: jingleTri, sine: jingleSine},
-		}),
+		boot:     synth(boot),
+		shutdown: synth(shutdown),
 	}
 }
 
@@ -147,10 +142,18 @@ func (s *SoundEffects) PlayCard() {
 }
 
 // PlayBoot plays the minimē startup chime.
-func (s *SoundEffects) PlayBoot() { s.play(s.boot) }
+func (s *SoundEffects) PlayBoot() {
+	if s != nil {
+		s.play(s.boot)
+	}
+}
 
 // PlayShutdown plays the goodbyē power-off chime.
-func (s *SoundEffects) PlayShutdown() { s.play(s.shutdown) }
+func (s *SoundEffects) PlayShutdown() {
+	if s != nil {
+		s.play(s.shutdown)
+	}
+}
 
 func psgPulse(phase, duty float64) float64 {
 	if math.Mod(phase, 1.0) < duty {

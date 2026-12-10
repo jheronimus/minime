@@ -33,10 +33,14 @@ func main() {
 	defer stopSignals()
 
 	settings := bootSettings()
+	// The splash scores are harvested for their notes on the main goroutine:
+	// scene layout measures text through ui.go's shared cache, which is not
+	// safe to touch once the renderers are running.
+	bootSnd, shutdownSnd := bootJingle(), shutdownJingle()
 	// Audio warms up first: the boot splash starts its clock and its chime
 	// together only once the codec is open, so overlapping the card and
 	// platform probe with the codec power-up shortens the idle first frame.
-	audio := bootAudio(settings)
+	audio := bootAudio(settings, bootSnd, shutdownSnd)
 	cards := bootCards()
 
 	// The splash owns the screen while the services start: the pre-Ebiten DRM
@@ -175,7 +179,7 @@ type audioBoot struct {
 	err   error
 }
 
-func bootAudio(settings *SettingsStore) *audioBoot {
+func bootAudio(settings *SettingsStore, boot, shutdown sound) *audioBoot {
 	bootProfile("audio.init.begin")
 	b := &audioBoot{ready: make(chan struct{})}
 	go func() {
@@ -190,7 +194,7 @@ func bootAudio(settings *SettingsStore) *audioBoot {
 			if err == nil {
 				b.audio = a
 				bootProfile("audio.init.done")
-				b.sfx = NewSoundEffects(a, settings)
+				b.sfx = NewSoundEffects(a, settings, boot, shutdown)
 				bootProfile("sfx.init.done")
 				return
 			}
