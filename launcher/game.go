@@ -58,6 +58,9 @@ type GameSession struct {
 	prof        *frameProfiler
 
 	fps       float64
+	emuFrames atomic.Int64 // retro_run frames since the last FPS sample
+	emuFPS    float64      // smoothed emulation rate for the FPS overlay
+	fpsSample time.Time    // last emuFPS sample; app goroutine only
 	saveDir   string
 	tempDir   string
 	system    string // roms/ folder name
@@ -510,6 +513,7 @@ func (s *GameSession) coreLoop(stop <-chan struct{}) {
 		s.prof.tick()
 		s.frame.Tick()
 		s.prof.frames++
+		s.emuFrames.Add(1)
 		s.prof.report()
 
 		period := time.Duration(float64(time.Second) / s.frame.Rate())
@@ -771,8 +775,35 @@ func (s *GameSession) Update() error {
 	if s.prof.enabled && s.audioBuf != nil {
 		s.prof.noteAudio(s.audioBuf.Fill())
 	}
+	s.sampleEmuFPS()
 	return nil
 }
+
+// sampleEmuFPS folds the emulation goroutine's frame count into a smoothed
+// rate for the FPS overlay. Update and Draw share the Ebiten goroutine, so
+// the sampled value needs no synchronization.
+func (s *GameSession) sampleEmuFPS() {
+	now := time.Now()
+	if s.fpsSample.IsZero() {
+		s.fpsSample = now
+		return
+	}
+	dt := now.Sub(s.fpsSample).Seconds()
+	s.fpsSample = now
+	frames := s.emuFrames.Swap(0)
+	if dt <= 0 {
+		return
+	}
+	inst := float64(frames) / dt
+	if s.emuFPS == 0 {
+		s.emuFPS = inst
+	} else {
+		s.emuFPS = s.emuFPS*0.9 + inst*0.1
+	}
+}
+
+// EmuFPS returns the measured emulation rate in frames per second.
+func (s *GameSession) EmuFPS() float64 { return s.emuFPS }
 
 // Profiling A/B switches: audioSinkEnabled is false under MINIME_NOAUDIO, so core
 // samples never reach the audio device, and presentEnabled is false under
