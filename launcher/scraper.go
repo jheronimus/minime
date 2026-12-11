@@ -630,7 +630,7 @@ func (s *Scraper) canScrape() bool {
 	return st.ScreenscraperUser != nil && st.ScreenscraperPassword != nil
 }
 
-// wifiConnected reports whether the device has network. A missing or unavailable backend (desktop simulator) is treated as online — actual connectivity is proven by the HTTP request itself.
+// wifiConnected reports whether the device has network. A missing backend is treated as online — actual connectivity is proven by the HTTP request itself.
 func (s *Scraper) wifiConnected() bool {
 	if s.wifi == nil {
 		return true

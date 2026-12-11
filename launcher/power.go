@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,7 +40,7 @@ type PowerDeps struct {
 }
 
 // Power holds the power domain's entire mutable state and runs the battery
-// poll loop.
+// loop.
 type Power struct {
 	mu            sync.RWMutex
 	battery       BatteryState
@@ -60,12 +59,12 @@ type Power struct {
 	// lowBatteryAt holds the unix-nano deadline of the active low-battery
 	// power-off: nonzero from the moment the notice shows until the power-off
 	// request fires. The frame loop gates on it so nothing overwrites the
-	// message or races the save. It is atomic because the poll loop writes it
+	// message or races the save. It is atomic because the loop writes it
 	// while Update and Draw read it.
 	lowBatteryAt atomic.Int64
 }
 
-// NewPower probes the battery and backlight, restores the persisted brightness, and starts the battery poll loop.
+// NewPower probes the battery and backlight, restores the persisted brightness, and starts the battery loop.
 func NewPower(deps PowerDeps) *Power {
 	p := &Power{
 		battery:       BatteryState{Percent: 100, Charging: true},
@@ -83,19 +82,15 @@ func NewPower(deps PowerDeps) *Power {
 		}
 	}
 
-	if runtime.GOOS != "linux" {
-		return p
-	}
-
 	p.battery.Percent = -1
 	p.probeBacklight()
 	p.probeBattery()
 
-	go p.pollLoop()
+	go p.loop()
 	return p
 }
 
-// Close stops the battery poll loop.
+// Close stops the battery loop.
 func (p *Power) Close() {
 	p.closeOnce.Do(func() { close(p.stopCh) })
 }
@@ -148,7 +143,7 @@ func (p *Power) SetBrightness(val int) error {
 		})
 	}
 
-	if runtime.GOOS != "linux" || path == "" {
+	if path == "" {
 		return nil
 	}
 	return os.WriteFile(path, []byte(strconv.Itoa(val)+"\n"), 0644)
@@ -209,9 +204,6 @@ func (p *Power) Suspend() {
 
 // suspendHW triggers kernel suspend-to-RAM or suspend-to-idle.
 func (p *Power) suspendHW() {
-	if runtime.GOOS != "linux" {
-		return
-	}
 	if err := os.WriteFile("/sys/power/state", []byte("mem\n"), 0644); err == nil {
 		return
 	}
@@ -321,20 +313,16 @@ func liionPercent(uv int) int {
 
 // rebootDevice is the power-layer reboot primitive, also used by the CLI update path before the launcher UI exists.
 func rebootDevice() {
-	if runtime.GOOS == "linux" {
-		_ = exec.Command("reboot").Run()
-	}
+	_ = exec.Command("reboot").Run()
 }
 
 // poweroffDevice is the power-layer power-off primitive.
 func poweroffDevice() {
-	if runtime.GOOS == "linux" {
-		_ = exec.Command("poweroff").Run()
-	}
+	_ = exec.Command("poweroff").Run()
 }
 
-// pollLoop refreshes the battery and runs the low-battery shutdown sequence.
-func (p *Power) pollLoop() {
+// loop refreshes the battery and runs the low-battery shutdown sequence.
+func (p *Power) loop() {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 
@@ -353,7 +341,7 @@ func (p *Power) pollLoop() {
 // before the power-off request fires. It is a var so tests can shrink it.
 var lowBatteryDeadline = 4 * time.Second
 
-// checkLowBattery arms the low-battery countdown on a critically empty cell and fires the power-off request when the deadline passes. The notice and the session save run through OnMain so the save never races the emulation goroutine; the countdown itself sleeps on the poll goroutine so the power-off lands on time.
+// checkLowBattery arms the low-battery countdown on a critically empty cell and fires the power-off request when the deadline passes. The notice and the session save run through OnMain so the save never races the emulation goroutine; the countdown itself sleeps on the loop goroutine so the power-off lands on time.
 func (p *Power) checkLowBattery() {
 	if p.lowBatteryAt.Load() != 0 {
 		return // countdown already armed; its sleeper fires the request

@@ -202,7 +202,7 @@ func TestCoreOptionDefinitionCarriesHelpText(t *testing.T) {
 func TestCoreName(t *testing.T) {
 	tests := []struct{ path, want string }{
 		{"/usr/lib/libretro/genesis_plus_gx_libretro.so", "genesis_plus_gx"},
-		{"/usr/lib/libretro/snes9x_libretro.dylib", "snes9x"},
+		{"/usr/lib/libretro/snes9x_libretro.so", "snes9x"},
 		{"fceumm_libretro.so", "fceumm"},
 		{"core.so", "core"},
 	}

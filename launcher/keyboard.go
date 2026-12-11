@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/inpututil"
 )
 
 // oskEvent tells the host what the keyboard did this poll.
@@ -89,18 +88,8 @@ func (k *osk) clamp() {
 	k.col = min(k.col, len(rows[k.row])-1)
 }
 
-// update processes one input poll, including desktop physical-keyboard input.
+// update processes one input poll.
 func (k *osk) update(pressed uint32) oskEvent {
-	for _, r := range ebiten.AppendInputChars(nil) {
-		if r >= 0x20 && r <= 0x7E {
-			k.buf = append(k.buf, r)
-			k.lastAt = time.Now()
-		}
-	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyBackspace) && len(k.buf) > 0 {
-		k.buf = k.buf[:len(k.buf)-1]
-	}
-
 	// D-pad rolls over within the row and between rows.
 	rows := oskLayers[k.layer]
 	k.row = moveCursor(k.row, pressed, len(rows), DeviceIDJoypadUp, DeviceIDJoypadDown)

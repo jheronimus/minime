@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,7 +87,7 @@ type Audio struct {
 	codecMuted atomic.Bool
 
 	// Route state. notify is wired once the app shell exists; route toasts
-	// then fire from the watch goroutine.
+	// then fire from the loop goroutine.
 	notify       func(NoticeOptions)
 	appliedRoute AudioRoute
 	appliedBT    string
@@ -107,7 +106,7 @@ type Audio struct {
 	hpProbe         atomic.Bool
 	jackUnsupported atomic.Bool
 
-	// wake pokes the watch loop for an immediate re-route on a jack switch.
+	// wake pokes the loop for an immediate re-route on a jack switch.
 	wake chan struct{}
 }
 
@@ -130,23 +129,21 @@ func NewAudio(settings *SettingsStore, notify func(NoticeOptions)) (*Audio, erro
 	// supplies the initial jack state.
 	a.hpSignal.Store(-1)
 
-	if runtime.GOOS == "linux" {
-		a.probeAudioMixer()
-		if a.mixerControl != "" {
-			a.wg.Go(a.volumeWorker)
-		}
-		if hotkeyLog() {
-			fmt.Fprintf(os.Stderr, "audio: mixerControl=%q\n", a.mixerControl)
-			if a.mixerControl == "" {
-				fmt.Fprintln(os.Stderr, "audio: no mixer control found — volume keys will not change audio")
-			}
-		}
-		// PipeWire's UCM route leaves the Speaker DAPM switch off on this
-		// codec; re-enable it before the first interface sound, then make the
-		// launcher's saved level authoritative over PipeWire's own restore.
-		unmuteCodecOutputs()
-		applyPulseSinkVolume(settings)
+	a.probeAudioMixer()
+	if a.mixerControl != "" {
+		a.wg.Go(a.volumeWorker)
 	}
+	if hotkeyLog() {
+		fmt.Fprintf(os.Stderr, "audio: mixerControl=%q\n", a.mixerControl)
+		if a.mixerControl == "" {
+			fmt.Fprintln(os.Stderr, "audio: no mixer control found — volume keys will not change audio")
+		}
+	}
+	// PipeWire's UCM route leaves the Speaker DAPM switch off on this
+	// codec; re-enable it before the first interface sound, then make the
+	// launcher's saved level authoritative over PipeWire's own restore.
+	unmuteCodecOutputs()
+	applyPulseSinkVolume(settings)
 	a.restoreVolume()
 	return a, nil
 }
@@ -219,7 +216,7 @@ func (a *Audio) ReapplyVolume() {
 	a.mu.Lock()
 	ctrl := a.mixerControl
 	v := a.volume
-	if runtime.GOOS == "linux" && ctrl != "" {
+	if ctrl != "" {
 		select {
 		case <-a.volCh:
 		default:
@@ -237,7 +234,7 @@ func (a *Audio) SetVolume(val int) {
 	a.volume = val
 	ctrl := a.mixerControl
 	settings := a.settings
-	if runtime.GOOS == "linux" && ctrl != "" {
+	if ctrl != "" {
 		// Coalesce pending updates so rapid key presses apply only the latest level in order.
 		select {
 		case <-a.volCh:
@@ -364,9 +361,6 @@ func parseAmixerPercent(out string) (int, bool) {
 
 // unmuteCodecOutputs switches the codec's output stages on after the audio server has configured the card. PipeWire's UCM route writes the Speaker DAPM switch off while it probes the device, which leaves the sink running with no audible output; the init script's earlier amixer call runs before that and is overwritten. Both the default card and card 0 are tried because the UCM and direct ALSA control namespaces differ.
 func unmuteCodecOutputs() {
-	if runtime.GOOS != "linux" {
-		return
-	}
 	for _, args := range [][]string{
 		{"-q", "sset", "Speaker", "on"},
 		{"-q", "sset", "DAC", "on"},
@@ -381,9 +375,6 @@ func unmuteCodecOutputs() {
 
 // applyPulseSinkVolume makes the launcher's saved volume authoritative after PipeWire has restored its own sink level. PipeWire owns the hardware volume control, so writing amixer before it starts is overwritten.
 func applyPulseSinkVolume(settings *SettingsStore) {
-	if runtime.GOOS != "linux" {
-		return
-	}
 	vol := 100
 	if settings != nil {
 		if v := settings.Snapshot().Volume; v != nil {
@@ -396,7 +387,7 @@ func applyPulseSinkVolume(settings *SettingsStore) {
 
 // --- Output route ---
 
-// SetRouteInputs wires the route's peripheral sources: the Bluetooth audio devices from the link domain and HDMI presence from the video domain. It runs before Watch starts, so the watch goroutine never races it.
+// SetRouteInputs wires the route's peripheral sources: the Bluetooth audio devices from the link domain and HDMI presence from the video domain. It runs before Watch starts, so the loop goroutine never races it.
 func (a *Audio) SetRouteInputs(bt BluetoothBackend, hdmi func() bool) {
 	a.mu.Lock()
 	a.bt, a.hdmi = bt, hdmi
@@ -420,12 +411,10 @@ func (a *Audio) SetHeadphones(on bool) {
 func (a *Audio) Watch() {
 	a.probeJack()
 	a.applyRoute()
-	if runtime.GOOS == "linux" {
-		a.wg.Go(a.watchLoop)
-	}
+	a.wg.Go(a.loop)
 }
 
-func (a *Audio) watchLoop() {
+func (a *Audio) loop() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -482,9 +471,6 @@ func (a *Audio) headphones() bool {
 
 // applyRoute applies the audio output for the current peripherals: it picks the route from the jack state, the Bluetooth audio devices and HDMI, then switches the codec path and moves Minime's Pulse streams to the matching sink, toasting a completed change. The audio context never changes: PipeWire moves existing streams, so a running game keeps playing. A failed sink move clears hasApplied so the next tick retries instead of leaving the route unapplied until the device reconnects.
 func (a *Audio) applyRoute() {
-	if runtime.GOOS != "linux" {
-		return
-	}
 	a.mu.Lock()
 	bt, hdmiFn := a.bt, a.hdmi
 	a.mu.Unlock()

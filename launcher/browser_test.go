@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 )
@@ -134,11 +133,7 @@ func TestBrowserSeedInputAfterSession(t *testing.T) {
 	oldCoreDir := coreDir
 	coreDir = core
 	t.Cleanup(func() { coreDir = oldCoreDir })
-	coreExt := ".so"
-	if runtime.GOOS == "darwin" {
-		coreExt = ".dylib"
-	}
-	mustWriteFile(t, filepath.Join(core, "mgba_libretro"+coreExt), "")
+	mustWriteFile(t, filepath.Join(core, "mgba_libretro.so"), "")
 
 	games, err := ScanROMs(filepath.Join(root, "roms"))
 	if err != nil || len(games) != 1 {

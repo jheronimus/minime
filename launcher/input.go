@@ -7,14 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/hajimehoshi/ebiten/v2"
 )
 
 // InputScheme selects the button layout and menu modifier of a controller.
@@ -208,12 +205,14 @@ type Controller struct {
 	Wireless bool
 }
 
-// InputService manages input from Linux evdev devices and the desktop
-// keyboard/gamepad. The handheld's own nodes feed player port 0; each external
-// Bluetooth gamepad is assigned its own port (1-3).
+// InputService manages input from Linux evdev devices. The handheld's own
+// nodes feed player port 0; each external Bluetooth gamepad is assigned its
+// own port (1-3).
 type InputService struct {
-	mu       sync.Mutex
-	nodes    map[string]*inputNode
+	mu    sync.Mutex
+	nodes map[string]*inputNode
+	// fallback is a synthetic node with no evdev source: tests feed events
+	// through it, and its mask stays zero in production.
 	fallback *inputNode
 	// uniqlock maps a controller's unique id to its sticky player port while
 	// it stays connected.
@@ -221,7 +220,6 @@ type InputService struct {
 
 	// published holds the per-port RetroPad mask for the emulation goroutine.
 	published [4]atomic.Uint32
-	prevMask  uint32 // desktop poll state, app-goroutine confined
 	// menuChorded is set while a Menu chord is in progress, so releasing Menu
 	// does not open the menu. It lives on the service, not the node, because
 	// chords span nodes: the volume rocker is its own evdev device.
@@ -255,15 +253,13 @@ func NewInputService(notify func(NoticeOptions)) *InputService {
 		stopCh:   make(chan struct{}),
 		fallback: &inputNode{scheme: SchemeAnbernic},
 	}
-	if runtime.GOOS == "linux" {
-		svc.Rescan()
-		svc.wg.Go(svc.watchLoop)
-	}
+	svc.Rescan()
+	svc.wg.Go(svc.loop)
 	return svc
 }
 
-// watchLoop rescans for new evdev nodes once a second: controllers paired after boot appear as new nodes without any other notification.
-func (is *InputService) watchLoop() {
+// loop rescans for new evdev nodes once a second: controllers paired after boot appear as new nodes without any other notification.
+func (is *InputService) loop() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -308,11 +304,8 @@ func (is *InputService) Close() error {
 	return nil
 }
 
-// Rescan opens input nodes that appeared since the last call. The watch loop runs it once a second, so a controller paired after boot becomes usable without a restart. Nodes that disappear are removed by their reader when it exits.
+// Rescan opens input nodes that appeared since the last call. The loop runs it once a second, so a controller paired after boot becomes usable without a restart. Nodes that disappear are removed by their reader when it exits.
 func (is *InputService) Rescan() {
-	if runtime.GOOS != "linux" {
-		return
-	}
 	paths, err := filepath.Glob("/dev/input/event*")
 	if err != nil {
 		return
@@ -545,7 +538,7 @@ func hasGamepadCapability(path string) bool {
 
 // RawState returns the full button + virtual action bitmask (including ActionMenu) across every controller. UI navigation uses the union so any connected pad can drive the launcher.
 func (is *InputService) RawState() uint32 {
-	mask := is.desktopMask() | is.fallback.mask.Load()
+	mask := is.fallback.mask.Load()
 	is.mu.Lock()
 	for _, n := range is.nodes {
 		mask |= n.mask.Load()
@@ -554,25 +547,7 @@ func (is *InputService) RawState() uint32 {
 	return mask
 }
 
-// desktopMask reads the simulator keyboard and Ebiten gamepads.
-func (is *InputService) desktopMask() uint32 {
-	var mask uint32
-	for key, btn := range keyBinds {
-		if ebiten.IsKeyPressed(key) {
-			mask |= 1 << btn
-		}
-	}
-	for _, id := range ebiten.AppendGamepadIDs(nil) {
-		for padBtn, btn := range padBinds {
-			if ebiten.IsStandardGamepadButtonPressed(id, padBtn) {
-				mask |= 1 << btn
-			}
-		}
-	}
-	return mask
-}
-
-// Publish snapshots the effective input masks for the emulation goroutine. RawState reaches into Ebiten's input API, which belongs to the game thread, so the app loop publishes once per frame and off-thread readers use the published value. The first external controller takes over player 1 from the built-in controls; with no external pad the handheld keeps port 0.
+// Publish snapshots the per-port RetroPad masks for the emulation goroutine: external pads take their assigned player ports, the handheld's own controls take port 0. The first external controller takes over player 1 from the built-in controls; with no external pad the handheld keeps port 0.
 func (is *InputService) Publish() {
 	var ports [4]uint32
 	var internal uint32
@@ -588,7 +563,7 @@ func (is *InputService) Publish() {
 	}
 	is.mu.Unlock()
 	if !hasExternal {
-		ports[0] = internal | is.desktopMask() | is.fallback.mask.Load()
+		ports[0] = internal | is.fallback.mask.Load()
 	}
 	for i := range ports {
 		is.published[i].Store(ports[i])
@@ -619,47 +594,6 @@ func (is *InputService) StateForPort(port int) uint16 {
 
 // State returns the published 16-bit RetroPad button bitmask of player 1.
 func (is *InputService) State() uint16 { return is.StateForPort(0) }
-
-// Poll maintains the shortcut chord state on desktop, where Ebiten owns the keyboard and gamepad input. On Linux the evdev listeners run the same table through processNodeEvent, so Poll is a no-op there.
-func (is *InputService) Poll() {
-	if runtime.GOOS == "linux" {
-		return
-	}
-	is.prevMask = is.pollMask(is.prevMask, is.RawState())
-}
-
-// pollMask applies one mask transition to the shortcut state machine and returns the new previous mask. Split from Poll so the desktop path is testable without Ebiten's global input state.
-func (is *InputService) pollMask(prev, raw uint32) uint32 {
-	menuBefore := prev&(1<<ActionMenu) != 0
-	menuNow := raw&(1<<ActionMenu) != 0
-	if menuNow && !menuBefore {
-		// Menu pressed while another shortcut key is held is a chord
-		// modifier press, never "open the menu".
-		is.menuChorded.Store(raw&shortcutKeys != 0)
-	}
-
-	newly := raw &^ prev
-	for btn := uint32(1); btn != 0 && btn <= 1<<ActionVolumeDown; btn <<= 1 {
-		if newly&btn == 0 || btn == 1<<ActionMenu {
-			continue
-		}
-		if menuBefore {
-			// Using any button while Menu is held is a chord, so the menu
-			// must not open on release.
-			is.menuChorded.Store(true)
-		}
-		// A chord needs Menu to be held from a previous poll; keys pressed
-		// in the same poll as Menu never fire it.
-		if s, ok := shortcutForPress(prev, btn); ok {
-			is.emit(s.Action)
-		}
-	}
-
-	if menuBefore && !menuNow && !is.menuChorded.Swap(false) {
-		is.emit(ShortcutMenu)
-	}
-	return raw
-}
 
 func (is *InputService) emit(ev ShortcutAction) {
 	select {
@@ -917,49 +851,8 @@ var evdevBindsXbox = map[uint16]uint32{
 	keyMenu: ActionMenu,
 }
 
-var keyBinds = map[ebiten.Key]uint32{
-	ebiten.KeyArrowUp:    DeviceIDJoypadUp,
-	ebiten.KeyArrowDown:  DeviceIDJoypadDown,
-	ebiten.KeyArrowLeft:  DeviceIDJoypadLeft,
-	ebiten.KeyArrowRight: DeviceIDJoypadRight,
-	ebiten.KeyX:          DeviceIDJoypadA,
-	ebiten.KeyZ:          DeviceIDJoypadB,
-	ebiten.KeyS:          DeviceIDJoypadX,
-	ebiten.KeyA:          DeviceIDJoypadY,
-	ebiten.KeyEnter:      DeviceIDJoypadStart,
-	ebiten.KeyShiftRight: DeviceIDJoypadSelect,
-	ebiten.KeyBackspace:  DeviceIDJoypadSelect,
-	ebiten.KeyQ:          DeviceIDJoypadL,
-	ebiten.KeyE:          DeviceIDJoypadR,
-	ebiten.KeyTab:        ActionMenu,
-}
-
-var padBinds = map[ebiten.StandardGamepadButton]uint32{
-	ebiten.StandardGamepadButtonLeftTop:          DeviceIDJoypadUp,
-	ebiten.StandardGamepadButtonLeftBottom:       DeviceIDJoypadDown,
-	ebiten.StandardGamepadButtonLeftLeft:         DeviceIDJoypadLeft,
-	ebiten.StandardGamepadButtonLeftRight:        DeviceIDJoypadRight,
-	ebiten.StandardGamepadButtonRightRight:       DeviceIDJoypadA,
-	ebiten.StandardGamepadButtonRightBottom:      DeviceIDJoypadB,
-	ebiten.StandardGamepadButtonRightTop:         DeviceIDJoypadX,
-	ebiten.StandardGamepadButtonRightLeft:        DeviceIDJoypadY,
-	ebiten.StandardGamepadButtonCenterRight:      DeviceIDJoypadStart,
-	ebiten.StandardGamepadButtonCenterLeft:       DeviceIDJoypadSelect,
-	ebiten.StandardGamepadButtonCenterCenter:     ActionMenu,
-	ebiten.StandardGamepadButtonFrontTopLeft:     DeviceIDJoypadL,
-	ebiten.StandardGamepadButtonFrontTopRight:    DeviceIDJoypadR,
-	ebiten.StandardGamepadButtonFrontBottomLeft:  DeviceIDJoypadL2,
-	ebiten.StandardGamepadButtonFrontBottomRight: DeviceIDJoypadR2,
-	ebiten.StandardGamepadButtonLeftStick:        DeviceIDJoypadL3,
-	ebiten.StandardGamepadButtonRightStick:       DeviceIDJoypadR3,
-}
-
 // WaitForPowerKey reports whether the power button is pressed on any evdev node before timeout. The charger-idle screen runs from the initramfs, before the input service exists, so it needs its own short listener: the power key is the only input it cares about.
 func WaitForPowerKey(timeout time.Duration) bool {
-	if runtime.GOOS != "linux" {
-		time.Sleep(timeout)
-		return false
-	}
 	paths, _ := filepath.Glob("/dev/input/event*")
 	readers := make([]*os.File, 0, len(paths))
 	for _, path := range paths {

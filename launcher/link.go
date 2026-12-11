@@ -1,4 +1,4 @@
-// link.go is the link domain: Wi-Fi and Bluetooth state and connections over one D-Bus connection — the shared signal-loop plumbing, the iwd and BlueZ backends, and the desktop/test simulator stubs.
+// link.go is the link domain: Wi-Fi and Bluetooth state and connections over one D-Bus connection — the shared signal-loop plumbing and the iwd and BlueZ backends.
 package main
 
 import (
@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -44,7 +43,7 @@ type WiFiState struct {
 // passphrase the caller did not provide.
 var ErrPassphraseRequired = errors.New("passphrase required")
 
-// WiFiBackend abstracts iwd for Linux D-Bus and desktop/test simulation.
+// WiFiBackend abstracts iwd over D-Bus.
 type WiFiBackend interface {
 	State() WiFiState
 	SetPowered(on bool) error
@@ -58,11 +57,8 @@ type WiFiBackend interface {
 	Close() error
 }
 
-// NewWiFiService creates a D-Bus iwd client on Linux or a simulator stub elsewhere. notify receives the domain's worded connectivity toasts; it runs on the backend's refresh goroutine and must dispatch itself if it touches UI state.
+// NewWiFiService creates the iwd D-Bus client. notify receives the domain's worded connectivity toasts; it runs on the backend's refresh goroutine and must dispatch itself if it touches UI state.
 func NewWiFiService(notify func(NoticeOptions)) WiFiBackend {
-	if runtime.GOOS != "linux" {
-		return newStubWiFi()
-	}
 	return newIWDClient(notify)
 }
 
@@ -526,107 +522,6 @@ func (c *iwdClient) refreshObjects() {
 	}
 }
 
-// --- macOS / Non-Linux Simulator Stub ---
-
-type stubWiFi struct {
-	mu    sync.RWMutex
-	state WiFiState
-}
-
-func newStubWiFi() *stubWiFi {
-	s := &stubWiFi{
-		state: WiFiState{
-			Available: true,
-			Powered:   true,
-		},
-	}
-	s.seedNetworks()
-	return s
-}
-
-func (s *stubWiFi) seedNetworks() {
-	s.state.Networks = []WiFiNetwork{
-		{Path: "/net/1", SSID: "Home-5G", Type: "psk", Signal: -4500, Connected: true, Known: true},
-		{Path: "/net/2", SSID: "CoffeeShop", Type: "open", Signal: -6200},
-		{Path: "/net/3", SSID: "GuestNet", Type: "psk", Signal: -7400},
-	}
-	s.state.ConnectedSSID = "Home-5G"
-}
-
-func (s *stubWiFi) State() WiFiState {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := s.state
-	out.Networks = slices.Clone(s.state.Networks)
-	return out
-}
-
-func (s *stubWiFi) SetPowered(on bool) error {
-	s.mu.Lock()
-	s.state.Powered = on
-	if !on {
-		s.state.ConnectedSSID = ""
-		s.state.Networks = nil
-	} else if len(s.state.Networks) == 0 {
-		s.seedNetworks()
-	}
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *stubWiFi) Scan() error { return nil }
-
-// ScanAsync is a no-op: the stub has no background scanning.
-func (s *stubWiFi) ScanAsync() {}
-
-// SetPoweredAsync applies synchronously so tests stay deterministic.
-func (s *stubWiFi) SetPoweredAsync(on bool) { _ = s.SetPowered(on) }
-
-func (s *stubWiFi) PrewarmScan() {}
-
-func (s *stubWiFi) Connect(net WiFiNetwork, passphrase string) error {
-	if net.Type != "open" && !net.Known && passphrase == "" {
-		return ErrPassphraseRequired
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.state.Networks {
-		if s.state.Networks[i].Path == net.Path {
-			s.state.Networks[i].Connected = true
-			s.state.Networks[i].Known = true
-			s.state.ConnectedSSID = net.SSID
-		} else {
-			s.state.Networks[i].Connected = false
-		}
-	}
-	return nil
-}
-
-func (s *stubWiFi) DropNetwork(path dbus.ObjectPath) {
-	s.mu.Lock()
-	s.state.Networks = slices.DeleteFunc(s.state.Networks, func(n WiFiNetwork) bool {
-		return n.Path == path
-	})
-	s.mu.Unlock()
-}
-
-func (s *stubWiFi) ForgetNetwork(path dbus.ObjectPath) error {
-	s.mu.Lock()
-	for i := range s.state.Networks {
-		if s.state.Networks[i].Path == path {
-			s.state.Networks[i].Known = false
-			if s.state.Networks[i].Connected {
-				s.state.Networks[i].Connected = false
-				s.state.ConnectedSSID = ""
-			}
-		}
-	}
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *stubWiFi) Close() error { return nil }
-
 // BluetoothKind classifies supported Bluetooth peripherals.
 type BluetoothKind int
 
@@ -667,7 +562,7 @@ type BluetoothState struct {
 	Devices     []BluetoothDevice
 }
 
-// BluetoothBackend abstracts BlueZ for Linux D-Bus and desktop/test simulation.
+// BluetoothBackend abstracts BlueZ over D-Bus.
 type BluetoothBackend interface {
 	State() BluetoothState
 	SetPowered(on bool) error
@@ -683,11 +578,8 @@ type BluetoothBackend interface {
 	Close() error
 }
 
-// NewBluetoothService creates a D-Bus BlueZ client on Linux or a simulator stub elsewhere. notify receives the domain's worded device toasts; it runs on the backend's refresh goroutine and must dispatch itself if it touches UI state.
+// NewBluetoothService creates the BlueZ D-Bus client. notify receives the domain's worded device toasts; it runs on the backend's refresh goroutine and must dispatch itself if it touches UI state.
 func NewBluetoothService(notify func(NoticeOptions)) BluetoothBackend {
-	if runtime.GOOS != "linux" {
-		return newStubBluetooth()
-	}
 	return newBluezClient(notify)
 }
 
@@ -1121,120 +1013,6 @@ func (c *bluezClient) StartDiscoveryAsync() {
 func (c *bluezClient) StopDiscoveryAsync() {
 	c.wg.Go(func() { _ = c.StopDiscovery() })
 }
-
-// --- macOS / Non-Linux Simulator Stub ---
-
-type stubBluetooth struct {
-	mu    sync.RWMutex
-	state BluetoothState
-}
-
-func newStubBluetooth() *stubBluetooth {
-	s := &stubBluetooth{
-		state: BluetoothState{
-			Available: true,
-			Powered:   true,
-		},
-	}
-	s.seedDevices()
-	return s
-}
-
-func (s *stubBluetooth) seedDevices() {
-	s.state.Devices = []BluetoothDevice{
-		{Path: "/bt/1", Address: "AA:BB:CC:11:22:33", Name: "8BitDo Pro 2", Kind: BTKindGamepad, Paired: true, Connected: true},
-		{Path: "/bt/2", Address: "AA:BB:CC:44:55:66", Name: "AirPods Pro", Kind: BTKindAudio, Paired: true},
-		{Path: "/bt/3", Address: "AA:BB:CC:77:88:99", Name: "Sony WH-1000XM5", Kind: BTKindAudio},
-	}
-}
-
-func (s *stubBluetooth) State() BluetoothState {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := s.state
-	out.Devices = slices.Clone(s.state.Devices)
-	return out
-}
-
-func (s *stubBluetooth) SetPowered(on bool) error {
-	s.mu.Lock()
-	s.state.Powered = on
-	if !on {
-		s.state.Discovering = false
-		for i := range s.state.Devices {
-			s.state.Devices[i].Connected = false
-		}
-	} else if len(s.state.Devices) == 0 {
-		s.seedDevices()
-	}
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *stubBluetooth) StartDiscovery() error {
-	s.mu.Lock()
-	if s.state.Powered {
-		s.state.Discovering = true
-	}
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *stubBluetooth) StopDiscovery() error {
-	s.mu.Lock()
-	s.state.Discovering = false
-	s.mu.Unlock()
-	return nil
-}
-
-// StartDiscoveryAsync is a no-op: the stub has no background discovery.
-func (s *stubBluetooth) StartDiscoveryAsync() {}
-
-// StopDiscoveryAsync is a no-op: the stub has no background discovery.
-func (s *stubBluetooth) StopDiscoveryAsync() {}
-
-// SetPoweredAsync applies synchronously so tests stay deterministic.
-func (s *stubBluetooth) SetPoweredAsync(on bool) { _ = s.SetPowered(on) }
-
-func (s *stubBluetooth) Connect(path dbus.ObjectPath) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.state.Devices {
-		if s.state.Devices[i].Path == path {
-			s.state.Devices[i].Paired = true
-			s.state.Devices[i].Connected = true
-			return nil
-		}
-	}
-	return errors.New("device not found")
-}
-
-func (s *stubBluetooth) Disconnect(path dbus.ObjectPath) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.state.Devices {
-		if s.state.Devices[i].Path == path {
-			s.state.Devices[i].Connected = false
-			return nil
-		}
-	}
-	return nil
-}
-
-func (s *stubBluetooth) DropDevice(path dbus.ObjectPath) {
-	s.mu.Lock()
-	s.state.Devices = slices.DeleteFunc(s.state.Devices, func(d BluetoothDevice) bool {
-		return d.Path == path
-	})
-	s.mu.Unlock()
-}
-
-func (s *stubBluetooth) Unpair(path dbus.ObjectPath) error {
-	s.DropDevice(path)
-	return nil
-}
-
-func (s *stubBluetooth) Close() error { return nil }
 
 // dbusLoop carries the signal-loop lifecycle both backends share.
 type dbusLoop struct {

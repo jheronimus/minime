@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,10 +33,6 @@ func initLogging() {
 
 // RestartUI re-executes the launcher in place. When a game is running its state is written to a temporary slot and carried across the exec; the next process resumes and deletes that slot. Used when the display output changes and Ebiten's GBM backend has to choose a connector again.
 func RestartUI(session *GameSession, req *LaunchRequest) error {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-
 	env := make([]string, 0, len(os.Environ())+5)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "MINIME_LAUNCH_") || strings.HasPrefix(kv, "MINIME_RESTART_SLOT=") {
@@ -78,9 +73,6 @@ func RestartUI(session *GameSession, req *LaunchRequest) error {
 
 // PowerOff shuts the machine down, or restarts it when restart is set. Both endings share one path: the shutdown splash is drawn, the launcher lets go of the files it keeps open on the card, and only then is the power state asked for. init runs its shutdown runlevel afterwards, which flushes the FAT volumes and unmounts them; going straight to rebootDevice or poweroffDevice leaves the card mounted and dirty, and makes the initramfs fsck it next boot. audioReady reports the shutdown jingle once the audio device is up, so the animation is never held back by audio; nil plays it without sound.
 func PowerOff(audioReady func() (*SoundEffects, bool), restart bool) error {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
 	if audioReady == nil {
 		audioReady = func() (*SoundEffects, bool) { return nil, true }
 	}
