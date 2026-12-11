@@ -58,6 +58,7 @@ const (
 	glRgba8               uint32 = 0x8058
 	glDepthComponent16    uint32 = 0x81A5
 	glStencilIndex8       uint32 = 0x8D48
+	glDepth24Stencil8     uint32 = 0x88F0
 	glTextureMinFilter    uint32 = 0x2801
 	glTextureMagFilter    uint32 = 0x2800
 	glTextureWrapS        uint32 = 0x2802
@@ -177,7 +178,6 @@ type glFuncs struct {
 	texParameteri        func(target uint32, pname uint32, param int32)
 	deleteRenderbuffers  func(n int32, ids *uint32)
 	readPixels           func(x, y, w, h int32, format, typ uint32, pixels unsafe.Pointer)
-	getError             func() uint32
 }
 
 // hwGL owns one EGL context, its pbuffer surface and the render-target FBO a
@@ -199,6 +199,7 @@ type hwGL struct {
 	tex          uint32
 	depthRB      uint32
 	stencilRB    uint32
+	depthStencil bool // depth and stencil share one packed renderbuffer
 	hasDepth     bool
 	hasStencil   bool
 	fboFailed    bool
@@ -401,7 +402,6 @@ func (g *hwGL) loadGLFuncs() error {
 		{&gl.texParameteri, "glTexParameteri"},
 		{&gl.deleteRenderbuffers, "glDeleteRenderbuffers"},
 		{&gl.readPixels, "glReadPixels"},
-		{&gl.getError, "glGetError"},
 	} {
 		addr := g.glsym(s.name)
 		if addr == 0 {
@@ -435,6 +435,7 @@ func (g *hwGL) accept(cb *cHWRenderCallback) error {
 	}
 	g.hasDepth = cb.depth
 	g.hasStencil = cb.stencil
+	g.depthStencil = cb.depth && cb.stencil
 	activeHW.Store(g)
 	return nil
 }
@@ -479,49 +480,51 @@ func (g *hwGL) ensureFramebuffer() {
 		return
 	}
 
-	checkErr := func(step string) {
-		if e := gl.getError(); e != 0 {
-			fmt.Fprintf(os.Stderr, "hwgl: %s gl error 0x%x\n", step, e)
-		}
-	}
-
 	gl := &g.gl
+
 	var tex uint32
 	gl.genTextures(1, &tex)
 	gl.bindTexture(glTexture2D, tex)
 	gl.texImage2D(glTexture2D, 0, glRgba8, int32(w), int32(h), 0, glRgba, glUnsignedByte, nil)
-	checkErr("texImage2D")
 	gl.texParameteri(glTexture2D, glTextureMinFilter, glLinear)
 	gl.texParameteri(glTexture2D, glTextureMagFilter, glLinear)
 	gl.texParameteri(glTexture2D, glTextureWrapS, glClampToEdge)
 	gl.texParameteri(glTexture2D, glTextureWrapT, glClampToEdge)
 
+	// Depth and stencil share one packed renderbuffer when both are requested,
+	// matching the libretro contract ("a packed 24/8 buffer will be added").
 	var depthRB, stencilRB uint32
-	if g.hasDepth {
+	if g.depthStencil {
 		gl.genRenderbuffers(1, &depthRB)
 		gl.bindRenderbuffer(glRenderbuffer, depthRB)
-		gl.renderbufferStorage(glRenderbuffer, glDepthComponent16, int32(w), int32(h))
-		checkErr("depth renderbuffer")
-	}
-	if g.hasStencil {
-		gl.genRenderbuffers(1, &stencilRB)
-		gl.bindRenderbuffer(glRenderbuffer, stencilRB)
-		gl.renderbufferStorage(glRenderbuffer, glStencilIndex8, int32(w), int32(h))
-		checkErr("stencil renderbuffer")
+		gl.renderbufferStorage(glRenderbuffer, glDepth24Stencil8, int32(w), int32(h))
+	} else {
+		if g.hasDepth {
+			gl.genRenderbuffers(1, &depthRB)
+			gl.bindRenderbuffer(glRenderbuffer, depthRB)
+			gl.renderbufferStorage(glRenderbuffer, glDepthComponent16, int32(w), int32(h))
+		}
+		if g.hasStencil {
+			gl.genRenderbuffers(1, &stencilRB)
+			gl.bindRenderbuffer(glRenderbuffer, stencilRB)
+			gl.renderbufferStorage(glRenderbuffer, glStencilIndex8, int32(w), int32(h))
+		}
 	}
 
 	var fbo uint32
 	gl.genFramebuffers(1, &fbo)
 	gl.bindFramebuffer(glFramebuffer, fbo)
 	gl.framebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, tex, 0)
-	checkErr("framebufferTexture2D")
-	if depthRB != 0 {
+	if g.depthStencil {
 		gl.framebufferRenderbuf(glFramebuffer, glDepthAttachment, glRenderbuffer, depthRB)
-		checkErr("depth attach")
-	}
-	if stencilRB != 0 {
-		gl.framebufferRenderbuf(glFramebuffer, glStencilAttachment, glRenderbuffer, stencilRB)
-		checkErr("stencil attach")
+		gl.framebufferRenderbuf(glFramebuffer, glStencilAttachment, glRenderbuffer, depthRB)
+	} else {
+		if depthRB != 0 {
+			gl.framebufferRenderbuf(glFramebuffer, glDepthAttachment, glRenderbuffer, depthRB)
+		}
+		if stencilRB != 0 {
+			gl.framebufferRenderbuf(glFramebuffer, glStencilAttachment, glRenderbuffer, stencilRB)
+		}
 	}
 	g.fbo, g.tex, g.depthRB, g.stencilRB = fbo, tex, depthRB, stencilRB
 	g.fboW, g.fboH = w, h
