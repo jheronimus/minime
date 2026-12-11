@@ -1016,14 +1016,20 @@ func (b *Browser) coreFor(romsDir, system, title string) (string, error) {
 // canvas and blitted as a single image; the options flow, launch prompt and
 // slide animation redraw every frame, and any state change latches dirty for
 // one re-render.
-func (b *Browser) Draw(screen *ebiten.Image) {
+// Draw renders the browser into dst and reports whether dst was modified.
+// The retained canvas is only re-rendered when dirty, but it is blitted to dst
+// on every call that asks for it: force requests a blit even when nothing was
+// re-rendered, which callers need when an overlay makes the frame worth
+// presenting. Returning false lets Ebiten skip buffer swaps while the launcher
+// is idle.
+func (b *Browser) Draw(dst *ebiten.Image, force bool) bool {
 	b.drainArt()
 
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	w := screen.Bounds().Dx()
-	h := screen.Bounds().Dy()
+	w := dst.Bounds().Dx()
+	h := dst.Bounds().Dy()
 
 	// Transient screens (options, prompt, slide) draw every frame straight to
 	// the screen and keep dirty latched, so the first settled frame re-renders
@@ -1031,13 +1037,15 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 	if b.opts != nil || b.prompt != nil || !b.slideStart.IsZero() {
 		b.dirty.Store(true)
 		b.themeVer = themeVersion.Load()
-		b.render(screen, w, h)
-		return
+		b.render(dst, w, h)
+		return true
 	}
 
 	resize := b.canvas == nil || b.canvas.Bounds().Dx() != w || b.canvas.Bounds().Dy() != h
 	themeChanged := b.themeVer != themeVersion.Load()
-	if resize || themeChanged || b.dirty.Swap(false) {
+	dirty := b.dirty.Swap(false)
+	rendered := resize || themeChanged || dirty
+	if rendered {
 		if resize {
 			if b.canvas != nil {
 				b.canvas.Deallocate()
@@ -1047,7 +1055,11 @@ func (b *Browser) Draw(screen *ebiten.Image) {
 		b.themeVer = themeVersion.Load()
 		b.render(b.canvas, w, h)
 	}
-	screen.DrawImage(b.canvas, nil)
+	if !rendered && !force {
+		return false
+	}
+	dst.DrawImage(b.canvas, nil)
+	return true
 }
 
 // render draws the whole launcher frame into dst: options flow, status line,
@@ -1460,6 +1472,11 @@ func (b *Browser) invalidateRootArt(root string) {
 		}
 	}
 	b.artMu.Unlock()
+	b.dirty.Store(true)
+}
+
+// Invalidate requests a full canvas re-render on the next Draw.
+func (b *Browser) Invalidate() {
 	b.dirty.Store(true)
 }
 

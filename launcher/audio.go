@@ -700,10 +700,17 @@ func muteCodec(card int) {
 // with 4-point Cubic Hermite resampling and Dynamic Rate Control (DRC).
 type AudioBuffer struct {
 	mutex sync.Mutex
+	// ready is a capacity-1 wakeup for Read, signaled on every mutation. It
+	// coalesces bursts: one pending token is enough because Read re-checks
+	// the ring under the mutex.
+	ready chan struct{}
 	data  []byte
 	head  int
 	tail  int
 	size  int
+	// closed ends Read with io.EOF once the ring drains; it is set by Close
+	// so a parked reader never outlives the session that owns the buffer.
+	closed bool
 
 	rateIn  int
 	rateOut int
@@ -717,6 +724,7 @@ type AudioBuffer struct {
 // NewAudioBuffer initializes an audio ring buffer configured for outputSampleRate.
 func NewAudioBuffer() *AudioBuffer {
 	return &AudioBuffer{
+		ready:   make(chan struct{}, 1),
 		data:    make([]byte, audioBufferCapacity),
 		rateOut: outputSampleRate,
 	}
@@ -734,15 +742,46 @@ func (ab *AudioBuffer) SetRates(rateIn, rateOut int) {
 	ab.histR = [4]float64{}
 }
 
+// audioReadIdlePoll bounds how long Read parks on an empty ring. The oto
+// mixer serves every player from one goroutine, so an unbounded wait would
+// starve the other players (menu sound effects) for as long as the game
+// core is silent; the timeout keeps the stall at a few milliseconds while
+// still replacing the old once-a-millisecond empty-read polling.
+const audioReadIdlePoll = 10 * time.Millisecond
+
+// signal wakes a parked Read. It never blocks: a pending token already
+// guarantees the next Read re-checks the ring.
+func (ab *AudioBuffer) signal() {
+	select {
+	case ab.ready <- struct{}{}:
+	default:
+	}
+}
+
 // Reset discards all buffered samples and resets interpolation history, so audio held during fast-forward or rewind never plays stale sound.
 func (ab *AudioBuffer) Reset() {
 	ab.mutex.Lock()
-	defer ab.mutex.Unlock()
+	defer func() {
+		ab.mutex.Unlock()
+		ab.signal()
+	}()
 
 	ab.head, ab.tail, ab.size = 0, 0, 0
 	ab.phase = 0
 	ab.histL = [4]float64{}
 	ab.histR = [4]float64{}
+}
+
+// Close ends the buffer: Read drains what remains, then returns io.EOF. It
+// unblocks a reader parked on an empty ring so session shutdown never waits
+// on a producer that has stopped.
+func (ab *AudioBuffer) Close() {
+	ab.mutex.Lock()
+	defer func() {
+		ab.mutex.Unlock()
+		ab.signal()
+	}()
+	ab.closed = true
 }
 
 // WriteSamples receives interleaved stereo 16-bit PCM from the emulation core, resamples to outputSampleRate with Dynamic Rate Control, and pushes to the ring buffer.
@@ -753,7 +792,10 @@ func (ab *AudioBuffer) WriteSamples(samples []int16) {
 	}
 
 	ab.mutex.Lock()
-	defer ab.mutex.Unlock()
+	defer func() {
+		ab.mutex.Unlock()
+		ab.signal()
+	}()
 
 	// Direct pass-through if rates match or rates are unconfigured
 	if ab.rateIn <= 0 || ab.rateOut <= 0 || ab.rateIn == ab.rateOut {
@@ -814,13 +856,21 @@ func (ab *AudioBuffer) Fill() int {
 	return ab.size * 100 / len(ab.data)
 }
 
-// Read implements io.Reader, supplying PCM bytes to the audio device player.
+// Read implements io.Reader, supplying PCM bytes to the audio device player. On an empty ring it waits for the next WriteSamples/Close signal, bounded by audioReadIdlePoll; returning (0, nil) unconditionally would make the oto mixer poll the buffer once a millisecond forever. io.EOF is returned only after Close, once the ring has drained.
 func (ab *AudioBuffer) Read(dest []byte) (int, error) {
 	ab.mutex.Lock()
 	defer ab.mutex.Unlock()
 
+	for ab.size == 0 && !ab.closed {
+		ab.mutex.Unlock()
+		select {
+		case <-ab.ready:
+		case <-time.After(audioReadIdlePoll):
+		}
+		ab.mutex.Lock()
+	}
 	if ab.size == 0 {
-		return 0, nil
+		return 0, io.EOF
 	}
 
 	toRead := min(len(dest), ab.size)

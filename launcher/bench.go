@@ -54,8 +54,13 @@ type frameProfiler struct {
 
 	// updates and draws count the calls the engine makes per second, so the
 	// reported fps/tps can be checked against the actual frame structure.
-	updates int64
-	draws   int64
+	// presents counts frames that wrote to the screen (and so reach the display);
+	// presentForce counts the ones an overlay, chrome change or screenshot
+	// forced rather than browser dirtiness.
+	updates      int64
+	draws        int64
+	presents     int64
+	presentForce int64
 
 	// App-loop stages: what the launcher itself did inside Update and Draw.
 	hotkeys  stage // global hotkey poll
@@ -306,8 +311,8 @@ func (p *frameProfiler) report() {
 		work.String(), gcNum, float64(gcPause.Microseconds())/1000, float64(gcLast.Microseconds())/1000,
 		p.buckets[0], p.buckets[1], p.buckets[2], p.buckets[3], p.buckets[4],
 	)
-	fmt.Fprintf(os.Stderr, "perf calls update/s=%.1f draw/s=%.1f\n",
-		float64(p.updates)/secs, float64(p.draws)/secs)
+	fmt.Fprintf(os.Stderr, "perf calls update/s=%.1f draw/s=%.1f prs/s=%.1f force/s=%.1f\n",
+		float64(p.updates)/secs, float64(p.draws)/secs, float64(p.presents)/secs, float64(p.presentForce)/secs)
 
 	p.hotkeys, p.dispatch, p.ui, p.base, p.overlays = stage{}, stage{}, stage{}, stage{}, stage{}
 	p.update, p.tickSpan, p.size, p.env = stage{}, stage{}, stage{}, stage{}
@@ -317,6 +322,7 @@ func (p *frameProfiler) report() {
 	p.buckets = [5]int64{}
 	p.frames = 0
 	p.updates, p.draws = 0, 0
+	p.presents, p.presentForce = 0, 0
 	p.started = time.Now()
 }
 

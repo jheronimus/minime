@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"io"
 	"maps"
 	"math"
@@ -803,6 +804,9 @@ func (s *GameSession) Draw(screen *ebiten.Image) {
 	}
 	s.prof.draws++
 	start := s.prof.now()
+	// The screen is not cleared between frames, and Present letterboxes, so
+	// the backdrop has to be painted here or stale pixels show around the game.
+	screen.Fill(color.Black)
 	if frame, ok := s.frames.Take(); ok {
 		s.renderer.Upload(frame)
 	}
@@ -823,6 +827,11 @@ func (s *GameSession) Close() error {
 	s.stopCore()
 	if s.frame != nil {
 		s.frame.Close()
+	}
+	if s.audioBuf != nil {
+		// Unblock the player's parked Read first: PauseAndStopReading waits
+		// for an in-flight read to finish, and a closed buffer is what ends it.
+		s.audioBuf.Close()
 	}
 	if s.audioPlayer != nil {
 		s.audioPlayer.PauseAndStopReading()
