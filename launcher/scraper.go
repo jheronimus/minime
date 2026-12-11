@@ -95,11 +95,52 @@ type ssMedia struct {
 	Region string `json:"region"`
 }
 
+// ssLocalized is one region-tagged value of a game record: a title from noms
+// or a release date from dates.
+type ssLocalized struct {
+	Region string `json:"region"`
+	Text   string `json:"text"`
+}
+
+// ssGame is one ScreenScraper game record. jeuInfos returns the full record;
+// jeuRecherche returns the same shape without the ROM block.
+type ssGame struct {
+	ID      string            `json:"id"`
+	Nom     string            `json:"nom"`
+	Noms    []ssLocalized     `json:"noms"`
+	Dates   []ssLocalized     `json:"dates"`
+	Regions map[string]string `json:"regions"`
+	System  struct {
+		Name string `json:"text"`
+	} `json:"systeme"`
+	Medias []ssMedia `json:"medias"`
+}
+
+// searchName is the title used to look for other releases of the same game:
+// ScreenScraper's internal name, which is how the database groups the game
+// and what regional entries for it share. Regional titles are the fallback.
+func (g ssGame) searchName() string {
+	if name := strings.TrimSpace(g.Nom); name != "" {
+		return name
+	}
+	for _, region := range []string{"us", "wor", "eu", "jp"} {
+		for _, n := range g.Noms {
+			if n.Region == region && strings.TrimSpace(n.Text) != "" {
+				return strings.TrimSpace(n.Text)
+			}
+		}
+	}
+	for _, n := range g.Noms {
+		if strings.TrimSpace(n.Text) != "" {
+			return strings.TrimSpace(n.Text)
+		}
+	}
+	return ""
+}
+
 type ssGameResp struct {
 	Response struct {
-		Game struct {
-			Medias []ssMedia `json:"medias"`
-		} `json:"jeu"`
+		Game ssGame `json:"jeu"`
 	} `json:"response"`
 }
 
@@ -181,15 +222,15 @@ func ssAPIQuery(user, pass string) url.Values {
 }
 
 // ssLookup performs one jeuInfos query. With byHash the request carries the complete CRC/MD5/SHA1/size fingerprint; without it only the filename, size and system are sent so ScreenScraper can match by name.
-func ssLookup(ctx context.Context, user, pass, system string, h ssROMHash, byHash bool) ([]ssMedia, error) {
+func ssLookup(ctx context.Context, user, pass, system string, h ssROMHash, byHash bool) (ssGame, error) {
 	sysID, ok := systemScreenscraperIDs[system]
 	if !ok {
-		return nil, fmt.Errorf("screenscraper: no system id for %q", system)
+		return ssGame{}, fmt.Errorf("screenscraper: no system id for %q", system)
 	}
 
 	u, err := url.Parse(ssBaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("screenscraper: parsing base url: %w", err)
+		return ssGame{}, fmt.Errorf("screenscraper: parsing base url: %w", err)
 	}
 	q := ssAPIQuery(user, pass)
 	q.Set("romtype", "rom")
@@ -205,18 +246,18 @@ func ssLookup(ctx context.Context, user, pass, system string, h ssROMHash, byHas
 
 	body, err := ssGet(ctx, u.String())
 	if err != nil {
-		return nil, err
+		return ssGame{}, err
 	}
 
 	var parsed ssGameResp
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		// ScreenScraper answers some lookup misses as plain text.
 		if strings.Contains(string(body), "non trouv") {
-			return nil, ErrNotFound
+			return ssGame{}, ErrNotFound
 		}
-		return nil, fmt.Errorf("screenscraper: parsing response: %w", err)
+		return ssGame{}, fmt.Errorf("screenscraper: parsing response: %w", err)
 	}
-	return parsed.Response.Game.Medias, nil
+	return parsed.Response.Game, nil
 }
 
 // ssMatch is one game found by a ScreenScraper name search: a rescrape
@@ -226,6 +267,44 @@ type ssMatch struct {
 	Name   string
 	System string
 	Region string
+	Noms   []ssLocalized
+	Dates  []ssLocalized
+}
+
+// sameName reports whether the hit is the searched title, either under its
+// internal name or any regional title. A game is often renamed abroad (Life
+// Force - Salamander on NES keeps "Salamander" as its Japanese name), so an
+// exact match on a regional title is the reliable link between releases.
+func (m ssMatch) sameName(title string) bool {
+	if strings.EqualFold(strings.TrimSpace(m.Name), title) {
+		return true
+	}
+	for _, n := range m.Noms {
+		if strings.EqualFold(strings.TrimSpace(n.Text), title) {
+			return true
+		}
+	}
+	return false
+}
+
+// westernRelease reports whether the hit shipped in the USA or Europe. Release
+// dates are the real signal; when the search response carries none, a regional
+// title stands in for a release.
+func (m ssMatch) westernRelease() bool {
+	for _, d := range m.Dates {
+		if d.Region == "us" || d.Region == "eu" {
+			return true
+		}
+	}
+	if len(m.Dates) > 0 {
+		return false
+	}
+	for _, n := range m.Noms {
+		if n.Region == "us" || n.Region == "eu" {
+			return true
+		}
+	}
+	return false
 }
 
 // Value renders the match's platform and region for the result list.
@@ -253,14 +332,7 @@ func ssSearch(ctx context.Context, user, pass, query string) ([]ssMatch, error) 
 	}
 	var parsed struct {
 		Response struct {
-			Games []struct {
-				ID      string            `json:"id"`
-				Name    string            `json:"nom"`
-				Regions map[string]string `json:"regions"`
-				System  struct {
-					Name string `json:"text"`
-				} `json:"systeme"`
-			} `json:"jeux"`
+			Games []ssGame `json:"jeux"`
 		} `json:"response"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -272,6 +344,10 @@ func ssSearch(ctx context.Context, user, pass, query string) ([]ssMatch, error) 
 	}
 	matches := make([]ssMatch, 0, len(parsed.Response.Games))
 	for _, g := range parsed.Response.Games {
+		// A miss comes back as a list holding one empty object.
+		if g.ID == "" && g.Nom == "" {
+			continue
+		}
 		regions := make([]string, 0, len(g.Regions))
 		for _, name := range g.Regions {
 			if name != "" {
@@ -281,9 +357,11 @@ func ssSearch(ctx context.Context, user, pass, query string) ([]ssMatch, error) 
 		slices.Sort(regions)
 		matches = append(matches, ssMatch{
 			ID:     g.ID,
-			Name:   g.Name,
+			Name:   g.Nom,
 			System: g.System.Name,
 			Region: strings.Join(regions, ", "),
+			Noms:   g.Noms,
+			Dates:  g.Dates,
 		})
 	}
 	return matches, nil
@@ -366,6 +444,14 @@ func ssTrimBody(b []byte) string {
 	return s
 }
 
+// ssWheelTypes are the wheel media type synonyms, best first: ScreenScraper
+// files HD and alternate wheel art under separate type names.
+var ssWheelTypes = []string{"wheel", "wheel-hd", "wheel-carbon", "wheel-steel"}
+
+// ssWesternRegions is the artwork region order of an overseas release: US art
+// is preferred over EU.
+var ssWesternRegions = []string{"us", "eu"}
+
 // ssPickMedia returns the URL and format of the highest-priority media of the requested type, preferring regions wor → us → eu → jp over any region.
 func ssPickMedia(medias []ssMedia, mediaType string) (url, format string, ok bool) {
 	return ssPickMediaTypes(medias, mediaType)
@@ -373,23 +459,37 @@ func ssPickMedia(medias []ssMedia, mediaType string) (url, format string, ok boo
 
 // ssPickMediaTypes is ssPickMedia with synonyms: ScreenScraper files HD and alternate wheel art under wheel-hd, wheel-carbon and wheel-steel, so only asking for "wheel" silently misses games that carry just one of those.
 func ssPickMediaTypes(medias []ssMedia, mediaTypes ...string) (url, format string, ok bool) {
-	for _, region := range ssRegions {
+	m, ok := ssPickMediaEntry(medias, ssRegions, true, mediaTypes...)
+	if !ok {
+		return "", "", false
+	}
+	return m.URL, m.Format, true
+}
+
+// ssPickMediaEntry returns the entry ssPickMediaTypes would pick, so a caller
+// can inspect its region. Regions are tried in order; fallbackAny also accepts
+// a media with an unlisted region.
+func ssPickMediaEntry(medias []ssMedia, regions []string, fallbackAny bool, mediaTypes ...string) (ssMedia, bool) {
+	for _, region := range regions {
 		for _, mediaType := range mediaTypes {
 			for _, m := range medias {
 				if m.Parent == "jeu" && m.Type == mediaType && m.Region == region && m.URL != "" {
-					return m.URL, m.Format, true
+					return m, true
 				}
 			}
 		}
 	}
+	if !fallbackAny {
+		return ssMedia{}, false
+	}
 	for _, mediaType := range mediaTypes {
 		for _, m := range medias {
 			if m.Parent == "jeu" && m.Type == mediaType && m.URL != "" {
-				return m.URL, m.Format, true
+				return m, true
 			}
 		}
 	}
-	return "", "", false
+	return ssMedia{}, false
 }
 
 // ssFetch downloads a URL and returns its body.
@@ -699,14 +799,14 @@ func (s *Scraper) scrapeOne(g GameEntry) error {
 	}
 
 	s.pace()
-	medias, err := ssLookup(ctx, user, pass, g.System, rom, true)
+	ssg, err := ssLookup(ctx, user, pass, g.System, rom, true)
 	// A miss can arrive as 404, plain text, a rejected request, or a 200 with
 	// an empty jeu. Treat them the same: retry by exact filename and size,
 	// which rescues repacked archives and trimmed/headered dumps the hashes
 	// don't know.
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrBadRequest) || (err == nil && len(medias) == 0) {
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrBadRequest) || (err == nil && len(ssg.Medias) == 0) {
 		s.pace()
-		medias, err = ssLookup(ctx, user, pass, g.System, rom, false)
+		ssg, err = ssLookup(ctx, user, pass, g.System, rom, false)
 		// If the API rejects a name-only query too, persist it as unmatched
 		// instead of retrying a request it will never accept.
 		if errors.Is(err, ErrBadRequest) {
@@ -716,12 +816,22 @@ func (s *Scraper) scrapeOne(g GameEntry) error {
 	if err != nil {
 		return err
 	}
+	medias := ssg.Medias
 
 	ssURL, ssFormat, hasSS := ssPickMedia(medias, "ss")
-	wheelURL, wheelFormat, hasWheel := ssPickMediaTypes(medias,
-		"wheel", "wheel-hd", "wheel-carbon", "wheel-steel")
+	wheel, hasWheel := ssPickMediaEntry(medias, ssRegions, true, ssWheelTypes...)
 	if !hasSS && !hasWheel {
 		return ErrNotFound
+	}
+
+	// A Japanese-only wheel is often unreadable as a card label. Borrow the
+	// wheel of the same game's USA/EU release instead, leaving the Japanese
+	// screenshot untouched. When no overseas release carries a wheel, the
+	// Japanese one is kept.
+	if hasWheel && wheel.Region == "jp" {
+		if western, ok := s.westernWheel(ctx, user, pass, ssg); ok {
+			wheel = western
+		}
 	}
 
 	dir := ssMediaDir(s.romsDirFor(g), g.System)
@@ -740,7 +850,7 @@ func (s *Scraper) scrapeOne(g GameEntry) error {
 	}
 	if hasWheel {
 		s.pace()
-		if err := ssDownload(ctx, wheelURL, filepath.Join(dir, ssArtName(g.Title+"_wheel", wheelFormat))); err == nil {
+		if err := ssDownload(ctx, wheel.URL, filepath.Join(dir, ssArtName(g.Title+"_wheel", wheel.Format))); err == nil {
 			saved = true
 		} else {
 			failed = true
@@ -759,6 +869,46 @@ func (s *Scraper) scrapeOne(g GameEntry) error {
 		return fmt.Errorf("screenscraper: saving library status: %w", err)
 	}
 	return nil
+}
+
+// westernWheel searches ScreenScraper for another release of the same game
+// that shipped in the USA or Europe and returns its wheel, preferring US art
+// over EU. Hits are scanned in the API's relevance order and the first
+// qualifying release that carries a wheel wins. Only the wheel is borrowed:
+// the screenshot stays the original Japanese game's. The lookup is
+// best-effort — any failure leaves the Japanese wheel in place.
+func (s *Scraper) westernWheel(ctx context.Context, user, pass string, game ssGame) (ssMedia, bool) {
+	name := game.searchName()
+	if name == "" {
+		return ssMedia{}, false
+	}
+	s.pace()
+	matches, err := ssSearch(ctx, user, pass, name)
+	if err != nil {
+		return ssMedia{}, false
+	}
+
+	// Bound the extra requests one Japanese game can cost against the quota.
+	const maxLookups = 3
+	lookups := 0
+	for _, m := range matches {
+		if m.ID == game.ID || !m.sameName(name) || !m.westernRelease() {
+			continue
+		}
+		if lookups == maxLookups {
+			break
+		}
+		lookups++
+		s.pace()
+		medias, err := ssGameMedias(ctx, user, pass, m.ID)
+		if err != nil {
+			continue
+		}
+		if wheel, ok := ssPickMediaEntry(medias, ssWesternRegions, false, ssWheelTypes...); ok {
+			return wheel, true
+		}
+	}
+	return ssMedia{}, false
 }
 
 // creds returns the configured ScreenScraper account.
@@ -854,8 +1004,7 @@ func (s *Scraper) MatchArt(ctx context.Context, match ssMatch) (ssMatchArt, erro
 			art.BG, art.BGExt = data, format
 		}
 	}
-	if url, format, ok := ssPickMediaTypes(medias,
-		"wheel", "wheel-hd", "wheel-carbon", "wheel-steel"); ok {
+	if url, format, ok := ssPickMediaTypes(medias, ssWheelTypes...); ok {
 		s.pace()
 		if data, err := ssFetch(ctx, url); err == nil {
 			art.Wheel, art.WheelExt = data, format
