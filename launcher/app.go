@@ -58,6 +58,10 @@ type app struct {
 	firstFrameLogged        bool
 	launcherFirstDrawLogged bool
 
+	// frameWillPresent tells the browser whether this frame is worth
+	// presenting, so an idle launcher skips the canvas blit and buffer swap.
+	frameWillPresent bool
+
 	// uiCanvas is the 640x480 logical launcher/menu surface blitted over the
 	// HDMI frame so the whole UI scales with the TV output.
 	uiCanvas *ebiten.Image
@@ -142,6 +146,66 @@ func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, a
 	})
 	go a.initServices()
 	return a, nil
+}
+
+// drawBase renders the bottom layer: the running game or the browser, plus
+// the pause label. On HDMI with a session the game already went to the screen
+// at native resolution, so the base stays empty.
+func (a *app) drawBase(dst *ebiten.Image) {
+	if a.session != nil {
+		if a.video.HDMI() {
+			return
+		}
+		a.session.Draw(dst)
+	} else if a.browser != nil {
+		a.browser.Draw(dst, a.frameWillPresent)
+	}
+	// The pause shortcut freezes the game under a small label; the menu has
+	// its own paused card, so only draw this while no overlay is open.
+	if a.paused && (a.menu == nil || !a.menu.IsOpen()) {
+		drawText(dst, "Paused", 24, 24, TextOptions{Size: textBody, Weight: weightSemiBold})
+	}
+}
+
+// drawMenuSurface renders the open system menu.
+func (a *app) drawMenuSurface(dst *ebiten.Image) {
+	if a.menu != nil && a.menu.IsOpen() {
+		a.menu.Draw(dst)
+	}
+}
+
+// drawChromeSurface renders the launcher status bar and the FPS readout.
+func (a *app) drawChromeSurface(dst *ebiten.Image) {
+	menuOpen := a.menu != nil && a.menu.IsOpen()
+	// Launcher chrome: status bar on every launcher-context screen, and over
+	// the full-screen in-game menu so the tray stays put there too.
+	if a.session == nil || menuOpen {
+		drawStatusBar(dst, dst.Bounds().Dx(), a.chromeStatus())
+	}
+	if a.showFPS {
+		fps := ebiten.ActualFPS()
+		if a.session != nil {
+			fps = a.session.EmuFPS()
+		}
+		drawFPSOverlay(dst, fps)
+	}
+}
+
+// drawDialogSurface renders the modal dialog (card format, settings sync).
+func (a *app) drawDialogSurface(dst *ebiten.Image) {
+	if a.dialog != nil {
+		a.dialog.draw(dst)
+	}
+}
+
+// drawSurfaces composites every screen layer in order: base, menu, chrome,
+// dialog, OSD.
+func (a *app) drawSurfaces(dst *ebiten.Image) {
+	a.drawBase(dst)
+	a.drawMenuSurface(dst)
+	a.drawChromeSurface(dst)
+	a.drawDialogSurface(dst)
+	a.osd.draw(dst)
 }
 
 // initServices builds every launcher service and publishes it to the app. It runs off the main goroutine, so the splash owns the screen while this work and Ebiten's own initialization proceed in parallel.
@@ -780,10 +844,6 @@ func (a *app) draw(screen *ebiten.Image) {
 		a.launcherFirstDrawLogged = true
 	}
 
-	if a.video.HDMI() && a.drawHDMI(screen, prof) {
-		return
-	}
-
 	// Decide before drawing whether this frame is worth presenting. Ebiten
 	// clears the game screen every frame, so a presented frame must repaint
 	// everything; when nothing changed we write nothing at all and the engine
@@ -795,56 +855,41 @@ func (a *app) draw(screen *ebiten.Image) {
 	// frame would keep showing it.
 	clearing := a.overlaysActive && !overlayActive
 	a.overlaysActive = overlayActive
-	chromeStatus := StatusBar{}
 	chromeChanged := false
 	if a.session == nil || menuOpen {
-		chromeStatus = a.chromeStatus()
-		chromeChanged = chromeStatus != a.lastChromeStatus
-		a.lastChromeStatus = chromeStatus
+		status := a.chromeStatus()
+		chromeChanged = status != a.lastChromeStatus
+		a.lastChromeStatus = status
 	}
-	willPresent := overlayActive || clearing || chromeChanged || a.screenshotRequested
+	a.frameWillPresent = overlayActive || clearing || chromeChanged || a.screenshotRequested
 
-	// Base screen: the paused/running game, else the launcher carousel.
-	var wrote bool
-	if a.session != nil {
-		a.session.Draw(screen)
-		wrote = true
-	} else {
-		wrote = a.browser.Draw(screen, willPresent)
+	if a.video.HDMI() {
+		a.drawHDMI(screen, prof)
+		return
 	}
-	if prof != nil && prof.enabled && a.session == nil {
-		if wrote {
-			prof.presents++
-			if willPresent {
-				prof.presentForce++
-			}
-		}
-	}
+
+	a.drawSurfaces(screen)
 	prof.record(&prof.base, start)
-
-	start = prof.now()
-	a.drawOverlays(screen, a.session == nil, wrote, chromeStatus)
-	prof.record(&prof.overlays, start)
 }
 
-// drawHDMI presents the launcher and menu through a 640x480 logical canvas scaled to the TV output. Gameplay frames go straight to the screen so cores keep their native resolution; the canvas then only carries overlays.
-func (a *app) drawHDMI(screen *ebiten.Image, prof *frameProfiler) bool {
+// drawHDMI presents the UI through a 640x480 logical canvas scaled to the TV output. Gameplay frames go straight to the screen so cores keep their native resolution; the canvas then only carries the overlay layers.
+func (a *app) drawHDMI(screen *ebiten.Image, prof *frameProfiler) {
 	if a.uiCanvas == nil {
 		a.uiCanvas = ebiten.NewImage(defaultWidth, defaultHeight)
 	}
-	browserBase := a.session == nil
-	start := prof.now()
-	if browserBase {
-		a.browser.Draw(a.uiCanvas, true)
-	} else {
+	a.frameWillPresent = true
+	if a.session != nil {
+		start := prof.now()
 		a.session.Draw(screen)
+		prof.record(&prof.base, start)
 		a.uiCanvas.Clear()
+		a.drawMenuSurface(a.uiCanvas)
+		a.drawChromeSurface(a.uiCanvas)
+		a.drawDialogSurface(a.uiCanvas)
+		a.osd.draw(a.uiCanvas)
+	} else {
+		a.drawSurfaces(a.uiCanvas)
 	}
-	prof.record(&prof.base, start)
-
-	start = prof.now()
-	a.drawOverlays(a.uiCanvas, browserBase, true, a.chromeStatus())
-	prof.record(&prof.overlays, start)
 
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
 	scale, ox, oy := fitRect(defaultWidth, defaultHeight, w, h, fitContain)
@@ -852,43 +897,6 @@ func (a *app) drawHDMI(screen *ebiten.Image, prof *frameProfiler) bool {
 	opts.GeoM.Scale(scale, scale)
 	opts.GeoM.Translate(float64(ox), float64(oy))
 	screen.DrawImage(a.uiCanvas, opts)
-	return true
-}
-
-// drawOverlays renders everything above the base screen: pause label, menu, launcher chrome, FPS readout, dialog and OSD. When wrote is false the base screen was left untouched this frame, so nothing may be drawn: the presented frame would show a cleared screen.
-func (a *app) drawOverlays(dst *ebiten.Image, browserBase, wrote bool, chrome StatusBar) {
-	if !wrote {
-		return
-	}
-	menuOpen := a.menu != nil && a.menu.IsOpen()
-
-	// The pause shortcut freezes the game under a small label; the menu has
-	// its own paused card, so only draw this while no overlay is open.
-	if a.paused && !menuOpen {
-		drawText(dst, "Paused", 24, 24, TextOptions{Size: textBody, Weight: weightSemiBold})
-	}
-
-	if menuOpen {
-		a.menu.Draw(dst)
-	}
-
-	// Launcher chrome: status bar on every launcher-context screen, and over
-	// the full-screen in-game menu so the tray stays put there too.
-	if browserBase || menuOpen {
-		drawStatusBar(dst, dst.Bounds().Dx(), chrome)
-	}
-
-	if a.showFPS {
-		fps := ebiten.ActualFPS()
-		if a.session != nil {
-			fps = a.session.EmuFPS()
-		}
-		drawFPSOverlay(dst, fps)
-	}
-	if a.dialog != nil {
-		a.dialog.draw(dst)
-	}
-	a.osd.draw(dst)
 }
 
 // updateDialog routes one input poll through the open dialog, plays the matching interface sound and runs its answer when it closes.

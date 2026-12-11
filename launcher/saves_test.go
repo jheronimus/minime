@@ -729,7 +729,7 @@ func TestUnmatchedScreenshotUsesNewestNonBlackSavestate(t *testing.T) {
 	if len(candidates) != 2 || candidates[0] != thumbnailPath(saveDir, title, 1) {
 		t.Fatalf("thumbnail candidates = %v, want newest first", candidates)
 	}
-	img := decodeFirstNonBlackImage(candidates)
+	img := decodeFirstCached(candidates, 0, 0, true)
 	if img == nil {
 		t.Fatal("expected an older non-black screenshot")
 	}
