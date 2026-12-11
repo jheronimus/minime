@@ -15,6 +15,7 @@ vars:
     scripts/build-image.sh
     scripts/check-boards.sh
     scripts/check-packages.sh
+    scripts/sloc.sh
     boards/common/initramfs-init.sh
 
 tasks:
@@ -158,6 +159,11 @@ tasks:
     desc: Run Go benchmarks with memory stats
     cmds:
       - go test -run='^$' -bench=. -benchmem ./launcher
+
+  sloc:
+    desc: Count production Go SLOC in launcher/ (excludes tests, blanks, comments)
+    cmds:
+      - ./scripts/sloc.sh
 
   validate:
     desc: Validate Go and shell code (formatting, vet, tests, linters, shellcheck, board checks)
