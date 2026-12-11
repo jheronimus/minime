@@ -332,6 +332,13 @@ type app struct {
 	// pause is separate).
 	paused bool
 
+	// lastChromeStatus is the status bar content from the previous frame; the
+	// tray only forces a presented frame when this value actually changes.
+	lastChromeStatus StatusBar
+	// overlaysActive tracks whether the previous frame presented with an
+	// overlay up, so the frame that clears it still gets presented.
+	overlaysActive bool
+
 	// stop is cancelled when the service asks the process to shut down.
 	stop context.Context
 
@@ -362,6 +369,11 @@ func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, a
 	ebiten.SetWindowTitle("Minime")
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetTPS(60)
+	// Draw only presents frames that changed something; the screen keeps its
+	// last content between presents. Every draw path fully covers the screen
+	// (the game session fills its own backdrop), so nothing relies on the
+	// per-frame clear.
+	ebiten.SetScreenClearedEveryFrame(false)
 
 	a := &app{
 		settings:  settings,
@@ -660,6 +672,9 @@ func (a *app) closeSession() {
 	// surface as presses, or releases, in the browser.
 	if a.browser != nil {
 		a.browser.SeedInput()
+		// The retained screen still shows the last game frame; the browser
+		// canvas has to repaint before presents can resume.
+		a.browser.Invalidate()
 	}
 	ebiten.SetTPS(60)
 }
@@ -1039,16 +1054,46 @@ func (a *app) draw(screen *ebiten.Image) {
 		return
 	}
 
+	// Decide before drawing whether this frame is worth presenting. Ebiten
+	// clears the game screen every frame, so a presented frame must repaint
+	// everything; when nothing changed we write nothing at all and the engine
+	// skips the buffer swap, the page flip and the render-thread wake-up.
+	menuOpen := a.menu != nil && a.menu.IsOpen()
+	overlayActive := menuOpen || a.dialog != nil || a.showFPS || a.osd.visible() ||
+		(a.paused && !menuOpen)
+	// The frame an overlay deactivates on still has to present, or the frozen
+	// frame would keep showing it.
+	clearing := a.overlaysActive && !overlayActive
+	a.overlaysActive = overlayActive
+	chromeStatus := StatusBar{}
+	chromeChanged := false
+	if a.session == nil || menuOpen {
+		chromeStatus = a.chromeStatus()
+		chromeChanged = chromeStatus != a.lastChromeStatus
+		a.lastChromeStatus = chromeStatus
+	}
+	willPresent := overlayActive || clearing || chromeChanged || a.screenshotRequested
+
 	// Base screen: the paused/running game, else the launcher carousel.
+	var wrote bool
 	if a.session != nil {
 		a.session.Draw(screen)
+		wrote = true
 	} else {
-		a.browser.Draw(screen)
+		wrote = a.browser.Draw(screen, willPresent)
+	}
+	if prof != nil && prof.enabled && a.session == nil {
+		if wrote {
+			prof.presents++
+			if willPresent {
+				prof.presentForce++
+			}
+		}
 	}
 	prof.record(&prof.base, start)
 
 	start = prof.now()
-	a.drawOverlays(screen, a.session == nil)
+	a.drawOverlays(screen, a.session == nil, wrote, chromeStatus)
 	prof.record(&prof.overlays, start)
 }
 
@@ -1060,7 +1105,7 @@ func (a *app) drawHDMI(screen *ebiten.Image, prof *frameProfiler) bool {
 	browserBase := a.session == nil
 	start := prof.now()
 	if browserBase {
-		a.browser.Draw(a.uiCanvas)
+		a.browser.Draw(a.uiCanvas, true)
 	} else {
 		a.session.Draw(screen)
 		a.uiCanvas.Clear()
@@ -1068,7 +1113,7 @@ func (a *app) drawHDMI(screen *ebiten.Image, prof *frameProfiler) bool {
 	prof.record(&prof.base, start)
 
 	start = prof.now()
-	a.drawOverlays(a.uiCanvas, browserBase)
+	a.drawOverlays(a.uiCanvas, browserBase, true, a.chromeStatus())
 	prof.record(&prof.overlays, start)
 
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
@@ -1080,22 +1125,27 @@ func (a *app) drawHDMI(screen *ebiten.Image, prof *frameProfiler) bool {
 	return true
 }
 
-// drawOverlays renders everything above the base screen: pause label, menu, launcher chrome, FPS readout, dialog and OSD.
-func (a *app) drawOverlays(dst *ebiten.Image, browserBase bool) {
+// drawOverlays renders everything above the base screen: pause label, menu, launcher chrome, FPS readout, dialog and OSD. When wrote is false the base screen was left untouched this frame, so nothing may be drawn: the presented frame would show a cleared screen.
+func (a *app) drawOverlays(dst *ebiten.Image, browserBase, wrote bool, chrome StatusBar) {
+	if !wrote {
+		return
+	}
+	menuOpen := a.menu != nil && a.menu.IsOpen()
+
 	// The pause shortcut freezes the game under a small label; the menu has
 	// its own paused card, so only draw this while no overlay is open.
-	if a.paused && (a.menu == nil || !a.menu.IsOpen()) {
+	if a.paused && !menuOpen {
 		drawText(dst, "Paused", 24, 24, TextOptions{Size: textBody, Weight: weightSemiBold})
 	}
 
-	if a.menu != nil && a.menu.IsOpen() {
+	if menuOpen {
 		a.menu.Draw(dst)
 	}
 
 	// Launcher chrome: status bar on every launcher-context screen, and over
 	// the full-screen in-game menu so the tray stays put there too.
-	if browserBase || (a.menu != nil && a.menu.IsOpen()) {
-		a.drawLauncherChrome(dst)
+	if browserBase || menuOpen {
+		drawStatusBar(dst, dst.Bounds().Dx(), chrome)
 	}
 
 	if a.showFPS {
@@ -1130,8 +1180,11 @@ func (a *app) updateDialog() {
 	}
 }
 
-// drawLauncherChrome renders the launcher status bar (mockup 01): Wi-Fi, Bluetooth, battery and clock at the top-right. Gameplay frames don't show launcher chrome.
-func (a *app) drawLauncherChrome(screen *ebiten.Image) {
+// chromeStatus reads the live status-bar inputs (mockup 01): Wi-Fi, Bluetooth,
+// battery and clock at the top-right. Gameplay frames don't show launcher
+// chrome. The menu covers the launcher with its palette backdrop, so the tray
+// switches to the menu's foreground colors while it is open.
+func (a *app) chromeStatus() StatusBar {
 	var s StatusBar
 	if a.wifi != nil {
 		s.WiFi = a.wifi.State().ConnectedSSID != ""
@@ -1150,10 +1203,8 @@ func (a *app) drawLauncherChrome(screen *ebiten.Image) {
 		s.Charging = bat.Charging
 	}
 	s.Time = time.Now().Format("15:04")
-	// The menu covers the launcher with its palette backdrop, so the tray
-	// switches to the menu's foreground colors while it is open.
 	s.OnScrim = a.menu != nil && a.menu.IsOpen()
-	drawStatusBar(screen, screen.Bounds().Dx(), s)
+	return s
 }
 
 func (a *app) Layout(w, h int) (int, int) {
