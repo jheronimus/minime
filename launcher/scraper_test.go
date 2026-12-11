@@ -14,6 +14,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -751,9 +752,7 @@ func newJapaneseGameStub(
 		"/media/pce-ss.png":    shot,
 		"/media/pce-wheel.png": wheel,
 	}
-	for path, data := range extraMedia {
-		media[path] = data
-	}
+	maps.Copy(media, extraMedia)
 
 	var mu sync.Mutex
 	var lookups []string
