@@ -105,26 +105,26 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
-	if len(sysItems) != 7 || sysItems[0].id != mainItemWiFi || sysItems[2].id != mainItemAccounts || sysItems[3].id != mainItemInterface || sysItems[4].id != mainItemKeyTest || sysItems[5].id != mainItemUpdate || sysItems[6].id != mainItemPoweroff {
+	if len(sysItems) != 7 || sysItems[0].id != menuItemWiFi || sysItems[2].id != menuItemAccounts || sysItems[3].id != menuItemInterface || sysItems[4].id != menuItemKeyTest || sysItems[5].action != menuActionCheckUpdate || sysItems[6].action != menuActionPowerOff {
 		t.Fatalf("unexpected in-system items: %+v", sysItems)
 	}
 
 	m.Open(true, "Super Mario")
 	gameItems := m.mainItems()
-	if len(gameItems) != 5 || gameItems[0].id != mainItemContinue || gameItems[1].id != mainItemSave || gameItems[2].id != mainItemLoad || gameItems[3].id != mainItemOptions || gameItems[4].id != mainItemQuitGame {
+	if len(gameItems) != 5 || gameItems[0].action != menuActionClose || gameItems[1].action != menuActionSaveState || gameItems[2].action != menuActionLoadState || gameItems[3].id != menuItemOptions || gameItems[4].action != menuActionQuitGame {
 		t.Fatalf("unexpected in-game items: %+v", gameItems)
 	}
 
 	// Continue closes the menu so the game resumes.
-	m.list.cursor = 0
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionClose || m.IsOpen() {
-		t.Fatalf("expected MenuActionClose on Continue, act=%v open=%v", act, m.IsOpen())
+	m.cur().cursor = 0
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultClose || m.IsOpen() {
+		t.Fatalf("expected MenuResultClose on Continue, act=%v open=%v", act, m.IsOpen())
 	}
 
 	m.Open(true, "Super Mario")
-	m.list.cursor = 4
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionQuitGame {
-		t.Fatalf("expected MenuActionQuitGame, got %v", act)
+	m.cur().cursor = 4
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultQuitGame {
+		t.Fatalf("expected MenuResultQuitGame, got %v", act)
 	}
 	if m.IsOpen() {
 		t.Fatalf("expected menu to close on Quit Game")
@@ -132,9 +132,9 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	// Power Off is a launcher entry: the in-game menu only leaves the game.
 	m.Open(false, "")
-	m.list.cursor = 6
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionPoweroff {
-		t.Fatalf("expected MenuActionPoweroff, got %v", act)
+	m.cur().cursor = 6
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultPoweroff {
+		t.Fatalf("expected MenuResultPoweroff, got %v", act)
 	}
 }
 
@@ -179,21 +179,21 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	// Without a backend bound, selecting Core Options must not enter the page.
 	plain := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	plain.Open(true, "Test")
-	plain.list.cursor = 3 // Options
-	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || plain.page != menuPageOptions {
+	plain.cur().cursor = 3 // Options
+	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || plain.page != menuPageOptions {
 		t.Fatalf("expected the Options page, page=%v act=%v", plain.page, act)
 	}
-	plain.list.cursor = 2 // Core Options
-	if act := plain.updateOptions(1 << DeviceIDJoypadA); act != MenuActionNone || plain.page != menuPageOptions {
+	plain.cur().cursor = 2 // Core Options
+	if act := plain.updateOptions(1 << DeviceIDJoypadA); act != MenuResultNone || plain.page != menuPageOptions {
 		t.Fatalf("expected to stay on Options without core options, page=%v act=%v", plain.page, act)
 	}
 
-	m.list.cursor = 3 // Options
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageOptions {
+	m.cur().cursor = 3 // Options
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageOptions {
 		t.Fatalf("expected options page, page=%v act=%v", m.page, act)
 	}
-	m.list.cursor = 2 // Core Options
-	if act := m.updateOptions(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageGameSettings {
+	m.cur().cursor = 2 // Core Options
+	if act := m.updateOptions(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageGameSettings {
 		t.Fatalf("expected core options page, page=%v act=%v", m.page, act)
 	}
 	if len(m.gsItems) != 2 {
@@ -217,8 +217,8 @@ func TestMenuGameSettingsPage(t *testing.T) {
 
 	// Down to the choice-less option; Left/Right must not add a draft entry.
 	m.updateGameSettings(1 << DeviceIDJoypadDown)
-	if m.list.cursor != 1 {
-		t.Fatalf("expected cursor 1, got %d", m.list.cursor)
+	if m.cur().cursor != 1 {
+		t.Fatalf("expected cursor 1, got %d", m.cur().cursor)
 	}
 	m.updateGameSettings(1<<DeviceIDJoypadLeft | 1<<DeviceIDJoypadRight)
 	if _, ok := m.gsDraft["locked"]; ok {
@@ -251,7 +251,7 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	}
 
 	// Re-enter, stage a change and save it for this game.
-	m.list.cursor = 2
+	m.cur().cursor = 2
 	m.updateOptions(1 << DeviceIDJoypadA)
 	m.updateGameSettings(1 << DeviceIDJoypadRight)
 	m.updateGameSettings(1 << DeviceIDJoypadB)
@@ -264,7 +264,7 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	}
 
 	// Re-enter and save for the core.
-	m.list.cursor = 2
+	m.cur().cursor = 2
 	m.updateOptions(1 << DeviceIDJoypadA)
 	m.updateGameSettings(1 << DeviceIDJoypadRight)
 	m.updateGameSettings(1 << DeviceIDJoypadB)
@@ -276,7 +276,7 @@ func TestMenuGameSettingsPage(t *testing.T) {
 
 	// A failed save keeps the prompt open and reports the error.
 	backend.err = errors.New("disk full")
-	m.list.cursor = 2
+	m.cur().cursor = 2
 	m.updateOptions(1 << DeviceIDJoypadA)
 	m.updateGameSettings(1 << DeviceIDJoypadRight)
 	m.updateGameSettings(1 << DeviceIDJoypadB)
@@ -291,12 +291,12 @@ func TestMenuGameSettingsPage(t *testing.T) {
 
 	// With no draft, B leaves without a prompt.
 	m.updateGameSettings(1 << DeviceIDJoypadX) // discard the failed draft, back to Options
-	m.list.cursor = 2
+	m.cur().cursor = 2
 	m.updateOptions(1 << DeviceIDJoypadA)
-	if act := m.updateGameSettings(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageOptions {
+	if act := m.updateGameSettings(1 << DeviceIDJoypadB); act != MenuResultNone || m.page != menuPageOptions {
 		t.Fatalf("expected back on options page, page=%v act=%v", m.page, act)
 	}
-	if act := m.updateOptions(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
+	if act := m.updateOptions(1 << DeviceIDJoypadB); act != MenuResultNone || m.page != menuPageMain {
 		t.Fatalf("expected back on main page, page=%v act=%v", m.page, act)
 	}
 }
@@ -347,7 +347,7 @@ func TestMenuDiskPage(t *testing.T) {
 	m.SetDiscs(&stubDiscs{count: 1})
 	m.Open(true, "Test")
 	for _, it := range m.mainItems() {
-		if it.id == mainItemDisks {
+		if it.action == menuActionSwitchDisc {
 			t.Fatal("single-disc game must not offer a swap entry")
 		}
 	}
@@ -358,7 +358,7 @@ func TestMenuDiskPage(t *testing.T) {
 	items := m.mainItems()
 	diskRow := -1
 	for i, it := range items {
-		if it.id == mainItemDisks {
+		if it.action == menuActionSwitchDisc {
 			diskRow = i
 			if it.value != "1/3" {
 				t.Fatalf("expected tray value 1/3, got %q", it.value)
@@ -369,18 +369,18 @@ func TestMenuDiskPage(t *testing.T) {
 		t.Fatal("expected a swap entry for a multi-disc game")
 	}
 
-	m.list.cursor = diskRow
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageDisks {
-		t.Fatalf("expected disc page, page=%v act=%v", m.page, act)
+	m.cur().cursor = diskRow
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || !m.trayOpen {
+		t.Fatalf("expected disc tray, trayOpen=%v act=%v", m.trayOpen, act)
 	}
-	if m.list.cursor != 0 {
-		t.Fatalf("expected cursor on the inserted disc, got %d", m.list.cursor)
+	if m.tray.cursor != 0 {
+		t.Fatalf("expected cursor on the inserted disc, got %d", m.tray.cursor)
 	}
 
 	// A inserts the focused disc, closes the menu and raises the swap notice.
-	m.updateDisks(1 << DeviceIDJoypadDown)
-	if act := m.updateDisks(1 << DeviceIDJoypadA); act != MenuActionDiscSwapped {
-		t.Fatalf("expected MenuActionDiscSwapped after inserting a disc, got %v", act)
+	m.updateDiscTray(1 << DeviceIDJoypadDown)
+	if act := m.updateDiscTray(1 << DeviceIDJoypadA); act != MenuResultDiscSwapped {
+		t.Fatalf("expected MenuResultDiscSwapped after inserting a disc, got %v", act)
 	}
 	if got := m.SwappedDisc(); got != 2 {
 		t.Fatalf("expected swapped disc 2, got %d", got)
@@ -396,16 +396,16 @@ func TestMenuDiskPage(t *testing.T) {
 	m.Open(true, "Test")
 	items = m.mainItems()
 	for i, it := range items {
-		if it.id == mainItemDisks {
+		if it.action == menuActionSwitchDisc {
 			if it.value != "2/3" {
 				t.Fatalf("expected tray value 2/3 after the swap, got %q", it.value)
 			}
-			m.list.cursor = i
+			m.cur().cursor = i
 		}
 	}
 	m.updateMain(1 << DeviceIDJoypadA)
-	if act := m.updateDisks(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
-		t.Fatalf("expected back on main page, page=%v act=%v", m.page, act)
+	if act := m.updateDiscTray(1 << DeviceIDJoypadB); act != MenuResultNone || m.trayOpen || m.page != menuPageMain {
+		t.Fatalf("expected back on the main page, trayOpen=%v page=%v act=%v", m.trayOpen, m.page, act)
 	}
 	if len(discs.swapped) != 1 {
 		t.Fatalf("expected no further swaps, got %v", discs.swapped)
@@ -465,13 +465,13 @@ func TestMenuAccountsPage(t *testing.T) {
 	m.Open(false, "")
 
 	// The third system-menu entry opens the accounts page.
-	m.list.cursor = 2
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageAccounts {
+	m.cur().cursor = 2
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageAccounts {
 		t.Fatalf("expected accounts page, got page=%v act=%v", m.page, act)
 	}
 
-	// Login row opens an unmasked OSK; submitting stores the value.
-	if m.page != menuPageAccounts || m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
+	// Login row opens an unmasked OSK overlay; submitting stores the value.
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.oskReq == nil {
 		t.Fatalf("expected OSK from login row, page=%v", m.page)
 	}
 	if m.oskReq.masked {
@@ -487,8 +487,8 @@ func TestMenuAccountsPage(t *testing.T) {
 	}
 
 	// Password row opens a masked OSK.
-	m.list.cursor = 1
-	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
+	m.cur().cursor = 1
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.oskReq == nil {
 		t.Fatalf("expected OSK from password row, page=%v", m.page)
 	}
 	if !m.oskReq.masked {
@@ -501,8 +501,8 @@ func TestMenuAccountsPage(t *testing.T) {
 	}
 
 	// Reopening the login prefills the stored value; OK keeps it.
-	m.list.cursor = 0
-	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
+	m.cur().cursor = 0
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.oskReq == nil {
 		t.Fatalf("expected OSK from login row, page=%v", m.page)
 	}
 	if m.kb.text() != "myuser" {
@@ -513,13 +513,13 @@ func TestMenuAccountsPage(t *testing.T) {
 		t.Errorf("OK without edits must keep stored login, got %v", got)
 	}
 
-	// B cancels back to the accounts page without saving.
-	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
+	// B cancels the OSK overlay without saving; the page never changed.
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.oskReq == nil {
 		t.Fatalf("expected OSK, page=%v", m.page)
 	}
 	m.kb.buf = []rune("changed")
-	if m.updateOSK(1<<DeviceIDJoypadB) != MenuActionNone || m.page != menuPageAccounts {
-		t.Errorf("B must cancel back to accounts page, page=%v", m.page)
+	if m.updateOSK(1<<DeviceIDJoypadB) != MenuResultNone || m.oskReq != nil || m.page != menuPageAccounts {
+		t.Errorf("B must cancel the OSK back to the accounts page, page=%v", m.page)
 	}
 	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
 		t.Errorf("cancel must not save, got %v", got)
@@ -532,14 +532,14 @@ func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 	m.BindAccounts(settings, nil)
 	m.Open(false, "")
 	m.page = menuPageAccounts
-	m.list.cursor = 0
-	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuActionNone || m.page != menuPageOSK {
+	m.cur().cursor = 0
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.oskReq == nil {
 		t.Fatalf("expected OSK, page=%v", m.page)
 	}
 	m.kb.buf = nil
 	m.submitOSK()
-	if m.page != menuPageOSK {
-		t.Errorf("empty submit must stay on OSK page, got %v", m.page)
+	if m.oskReq == nil {
+		t.Errorf("empty submit must keep the OSK open")
 	}
 	if m.getStatus() == "" {
 		t.Errorf("empty submit must surface an error message")
@@ -551,14 +551,14 @@ func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
 	m.Open(false, "")
 	m.page = menuPageWiFi
 	m.openOSK(m.wifiOSK(WiFiNetwork{SSID: "CoffeeShop"}, ""))
-	if m.page != menuPageOSK || m.oskReq.heading != "Password: CoffeeShop" {
-		t.Fatalf("unexpected OSK state: page=%v heading=%q", m.page, m.oskReq.heading)
+	if m.oskReq == nil || m.oskReq.heading != "Password: CoffeeShop" {
+		t.Fatalf("unexpected OSK state: page=%v req=%+v", m.page, m.oskReq)
 	}
 	if !m.oskReq.masked {
 		t.Errorf("wifi passphrase prompt must be masked")
 	}
 	m.kb.buf = []rune("hunter2")
-	if m.updateOSK(1<<DeviceIDJoypadB) != MenuActionNone || m.page != menuPageWiFi {
+	if m.updateOSK(1<<DeviceIDJoypadB) != MenuResultNone || m.oskReq != nil || m.page != menuPageWiFi {
 		t.Errorf("B must return to the wifi page, got %v", m.page)
 	}
 }
@@ -608,8 +608,8 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 	// Save without a backend is inert instead of panicking.
 	plain := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	plain.Open(true, "Test")
-	plain.list.cursor = 1 // Save
-	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || !plain.IsOpen() {
+	plain.cur().cursor = 1 // Save
+	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || !plain.IsOpen() {
 		t.Fatalf("expected an inert save without a backend, act=%v open=%v", act, plain.IsOpen())
 	}
 
@@ -624,10 +624,10 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 	items := m.mainItems()
 	saveRow, loadRow := -1, -1
 	for i, it := range items {
-		switch it.id {
-		case mainItemSave:
+		switch it.action {
+		case menuActionSaveState:
 			saveRow = i
-		case mainItemLoad:
+		case menuActionLoadState:
 			loadRow = i
 		}
 	}
@@ -638,8 +638,8 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 	// Focusing Save seeds the preview from the shortcut's active slot.
 	m.ssSlot = 0
 	m.updateMain(1 << DeviceIDJoypadDown)
-	if m.list.cursor != saveRow || m.ssSlot != backend.active {
-		t.Fatalf("expected Save on slot %d, cursor=%d slot=%d", backend.active, m.list.cursor, m.ssSlot)
+	if m.cur().cursor != saveRow || m.ssSlot != backend.active {
+		t.Fatalf("expected Save on slot %d, cursor=%d slot=%d", backend.active, m.cur().cursor, m.ssSlot)
 	}
 
 	// Left/right walk the slots while Save is focused.
@@ -649,7 +649,7 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 	}
 
 	// A saves into the previewed empty slot and keeps the preview there.
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone {
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone {
 		t.Fatalf("expected the save to stay in the menu, act=%v", act)
 	}
 	if len(backend.saved) != 1 || backend.saved[0] != 2 {
@@ -661,11 +661,11 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 
 	// Load opens on the newest state and A restores it.
 	m.updateMain(1 << DeviceIDJoypadDown)
-	if m.list.cursor != loadRow || m.ssSlot != 0 {
-		t.Fatalf("expected Load on newest slot 0, cursor=%d slot=%d", m.list.cursor, m.ssSlot)
+	if m.cur().cursor != loadRow || m.ssSlot != 0 {
+		t.Fatalf("expected Load on newest slot 0, cursor=%d slot=%d", m.cur().cursor, m.ssSlot)
 	}
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionClose || m.IsOpen() {
-		t.Fatalf("expected MenuActionClose on load, act=%v open=%v", act, m.IsOpen())
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultClose || m.IsOpen() {
+		t.Fatalf("expected MenuResultClose on load, act=%v open=%v", act, m.IsOpen())
 	}
 	if len(backend.loaded) != 1 || backend.loaded[0] != 0 {
 		t.Fatalf("expected LoadState(0), got %v", backend.loaded)
@@ -673,7 +673,7 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 
 	// Saving over an occupied slot asks first; B keeps the state.
 	m.Open(true, "Test")
-	m.list.cursor = saveRow
+	m.cur().cursor = saveRow
 	m.ssSlot = 0
 	m.updateMain(1 << DeviceIDJoypadA)
 	if m.ssConfirmSlot != 0 {
@@ -695,7 +695,7 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 	}
 
 	// X deletes the previewed slot.
-	m.list.cursor = loadRow
+	m.cur().cursor = loadRow
 	m.ssSlot = 0
 	m.updateMain(1 << DeviceIDJoypadX)
 	if len(backend.deleted) != 1 || backend.deleted[0] != 0 {
