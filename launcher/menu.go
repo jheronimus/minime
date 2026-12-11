@@ -86,7 +86,8 @@ type Menu struct {
 	title       string
 	page        menuPage
 	parents     []menuPage // pages B unwinds through; empty at the top level
-	cursor      int        // 0.. the rows
+	list        uiList     // the current page's rows: cursor, layout and scroll
+	updCursor   int        // update-confirm dialog cursor (a dialog, not a list)
 	suppressInp bool       // drop one poll's buttons (the B in Menu+B screenshot)
 
 	repeater buttonRepeater
@@ -262,7 +263,7 @@ func (m *Menu) Open(inGame bool, title string) {
 	m.title = title
 	m.page = menuPageMain
 	m.parents = m.parents[:0]
-	m.cursor = 0
+	m.list.Reset()
 	m.ssConfirmSlot = -1
 	m.repeater.reset(m.currentMask())
 	m.setStatus("")
@@ -315,7 +316,7 @@ func (m *Menu) isBusy() bool {
 func (m *Menu) enterPage(p menuPage) {
 	m.parents = append(m.parents, m.page)
 	m.page = p
-	m.cursor = 0
+	m.list.Reset()
 	m.setStatus("")
 }
 
@@ -328,7 +329,7 @@ func (m *Menu) backToParent() {
 	} else {
 		m.page = menuPageMain
 	}
-	m.cursor = 0
+	m.list.Reset()
 	m.setStatus("")
 }
 
@@ -618,31 +619,44 @@ func (m *Menu) toggleInterfaceSounds() {
 	m.sfx.PlayNav()
 }
 
+// interfaceItems builds the Interface page rows.
+func (m *Menu) interfaceItems() []uiItem {
+	soundsVal := "On"
+	if m.settings != nil && !m.settings.Snapshot().SoundsEnabled() {
+		soundsVal = "Off"
+	}
+	return []uiItem{
+		{Label: "Theme", Value: interfaceThemes[themeIndexByName(m.settingTheme())].name, Stepper: true},
+		{Label: "Interface Sounds", Value: soundsVal, Stepper: true},
+	}
+}
+
 func (m *Menu) updateInterface(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		m.backToParent()
 		return MenuActionNone
 	}
-	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, 2, DeviceIDJoypadUp, DeviceIDJoypadDown)
-	if m.cursor != prev {
+	m.list.Use(listRow, 0)
+	m.list.SetItems(m.interfaceItems())
+	ev, moved := m.list.Update(pressed)
+	if moved {
 		m.sfx.PlayNav()
 	}
 
-	switch {
-	case pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0:
-		dir := 1
-		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-			dir = -1
-		}
-		if m.cursor == 0 {
+	dir := 1
+	if ev == listLeft {
+		dir = -1
+	}
+	switch ev {
+	case listLeft, listRight:
+		if m.list.Cursor() == 0 {
 			m.cycleInterface(dir)
 			m.sfx.PlayNav()
 		} else {
 			m.toggleInterfaceSounds()
 		}
-	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
-		if m.cursor == 0 {
+	case listConfirm:
+		if m.list.Cursor() == 0 {
 			m.cycleInterface(1)
 			m.sfx.PlayNav()
 		} else {
@@ -653,15 +667,24 @@ func (m *Menu) updateInterface(pressed uint32) MenuAction {
 }
 
 func (m *Menu) drawInterface(screen *ebiten.Image, w, h int) {
-	themeVal := interfaceThemes[themeIndexByName(m.settingTheme())].name
-	soundsVal := "On"
-	if m.settings != nil && !m.settings.Snapshot().SoundsEnabled() {
-		soundsVal = "Off"
-	}
-
 	content := m.drawScreen(screen, w, h)
-	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Theme", Value: themeVal, Stepper: true, Selected: m.cursor == 0, OnScrim: true})
-	drawRow(screen, rowRect(content, 1), RowOptions{Label: "Interface Sounds", Value: soundsVal, Stepper: true, Selected: m.cursor == 1, OnScrim: true})
+	m.list.Use(listRow, 0)
+	m.list.SetItems(m.interfaceItems())
+	m.list.Draw(screen, content)
+}
+
+// mainUIItems converts the domain rows into list items.
+func mainUIItems(items []mainItem) []uiItem {
+	out := make([]uiItem, len(items))
+	for i, it := range items {
+		out[i] = uiItem{
+			Label:       it.label,
+			Value:       it.value,
+			Stepper:     it.stepper,
+			Destructive: it.id == mainItemQuitGame || it.id == mainItemPoweroff,
+		}
+	}
+	return out
 }
 
 func (m *Menu) updateMain(pressed uint32) MenuAction {
@@ -679,31 +702,27 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		return MenuActionClose
 	}
 
-	m.cursor = min(m.cursor, max(0, len(items)-1))
-	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, len(items), DeviceIDJoypadUp, DeviceIDJoypadDown)
-	if m.cursor != prev {
+	m.list.Use(listPill, 0)
+	m.list.SetItems(mainUIItems(items))
+	ev, moved := m.list.Update(pressed)
+	if moved {
 		m.sfx.PlayNav()
-		m.focusSlot(items[m.cursor])
+		m.focusSlot(items[m.list.Cursor()])
 	}
 
-	it := items[m.cursor]
+	it := items[m.list.Cursor()]
 	switch {
-	case pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0:
+	case ev == listLeft || ev == listRight:
+		dir := 1
+		if ev == listLeft {
+			dir = -1
+		}
 		switch it.id {
 		case mainItemSave, mainItemLoad:
 			m.stepSlot(pressed, it.id == mainItemSave)
 		case mainItemVolume:
-			dir := 1
-			if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-				dir = -1
-			}
 			m.changeVolume(dir)
 		case mainItemInterface:
-			dir := 1
-			if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-				dir = -1
-			}
 			m.cycleInterface(dir)
 			m.sfx.PlayNav()
 		}
@@ -711,7 +730,7 @@ func (m *Menu) updateMain(pressed uint32) MenuAction {
 		// Some handhelds label the north/west face button differently;
 		// accept either so the footer's Delete key always works.
 		m.deleteState(m.ssSlot)
-	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
+	case ev == listConfirm:
 		switch it.id {
 		case mainItemContinue:
 			m.sfx.PlayBack()
@@ -778,16 +797,16 @@ func (m *Menu) updateOptions(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 	items := m.optionsItems()
-	m.cursor = min(m.cursor, max(0, len(items)-1))
-	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, len(items), DeviceIDJoypadUp, DeviceIDJoypadDown)
-	if m.cursor != prev {
+	m.list.Use(listPill, 0)
+	m.list.SetItems(mainUIItems(items))
+	ev, moved := m.list.Update(pressed)
+	if moved {
 		m.sfx.PlayNav()
 	}
-	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) == 0 {
+	if ev != listConfirm {
 		return MenuActionNone
 	}
-	switch items[m.cursor].id {
+	switch items[m.list.Cursor()].id {
 	case mainItemWiFi:
 		m.sfx.PlayEnter()
 		m.enterWiFi()
@@ -993,30 +1012,50 @@ func (m *Menu) enterAccounts() {
 	m.enterPage(menuPageAccounts)
 }
 
+// accountsItems builds the Online Accounts rows with masked secrets.
+func (m *Menu) accountsItems() []uiItem {
+	st := m.settings.Snapshot()
+	user := "Not set"
+	if u := stringDeref(st.ScreenscraperUser); u != "" {
+		user = u
+	}
+	pass := "Not set"
+	if p := stringDeref(st.ScreenscraperPassword); p != "" {
+		pass = strings.Repeat("*", min(len(p), 20))
+	}
+	return []uiItem{
+		{Label: "ScreenScraper Login", Value: user},
+		{Label: "ScreenScraper Password", Value: pass},
+	}
+}
+
 func (m *Menu) updateAccounts(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		m.backToParent()
 		return MenuActionNone
 	}
-	m.cursor = moveCursor(m.cursor, pressed, 2, DeviceIDJoypadUp, DeviceIDJoypadDown)
-	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
-		st := m.settings.Snapshot()
-		if m.cursor == 0 {
-			m.openOSK(oskRequest{
-				heading: "ScreenScraper Login",
-				initial: stringDeref(st.ScreenscraperUser),
-				back:    menuPageAccounts,
-				submit:  m.saveScreenscraperUser,
-			})
-		} else {
-			m.openOSK(oskRequest{
-				heading: "ScreenScraper Password",
-				initial: stringDeref(st.ScreenscraperPassword),
-				masked:  true,
-				back:    menuPageAccounts,
-				submit:  m.saveScreenscraperPassword,
-			})
-		}
+	m.list.Use(listRow, 0)
+	m.list.SetItems(m.accountsItems())
+	ev, _ := m.list.Update(pressed)
+	if ev != listConfirm {
+		return MenuActionNone
+	}
+	st := m.settings.Snapshot()
+	if m.list.Cursor() == 0 {
+		m.openOSK(oskRequest{
+			heading: "ScreenScraper Login",
+			initial: stringDeref(st.ScreenscraperUser),
+			back:    menuPageAccounts,
+			submit:  m.saveScreenscraperUser,
+		})
+	} else {
+		m.openOSK(oskRequest{
+			heading: "ScreenScraper Password",
+			initial: stringDeref(st.ScreenscraperPassword),
+			masked:  true,
+			back:    menuPageAccounts,
+			submit:  m.saveScreenscraperPassword,
+		})
 	}
 	return MenuActionNone
 }
@@ -1062,20 +1101,10 @@ func (m *Menu) drawAccounts(screen *ebiten.Image, w, h int) {
 			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	st := m.settings.Snapshot()
-
-	user := "Not set"
-	if u := stringDeref(st.ScreenscraperUser); u != "" {
-		user = u
-	}
-	pass := "Not set"
-	if p := stringDeref(st.ScreenscraperPassword); p != "" {
-		pass = strings.Repeat("*", min(len(p), 20))
-	}
-
-	drawRow(screen, rowRect(content, 0), RowOptions{Label: "ScreenScraper Login", Value: user, Selected: m.cursor == 0, OnScrim: true})
-	drawRow(screen, rowRect(content, 1), RowOptions{Label: "ScreenScraper Password", Value: pass, Selected: m.cursor == 1, OnScrim: true})
-	drawText(screen, "Game art is scraped automatically while online.", float64(content.Min.X), float64(content.Min.Y+2*pitchRow+6),
+	m.list.Use(listRow, 0)
+	m.list.SetItems(m.accountsItems())
+	m.list.Draw(screen, content)
+	drawText(screen, "Game art is scraped automatically while online.", float64(content.Min.X), float64(content.Min.Y+2*46+6),
 		TextOptions{Size: textSmall, Color: theme.menuTextMuted})
 }
 
@@ -1088,6 +1117,40 @@ func (m *Menu) enterWiFi() {
 	}
 }
 
+// wifiItems builds the Wi-Fi rows: the power toggle pinned on top, then one
+// row per discovered network while powered.
+func (m *Menu) wifiItems(st WiFiState) []uiItem {
+	toggleVal := "Off"
+	if st.Powered {
+		toggleVal = "On"
+	}
+	if st.Scanning {
+		toggleVal = "On (Scanning...)"
+	}
+	items := []uiItem{{Label: "Wi-Fi", Value: toggleVal}}
+	if !st.Powered {
+		return items
+	}
+	for _, n := range st.Networks {
+		var icons []IconName
+		if n.Type != "open" {
+			icons = append(icons, IconKey)
+		}
+		icons = append(icons, signalIcon(n.Signal))
+		right := ""
+		switch {
+		case st.ConnectingPath == n.Path:
+			right = "Connecting..."
+		case n.Connected:
+			right = "Connected"
+		case n.Known:
+			right = "Saved"
+		}
+		items = append(items, uiItem{Label: n.SSID, Value: right, ValueIcons: icons})
+	}
+	return items
+}
+
 func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		m.backToParent()
@@ -1098,19 +1161,16 @@ func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 	}
 
 	st := m.wifi.State()
-	totalRows := 1
-	if st.Powered {
-		totalRows += len(st.Networks)
-	}
-	m.cursor = min(m.cursor, max(0, totalRows-1))
-
-	if moved := moveCursor(m.cursor, pressed, totalRows, DeviceIDJoypadUp, DeviceIDJoypadDown); moved != m.cursor {
-		m.cursor = moved
+	m.list.Use(listRow, 1) // the power toggle stays pinned above the networks
+	m.list.SetItems(m.wifiItems(st))
+	ev, moved := m.list.Update(pressed)
+	if moved {
 		m.wifiScan.Reset() // moved off the idle window: rescan soon
 	}
+	cur := m.list.Cursor()
 
-	if m.cursor == 0 {
-		if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
+	if cur == 0 {
+		if ev == listConfirm || ev == listLeft || ev == listRight {
 			target := !st.Powered
 			m.wifiScan.Reset()
 			m.wifiScan.Kick()
@@ -1120,16 +1180,16 @@ func (m *Menu) updateWiFi(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 
-	if pressed&(1<<DeviceIDJoypadX) != 0 && st.Powered && m.cursor > 0 {
-		net := st.Networks[m.cursor-1]
+	if ev == listAux && pressed&(1<<DeviceIDJoypadX) != 0 && st.Powered {
+		net := st.Networks[cur-1]
 		if net.Known || net.Connected {
 			go func() { _ = m.wifi.ForgetNetwork(net.Path) }()
 		}
 		return MenuActionNone
 	}
 
-	if pressed&(1<<DeviceIDJoypadA) != 0 && st.Powered && st.ConnectingPath == "" {
-		net := st.Networks[m.cursor-1]
+	if ev == listConfirm && st.Powered && st.ConnectingPath == "" {
+		net := st.Networks[cur-1]
 		if net.Connected {
 			return MenuActionNone
 		}
@@ -1171,6 +1231,35 @@ func (m *Menu) enterBT() {
 	}
 }
 
+// btItems builds the Bluetooth rows: the power toggle pinned on top, then one
+// row per discovered device while powered.
+func (m *Menu) btItems(st BluetoothState) []uiItem {
+	toggleVal := "Off"
+	if st.Powered {
+		toggleVal = "On"
+		if st.Discovering {
+			toggleVal = "On (Scanning...)"
+		}
+	}
+	items := []uiItem{{Label: "Bluetooth", Value: toggleVal}}
+	if !st.Powered {
+		return items
+	}
+	for _, d := range st.Devices {
+		right := d.Kind.String()
+		switch {
+		case d.Connecting:
+			right = "Connecting..."
+		case d.Connected:
+			right = d.Kind.String() + " | Connected"
+		case d.Paired:
+			right = d.Kind.String() + " | Paired"
+		}
+		items = append(items, uiItem{Label: d.Name, Value: right})
+	}
+	return items
+}
+
 func (m *Menu) updateBT(pressed uint32) MenuAction {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		if m.bt != nil {
@@ -1184,15 +1273,13 @@ func (m *Menu) updateBT(pressed uint32) MenuAction {
 	}
 
 	st := m.bt.State()
-	totalRows := 1
-	if st.Powered {
-		totalRows += len(st.Devices)
-	}
-	m.cursor = min(m.cursor, max(0, totalRows-1))
-	m.cursor = moveCursor(m.cursor, pressed, totalRows, DeviceIDJoypadUp, DeviceIDJoypadDown)
+	m.list.Use(listRow, 1) // the power toggle stays pinned above the devices
+	m.list.SetItems(m.btItems(st))
+	ev, _ := m.list.Update(pressed)
+	cur := m.list.Cursor()
 
-	if m.cursor == 0 {
-		if pressed&(1<<DeviceIDJoypadA) != 0 {
+	if cur == 0 {
+		if ev == listConfirm {
 			target := !st.Powered
 			m.persistBluetoothEnabled(target)
 			m.bt.SetPoweredAsync(target)
@@ -1200,14 +1287,14 @@ func (m *Menu) updateBT(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 
-	if pressed&(1<<DeviceIDJoypadX) != 0 && st.Powered {
-		dev := st.Devices[m.cursor-1]
+	if ev == listAux && pressed&(1<<DeviceIDJoypadX) != 0 && st.Powered {
+		dev := st.Devices[cur-1]
 		go func() { _ = m.bt.Unpair(dev.Path) }()
 		return MenuActionNone
 	}
 
-	if pressed&(1<<DeviceIDJoypadA) != 0 && st.Powered {
-		dev := st.Devices[m.cursor-1]
+	if ev == listConfirm && st.Powered {
+		dev := st.Devices[cur-1]
 		if dev.Connecting {
 			return MenuActionNone
 		}
@@ -1265,7 +1352,7 @@ func (m *Menu) submitOSK() {
 func (m *Menu) startUpdateCheck() {
 	m.setBusy(true)
 	m.upd.Check(func() {
-		m.cursor = 0
+		m.updCursor = 0
 		m.page = menuPageUpdateConfirm
 	})
 }
@@ -1279,10 +1366,10 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 		return MenuActionNone
 	}
 	if pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
-		m.cursor = 1 - m.cursor
+		m.updCursor = 1 - m.updCursor
 	}
 	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
-		if m.cursor == 1 {
+		if m.updCursor == 1 {
 			m.backToParent()
 			return MenuActionNone
 		}
@@ -1295,7 +1382,7 @@ func (m *Menu) updateConfirm(pressed uint32) MenuAction {
 			func() { m.page = menuPageUpdateProgress },
 			func(err error) {
 				m.page = menuPageUpdateConfirm
-				m.cursor = 0
+				m.updCursor = 0
 				m.setStatus("Update failed: " + err.Error())
 			},
 			func() {
@@ -1329,6 +1416,20 @@ func (m *Menu) enterGameSettings() {
 	m.gsShownAt = time.Now()
 }
 
+// coreOptionItems converts core-option snapshots into list rows; a value that
+// differs from the core default gets the " *" modified marker.
+func coreOptionItems(items []CoreOption) []uiItem {
+	out := make([]uiItem, len(items))
+	for i, opt := range items {
+		value := choiceLabel(opt, opt.Value)
+		if opt.Value != opt.Default {
+			value += " *"
+		}
+		out[i] = uiItem{Label: opt.Label, Value: value}
+	}
+	return out
+}
+
 // updateGameSettings edits a local draft. Values only reach the running core when the user saves them from the scope prompt.
 func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
 	if m.gsSavePrompt {
@@ -1347,27 +1448,32 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuAction {
 	if len(m.gsItems) == 0 || m.coreOpts == nil {
 		return MenuActionNone
 	}
-	m.cursor = min(m.cursor, len(m.gsItems)-1)
-	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, len(m.gsItems), DeviceIDJoypadUp, DeviceIDJoypadDown)
-	if m.cursor != prev {
+	m.list.Use(listRow, 0)
+	m.list.SetItems(coreOptionItems(m.gsItems))
+	_, moved := m.list.Update(pressed)
+	if moved {
 		m.gsShownAt = time.Now() // restart the help scroll for the new option
 	}
 
-	opt := m.gsItems[m.cursor]
+	cur := m.list.Cursor()
+	opt := m.gsItems[cur]
 	if pressed&(1<<DeviceIDJoypadX) != 0 {
 		if opt.Value != opt.Default {
-			m.setDraftOption(m.cursor, opt.Default)
+			m.setDraftOption(cur, opt.Default)
 		}
 		return MenuActionNone
 	}
-	if pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight|1<<DeviceIDJoypadA) != 0 && len(opt.Choices) > 1 {
-		dir := 1
-		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-			dir = -1
-		}
+	// A cycles forward like ◀▶; Start deliberately does not (matches the old page).
+	dir := 0
+	switch {
+	case pressed&(1<<DeviceIDJoypadLeft) != 0:
+		dir = -1
+	case pressed&(1<<DeviceIDJoypadRight) != 0, pressed&(1<<DeviceIDJoypadA) != 0:
+		dir = 1
+	}
+	if dir != 0 && len(opt.Choices) > 1 {
 		if next := cycleChoice(opt.Choices, opt.Value, dir); next != opt.Value {
-			m.setDraftOption(m.cursor, next)
+			m.setDraftOption(cur, next)
 		}
 	}
 	return MenuActionNone
@@ -1446,25 +1552,29 @@ func (m *Menu) updateEffects(pressed uint32) MenuAction {
 	if len(m.fxItems) == 0 || m.effects == nil {
 		return MenuActionNone
 	}
-	m.cursor = min(m.cursor, len(m.fxItems)-1)
-	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, len(m.fxItems), DeviceIDJoypadUp, DeviceIDJoypadDown)
-	if m.cursor != prev {
+	m.list.Use(listRow, 0)
+	m.list.SetItems(coreOptionItems(m.fxItems))
+	_, moved := m.list.Update(pressed)
+	if moved {
 		m.fxShownAt = time.Now() // restart the help scroll for the new option
 	}
 
-	opt := m.fxItems[m.cursor]
-	if pressed&(1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight|1<<DeviceIDJoypadA) != 0 && len(opt.Choices) > 1 {
-		dir := 1
-		if pressed&(1<<DeviceIDJoypadLeft) != 0 {
-			dir = -1
-		}
+	cur := m.list.Cursor()
+	opt := m.fxItems[cur]
+	dir := 0
+	switch {
+	case pressed&(1<<DeviceIDJoypadLeft) != 0:
+		dir = -1
+	case pressed&(1<<DeviceIDJoypadRight) != 0, pressed&(1<<DeviceIDJoypadA) != 0:
+		dir = 1
+	}
+	if dir != 0 && len(opt.Choices) > 1 {
 		if next := cycleChoice(opt.Choices, opt.Value, dir); next != opt.Value {
 			m.effects.SetOption(opt.Key, next)
 			// The row set changes with the mode (Scale Factor only exists for
 			// Native, Bezel only when art exists), so rebuild the snapshot.
 			m.fxItems = m.effects.Options()
-			m.cursor = min(m.cursor, max(0, len(m.fxItems)-1))
+			m.list.SetItems(coreOptionItems(m.fxItems))
 		}
 	}
 	return MenuActionNone
@@ -1480,7 +1590,20 @@ func (m *Menu) enterDisks() {
 		return
 	}
 	m.enterPage(menuPageDisks)
-	m.cursor = m.currentDisk(n)
+	m.list.cursor = m.currentDisk(n)
+}
+
+// diskItems builds the disc-tray rows with the inserted disc checked.
+func diskItems(n, current int) []uiItem {
+	items := make([]uiItem, n)
+	for i := range n {
+		on := i == current
+		items[i] = uiItem{Label: fmt.Sprintf("Disc %d", i+1), Value: "", Checked: &on}
+		if on {
+			items[i].Value = "Inserted"
+		}
+	}
+	return items
 }
 
 // updateDisks routes the tray: A inserts the focused disc and resumes, B backs out without changing anything.
@@ -1494,25 +1617,25 @@ func (m *Menu) updateDisks(pressed uint32) MenuAction {
 		m.backToParent()
 		return MenuActionNone
 	}
-	m.cursor = min(m.cursor, n-1)
-	prev := m.cursor
-	m.cursor = moveCursor(m.cursor, pressed, n, DeviceIDJoypadUp, DeviceIDJoypadDown)
-	if m.cursor != prev {
+	m.list.Use(listRow, 0)
+	m.list.SetItems(diskItems(n, m.currentDisk(n)))
+	ev, moved := m.list.Update(pressed)
+	if moved {
 		m.sfx.PlayNav()
 	}
-	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) == 0 {
+	if ev != listConfirm {
 		return MenuActionNone
 	}
 
 	// Inserting the disc that is already in the tray just resumes.
-	inserted := m.cursor != m.discs.CurrentDisk()
+	inserted := m.list.Cursor() != m.discs.CurrentDisk()
 	if inserted {
-		if err := m.discs.SwapDisk(m.cursor); err != nil {
+		if err := m.discs.SwapDisk(m.list.Cursor()); err != nil {
 			m.setStatus("Disc change failed: " + err.Error())
 			return MenuActionNone
 		}
 		m.sfx.PlayEnter()
-		m.discSwapped = m.cursor
+		m.discSwapped = m.list.Cursor()
 	}
 	m.Close()
 	if inserted {
@@ -1534,18 +1657,9 @@ func (m *Menu) drawDisks(screen *ebiten.Image, w, h int) {
 			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	start, maxRows := scrollWindow(m.cursor, content.Dy(), pitchRow)
-	current := m.currentDisk(n)
-	for i := start; i < n && i-start < maxRows; i++ {
-		on := i == current
-		value := ""
-		if on {
-			value = "Inserted"
-		}
-		drawRow(screen, image.Rect(content.Min.X, content.Min.Y+(i-start)*pitchRow, content.Max.X, content.Min.Y+(i-start)*pitchRow+40), RowOptions{
-			Label: fmt.Sprintf("Disc %d", i+1), Value: value, Checked: &on, Selected: m.cursor == i, OnScrim: true,
-		})
-	}
+	m.list.Use(listRow, 0)
+	m.list.SetItems(diskItems(n, m.currentDisk(n)))
+	m.list.Draw(screen, content)
 }
 
 // cycleChoice returns the choice after (dir 1) or before (dir -1) the current value, wrapping around. A value the core did not declare maps to the first choice (dir 1) or the last one (dir -1).
@@ -1697,58 +1811,55 @@ func (m *Menu) cardTitle() string {
 }
 
 // footerHints returns the contextual key hints for the current context.
-func (m *Menu) footerHints() []KeyHint {
+func (m *Menu) footerHints() []barItem {
 	if m.ssConfirmSlot >= 0 {
-		return []KeyHint{{"A", "Select"}, {"B", "Cancel"}}
+		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Cancel"}}
 	}
 	if m.gsSavePrompt {
-		return []KeyHint{{"A", "Save"}, {"B", "Back"}, {"X", "Discard"}}
+		return []barItem{{Badge: "A", Text: "Save"}, {Badge: "B", Text: "Back"}, {Badge: "X", Text: "Discard"}}
 	}
 	switch m.page {
 	case menuPageOSK:
-		return []KeyHint{{"A", "Type"}, {"B", "Cancel"}}
+		return []barItem{{Badge: "A", Text: "Type"}, {Badge: "B", Text: "Cancel"}}
 	case menuPageGameSettings:
-		return []KeyHint{{"◀▶", "Change"}, {"X", "Default"}, {"B", "Back"}}
+		return []barItem{{Badge: "◀▶", Text: "Change"}, {Badge: "X", Text: "Default"}, {Badge: "B", Text: "Back"}}
 	case menuPageEffects:
-		return []KeyHint{{"◀▶", "Change"}, {"B", "Back"}}
+		return []barItem{{Badge: "◀▶", Text: "Change"}, {Badge: "B", Text: "Back"}}
 	case menuPageAccounts:
-		return []KeyHint{{"A", "Edit"}, {"B", "Back"}}
+		return []barItem{{Badge: "A", Text: "Edit"}, {Badge: "B", Text: "Back"}}
 	case menuPageWiFi:
-		return []KeyHint{{"A", "Select"}, {"◀▶", "Toggle"}, {"X", "Forget"}, {"B", "Back"}}
+		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "◀▶", Text: "Toggle"}, {Badge: "X", Text: "Forget"}, {Badge: "B", Text: "Back"}}
 	case menuPageBT:
-		return []KeyHint{{"A", "Select"}, {"X", "Unpair"}, {"B", "Back"}}
+		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "X", Text: "Unpair"}, {Badge: "B", Text: "Back"}}
 	case menuPageInterface:
-		return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Toggle"}}
+		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}, {Badge: "◀▶", Text: "Toggle"}}
 	case menuPageKeyTest:
-		return []KeyHint{{"START+SELECT", "Quit"}}
+		return []barItem{{Badge: "START+SELECT", Text: "Quit"}}
 	case menuPageDisks:
-		return []KeyHint{{"A", "Insert"}, {"B", "Back"}}
+		return []barItem{{Badge: "A", Text: "Insert"}, {Badge: "B", Text: "Back"}}
 	case menuPageOptions:
-		return []KeyHint{{"A", "Select"}, {"B", "Back"}}
+		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
 	}
 	// Main page: the save-state entries advertise their slot controls.
 	if m.inGame {
 		items := m.mainItems()
-		if m.cursor >= 0 && m.cursor < len(items) {
-			switch items[m.cursor].id {
+		if m.list.Cursor() >= 0 && m.list.Cursor() < len(items) {
+			switch items[m.list.Cursor()].id {
 			case mainItemSave:
-				return []KeyHint{{"A", "Save"}, {"◀▶", "Slot"}, {"X", "Delete"}, {"B", "Resume"}}
+				return []barItem{{Badge: "A", Text: "Save"}, {Badge: "◀▶", Text: "Slot"}, {Badge: "X", Text: "Delete"}, {Badge: "B", Text: "Resume"}}
 			case mainItemLoad:
-				return []KeyHint{{"A", "Load"}, {"◀▶", "Slot"}, {"X", "Delete"}, {"B", "Resume"}}
+				return []barItem{{Badge: "A", Text: "Load"}, {Badge: "◀▶", Text: "Slot"}, {Badge: "X", Text: "Delete"}, {Badge: "B", Text: "Resume"}}
 			case mainItemVolume:
-				return []KeyHint{{"◀▶", "Volume"}, {"B", "Resume"}}
+				return []barItem{{Badge: "◀▶", Text: "Volume"}, {Badge: "B", Text: "Resume"}}
 			}
 		}
-		return []KeyHint{{"A", "Select"}, {"B", "Resume"}}
+		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Resume"}}
 	}
-	return []KeyHint{{"A", "Select"}, {"B", "Back"}, {"◀▶", "Change"}}
+	return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}, {Badge: "◀▶", Text: "Change"}}
 }
 
 // menuMarginX is the left inset of the full-screen heading and rows.
 const menuMarginX = 28
-
-// menuEntryPitch is the row pitch of the main and Options pages.
-const menuEntryPitch = 46
 
 // menuTrayReserve is the right-edge room kept clear of the heading for the
 // status tray (clock, battery, Bluetooth, Wi-Fi), so long titles ellipsize
@@ -1765,50 +1876,16 @@ func (m *Menu) drawScreen(screen *ebiten.Image, w, h int) image.Rectangle {
 	return image.Rect(menuMarginX, 64, w-menuMarginX, h-64)
 }
 
-// pitchRow is the row pitch of full-width list pages; rows are 40 tall.
-const pitchRow = 46
-
-// rowRect returns the rect of full-width row i.
-func rowRect(content image.Rectangle, i int) image.Rectangle {
-	return image.Rect(content.Min.X, content.Min.Y+i*pitchRow, content.Max.X, content.Min.Y+i*pitchRow+40)
-}
-
-// drawEntry draws one main-page or Options-page entry: a pill that hugs its label, MinUI-style, instead of a bar spanning the screen.
-func (m *Menu) drawEntry(screen *ebiten.Image, content image.Rectangle, row, index int, it mainItem) {
-	r := image.Rect(content.Min.X, content.Min.Y+row*menuEntryPitch, content.Max.X, content.Min.Y+row*menuEntryPitch+40)
-	w := int(textWidth(it.label, textBody+2, weightSemiBold)) + 48
-	if it.value != "" {
-		w += int(textWidth(it.value, textSmall, weightRegular)) + 26
-	}
-	r.Max.X = min(r.Max.X, r.Min.X+max(w, 168))
-	drawRow(screen, r, RowOptions{
-		Label:       it.label,
-		Value:       it.value,
-		Stepper:     it.stepper,
-		Selected:    m.cursor == index,
-		Large:       true,
-		OnScrim:     true,
-		Destructive: it.id == mainItemQuitGame || it.id == mainItemPoweroff,
-	})
-}
-
-// drawEntryList renders a scrolling entry list on the full-screen shell.
-func (m *Menu) drawEntryList(screen *ebiten.Image, w, h int, items []mainItem) image.Rectangle {
-	content := m.drawScreen(screen, w, h)
-	start, maxRows := scrollWindow(m.cursor, content.Dy(), menuEntryPitch)
-	for i := start; i < start+min(maxRows, len(items)-start); i++ {
-		m.drawEntry(screen, content, i-start, i, items[i])
-	}
-	return content
-}
-
 func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
 	items := m.mainItems()
-	content := m.drawEntryList(screen, w, h, items)
+	content := m.drawScreen(screen, w, h)
+	m.list.Use(listPill, 0)
+	m.list.SetItems(mainUIItems(items))
+	m.list.Draw(screen, content)
 	// Save and Load carry the slot preview; every other entry leaves the right
 	// side of the screen to the game frame.
-	if m.inGame && m.cursor >= 0 && m.cursor < len(items) {
-		switch items[m.cursor].id {
+	if m.inGame && m.list.Cursor() >= 0 && m.list.Cursor() < len(items) {
+		switch items[m.list.Cursor()].id {
 		case mainItemSave:
 			m.drawSlotPreview(screen, content, true)
 		case mainItemLoad:
@@ -1818,7 +1895,10 @@ func (m *Menu) drawMain(screen *ebiten.Image, w, h int) {
 }
 
 func (m *Menu) drawOptions(screen *ebiten.Image, w, h int) {
-	m.drawEntryList(screen, w, h, m.optionsItems())
+	content := m.drawScreen(screen, w, h)
+	m.list.Use(listPill, 0)
+	m.list.SetItems(mainUIItems(m.optionsItems()))
+	m.list.Draw(screen, content)
 }
 
 // drawSlotPreview paints the focused save-state slot beside the menu: thumbnail (or an empty-slot plaque), caption and slot dots.
@@ -1866,41 +1946,9 @@ func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	st := m.wifi.State()
-
-	toggleVal := "Off"
-	if st.Powered {
-		toggleVal = "On"
-	}
-	if st.Scanning {
-		toggleVal = "On (Scanning...)"
-	}
-	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Wi-Fi", Value: toggleVal, Selected: m.cursor == 0, OnScrim: true})
-
-	if !st.Powered {
-		return
-	}
-	start, maxRows := scrollWindow(m.cursor-1, content.Dy()-pitchRow, pitchRow)
-	for i := start; i < len(st.Networks) && i-start < maxRows; i++ {
-		n := st.Networks[i]
-		var icons []IconName
-		if n.Type != "open" {
-			icons = append(icons, IconKey)
-		}
-		icons = append(icons, signalIcon(n.Signal))
-		right := ""
-		switch {
-		case st.ConnectingPath == n.Path:
-			right = "Connecting..."
-		case n.Connected:
-			right = "Connected"
-		case n.Known:
-			right = "Saved"
-		}
-		drawRow(screen, rowRect(content, 1+i-start), RowOptions{
-			Label: n.SSID, Value: right, ValueIcons: icons, Selected: m.cursor == i+1, OnScrim: true,
-		})
-	}
+	m.list.Use(listRow, 1)
+	m.list.SetItems(m.wifiItems(m.wifi.State()))
+	m.list.Draw(screen, content)
 }
 
 func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
@@ -1910,36 +1958,9 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	st := m.bt.State()
-
-	toggleVal := "Off"
-	if st.Powered {
-		toggleVal = "On"
-		if st.Discovering {
-			toggleVal = "On (Scanning...)"
-		}
-	}
-	drawRow(screen, rowRect(content, 0), RowOptions{Label: "Bluetooth", Value: toggleVal, Selected: m.cursor == 0, OnScrim: true})
-
-	if !st.Powered {
-		return
-	}
-	start, maxRows := scrollWindow(m.cursor-1, content.Dy()-pitchRow, pitchRow)
-	for i := start; i < len(st.Devices) && i-start < maxRows; i++ {
-		d := st.Devices[i]
-		right := d.Kind.String()
-		switch {
-		case d.Connecting:
-			right = "Connecting..."
-		case d.Connected:
-			right = d.Kind.String() + " | Connected"
-		case d.Paired:
-			right = d.Kind.String() + " | Paired"
-		}
-		drawRow(screen, rowRect(content, 1+i-start), RowOptions{
-			Label: d.Name, Value: right, Selected: m.cursor == i+1, OnScrim: true,
-		})
-	}
+	m.list.Use(listRow, 1)
+	m.list.SetItems(m.btItems(m.bt.State()))
+	m.list.Draw(screen, content)
 }
 
 func (m *Menu) drawOSK(screen *ebiten.Image, w, h int) {
@@ -1984,7 +2005,7 @@ func (m *Menu) drawUpdateConfirm(screen *ebiten.Image) {
 		Title:    "System Update",
 		Body:     msg,
 		Actions:  []string{"Install & Reboot", "Cancel"},
-		Selected: m.cursor,
+		Selected: m.updCursor,
 	}
 	d.draw(screen)
 }
@@ -2044,26 +2065,18 @@ func (m *Menu) drawChoicePage(screen *ebiten.Image, w, h int, items []CoreOption
 	}
 	help := image.Rect(content.Min.X, content.Max.Y-46, content.Max.X, content.Max.Y)
 	list := image.Rect(content.Min.X, content.Min.Y, content.Max.X, help.Min.Y-8)
-	start, maxRows := scrollWindow(m.cursor, list.Dy(), pitchRow)
-	for i := start; i < len(items) && i-start < maxRows; i++ {
-		opt := items[i]
-		value := choiceLabel(opt, opt.Value)
-		if opt.Value != opt.Default {
-			value += " *"
-		}
-		drawRow(screen, image.Rect(list.Min.X, list.Min.Y+(i-start)*pitchRow, list.Max.X, list.Min.Y+(i-start)*pitchRow+40), RowOptions{
-			Label: opt.Label, Value: value, Selected: m.cursor == i, OnScrim: true,
-		})
-	}
+	m.list.Use(listRow, 0)
+	m.list.SetItems(coreOptionItems(items))
+	m.list.Draw(screen, list)
 	m.drawOptionHelp(screen, help, items, shownAt)
 }
 
 // drawOptionHelp shows the focused option's description in the band below the list, scrolling a line at a time so long help strings can be read without leaving the page.
 func (m *Menu) drawOptionHelp(screen *ebiten.Image, r image.Rectangle, items []CoreOption, shownAt time.Time) {
-	if m.cursor < 0 || m.cursor >= len(items) {
+	if m.list.Cursor() < 0 || m.list.Cursor() >= len(items) {
 		return
 	}
-	desc := items[m.cursor].Description
+	desc := items[m.list.Cursor()].Description
 	if desc == "" || r.Dy() < 16 {
 		return
 	}

@@ -211,7 +211,7 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	m.upd.pending = &Update{Available: true, Board: "h700", DownloadURL: srv.URL, AssetSize: 1}
 	m.upd.mu.Unlock()
 	m.page = menuPageUpdateConfirm
-	m.cursor = 0
+	m.list.cursor = 0
 
 	// A on "Install & Reboot" switches to the dedicated progress screen.
 	if act := m.updateConfirm(1 << DeviceIDJoypadA); act != MenuActionNone {

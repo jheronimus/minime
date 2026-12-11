@@ -5,7 +5,7 @@ import "testing"
 func TestMenuKeyTesterLauncherOnly(t *testing.T) {
 	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.Open(false, "")
-	m.cursor = 4 // Key Tester
+	m.list.cursor = 4 // Key Tester
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageKeyTest {
 		t.Fatalf("expected key tester page, page=%v act=%v", m.page, act)
 	}

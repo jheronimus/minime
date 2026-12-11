@@ -445,7 +445,7 @@ func TestGameOptionsRescrapeBackToMenu(t *testing.T) {
 	o.scraper = scraper
 	defer func() { _ = scraper.Close() }()
 
-	o.cursor = 2 // Rescrape row
+	o.list.cursor = 2 // Rescrape row
 	o.update(b, 1<<DeviceIDJoypadA)
 	o.kb.open("Custom query")
 	o.update(b, 1<<DeviceIDJoypadStart)
@@ -489,7 +489,7 @@ func TestGameOptionsDelete(t *testing.T) {
 	b.opts = o
 
 	// Enter Delete and answer Cancel: nothing is removed.
-	o.cursor = len(o.menuRows()) - 1
+	o.list.cursor = len(o.menuRows()) - 1
 	o.update(b, 1<<DeviceIDJoypadA)
 	if o.page != goDelete {
 		t.Fatalf("page = %v, want goDelete", o.page)
@@ -505,7 +505,7 @@ func TestGameOptionsDelete(t *testing.T) {
 
 	// Enter Delete and confirm.
 	o.update(b, 0) // release the cancel press
-	o.cursor = len(o.menuRows()) - 1
+	o.list.cursor = len(o.menuRows()) - 1
 	o.update(b, 1<<DeviceIDJoypadA)
 	o.update(b, 0)
 	o.confirm.Selected = 1
