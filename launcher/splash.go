@@ -192,8 +192,7 @@ func drmIoctl(fd uintptr, req uintptr, arg unsafe.Pointer) error {
 	for {
 		// IoctlSetInt forwards its argument verbatim to ioctl(2), so giving it
 		// the pointer's bit pattern hands the kernel the struct pointer the DRM
-		// ioctl expects. Unlike unix.Syscall(SYS_IOCTL), this wrapper is not
-		// deprecated on darwin, where the DRM path compiles but never runs.
+		// ioctl expects.
 		err := unix.IoctlSetInt(int(fd), uint(req), int(uintptr(arg)))
 		if err == unix.EINTR || err == unix.EAGAIN {
 			continue
@@ -1514,7 +1513,7 @@ func runSceneDisplay(d directDisplay, frame *image.RGBA, quit <-chan struct{}, p
 // initialize on the main goroutine at the same time. The shared splash clock
 // keeps the animation and chime in step across the handoff.
 func runFramebufferSplash(s *splashState, stop <-chan struct{}) {
-	if runtime.GOOS != "linux" || s == nil {
+	if s == nil {
 		return
 	}
 	fb, err := openFramebufferConsole()
@@ -1564,12 +1563,6 @@ func runFramebufferSplash(s *splashState, stop <-chan struct{}) {
 // animation and its chime stay in sync; powering up the codec costs about a
 // second on these SoCs, and it used to run before the screen was lit.
 func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), fifoPath string, bgInit func()) bool {
-	if runtime.GOOS != "linux" {
-		if bgInit != nil {
-			bgInit()
-		}
-		return false
-	}
 	bootProfile("drm.open.begin")
 	disp, err := openDRMDumbDisplay()
 	if err != nil {
@@ -1739,9 +1732,6 @@ func runStatusScreen(fifo string) int {
 // panel driver can probe slightly after /init starts, so the first attempt is
 // retried for a moment instead of letting the screen silently fall through.
 func openInitramfsDisplay() (*drmDumbDisplay, error) {
-	if runtime.GOOS != "linux" {
-		return nil, errors.New("no DRM on this platform")
-	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		disp, err := openDRMDumbDisplay()

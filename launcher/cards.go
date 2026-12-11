@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,7 +86,7 @@ type CardManager struct {
 	lastProbe time.Time
 	probing   atomic.Bool
 
-	// Slot watch loop and its consumers, wired by main before Watch starts:
+	// Slot loop and its consumers, wired by main before Watch starts:
 	// notify words the mount/removal toasts, onChange runs main's reactions on
 	// the UI goroutine, polling suspends probing while a game or splash owns
 	// the slot.
@@ -117,13 +116,10 @@ func (m *CardManager) SetPolling(on bool) { m.polling.Store(on) }
 
 // Watch polls the second slot once a second, words the mount/removal toasts and reports transitions to onChange. The first tick surfaces a card that was already mounted at boot, so the launcher offers its settings replica and shows the library without waiting for a hotplug event.
 func (m *CardManager) Watch() {
-	if runtime.GOOS != "linux" {
-		return
-	}
-	m.wg.Go(m.watchLoop)
+	m.wg.Go(m.loop)
 }
 
-func (m *CardManager) watchLoop() {
+func (m *CardManager) loop() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	primed := false
@@ -160,7 +156,7 @@ func (m *CardManager) watchLoop() {
 	}
 }
 
-// Close stops the slot watch loop. Safe to call more than once.
+// Close stops the slot loop. Safe to call more than once.
 func (m *CardManager) Close() error {
 	m.closeOnce.Do(func() { close(m.stopCh) })
 	m.wg.Wait()
@@ -225,9 +221,6 @@ func (m *CardManager) ProbeAsync() {
 
 // Probe re-reads the second slot and reports whether anything changed. It only stats block devices unless a card actually appeared or disappeared, so it is cheap enough for the update loop.
 func (m *CardManager) Probe() bool {
-	if runtime.GOOS != "linux" {
-		return false
-	}
 	m.op.Lock()
 	defer m.op.Unlock()
 	if time.Since(m.lastProbe) < 2*time.Second {
@@ -472,103 +465,4 @@ func unmountDir(path string) {
 	if err := exec.Command("umount", path).Run(); err != nil {
 		_ = exec.Command("umount", "-l", path).Run()
 	}
-}
-
-// --- Card dialogs ---
-//
-// The slot watch loop reports data-card transitions; the card layer answers
-// them with the format and settings-replica dialogs below. The dialog
-// primitive itself lives in ui.go.
-
-// raiseFormatPrompt offers to prepare an unusable card. Formatting erases the card, so it always takes an explicit yes.
-func (a *app) raiseFormatPrompt() {
-	a.cardPrompted = true
-	a.dialog = &dialog{
-		Title:   "Card in Slot 2 Is Not FAT32",
-		Body:    "Format it as a Minime data card?\nEverything on it will be erased.",
-		Actions: []string{"Format", "Cancel"},
-		onAnswer: func(choice int) {
-			if choice != 0 {
-				return
-			}
-			if err := a.cards.FormatPending(); err != nil {
-				a.browser.SetStatus("Format failed: " + err.Error())
-				return
-			}
-			a.browser.SetRoots(a.cards.RomDirs())
-			if data, ok := a.cards.DataCard(); ok {
-				if _, err := SyncSettings(a.cards.System(), data, nil); err != nil {
-					a.browser.SetStatus("Settings: " + err.Error())
-				}
-			}
-			a.settingsChecked = true
-			a.browser.SetStatus("Data card ready")
-		},
-	}
-}
-
-// checkSettingsReplica reconciles the boot card's live settings with the data card's mirror. It runs once per card change, on its own goroutine: the adoption prompt blocks until the user has answered.
-func (a *app) checkSettingsReplica() {
-	if a.settingsChecked {
-		return
-	}
-	data, ok := a.cards.DataCard()
-	if !ok {
-		return
-	}
-	a.settingsChecked = true
-	go func() {
-		adopted, err := SyncSettings(a.cards.System(), data, a.promptSettingsSync)
-		if err != nil {
-			a.onMain(func() { a.browser.SetStatus("Settings: " + err.Error()) })
-			return
-		}
-		if adopted {
-			a.onMain(a.confirmSettingsAdoption)
-		}
-	}()
-}
-
-// promptSettingsSync asks whether to adopt the data card's settings. It blocks until the user has answered, so it runs on the sync goroutine.
-func (a *app) promptSettingsSync(d SyncDecision) bool {
-	answer := make(chan int, 1)
-	a.onMain(func() {
-		a.cardPrompted = true
-		a.dialog = &dialog{
-			Title:    d.Title,
-			Body:     d.Body,
-			Actions:  []string{"Apply", "Keep This Card's"},
-			onAnswer: func(choice int) { answer <- choice },
-		}
-	})
-	return <-answer == 0
-}
-
-// confirmSettingsAdoption offers a reboot after the data card's settings were applied: they only take effect on a fresh boot.
-func (a *app) confirmSettingsAdoption() {
-	a.dialog = &dialog{
-		Title:   "Settings Applied",
-		Body:    "Reboot the device to take effect?",
-		Actions: []string{"Reboot", "Later"},
-		onAnswer: func(choice int) {
-			if choice == 0 {
-				a.requestRestart()
-			}
-		},
-	}
-}
-
-// applyCardChange refreshes the browser library and per-card save layout after the second slot changes.
-func (a *app) applyCardChange() {
-	if a.cards == nil {
-		return
-	}
-	if a.browser != nil {
-		a.browser.SetRoots(a.cards.RomDirs())
-	}
-	for _, card := range a.cards.Cards() {
-		migrateSavestateLayout(card.SaveDir())
-	}
-	a.cardPrompted = false
-	a.settingsChecked = false
 }

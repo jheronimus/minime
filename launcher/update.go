@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -75,7 +74,7 @@ func DetectBoard(rootDir string) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("cannot detect board (os=%s)", runtime.GOOS)
+	return "", errors.New("cannot detect board")
 }
 
 // CheckUpdates queries the GitHub testing release to see if a newer build exists.

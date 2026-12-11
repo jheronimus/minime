@@ -331,45 +331,6 @@ func TestMenuChordsNeverOpenMenu(t *testing.T) {
 	}
 }
 
-// TestDesktopShortcutChords exercises the desktop mask transition path the same way Poll feeds it, including Menu pressed last.
-func TestDesktopShortcutChords(t *testing.T) {
-	const (
-		menu = 1 << ActionMenu
-		r1   = 1 << DeviceIDJoypadR
-		r2   = 1 << DeviceIDJoypadR2
-	)
-	tests := []struct {
-		name  string
-		masks []uint32
-		want  []ShortcutAction
-	}{
-		{"menu alone", []uint32{menu, 0}, []ShortcutAction{ShortcutMenu}},
-		{"R1 held then menu", []uint32{r1, r1 | menu, r1, 0}, nil},
-		{"menu then R1", []uint32{menu, menu | r1, 0, 0}, nil},
-		{"menu then R2 saves", []uint32{menu, menu | r2, menu, 0}, []ShortcutAction{ShortcutSaveState}},
-		{"R2 held then menu fires nothing", []uint32{r2, r2 | menu, r2, 0}, nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			input := NewInputService(nil)
-			defer func() { _ = input.Close() }()
-			var prev uint32
-			for _, raw := range tt.masks {
-				prev = input.pollMask(prev, raw)
-			}
-			got := drainShortcuts(input)
-			if len(got) != len(tt.want) {
-				t.Fatalf("got %v, want %v", got, tt.want)
-			}
-			for i := range got {
-				if got[i] != tt.want[i] {
-					t.Fatalf("got %v, want %v", got, tt.want)
-				}
-			}
-		})
-	}
-}
-
 func TestVolumeRepeat(t *testing.T) {
 	input := NewInputService(nil)
 	defer func() { _ = input.Close() }()

@@ -45,13 +45,6 @@ tasks:
       - rm -rf '{{.TASKFILE_DIR}}/releases'
       - rm -rf '{{.TASKFILE_DIR}}/out/{{.BOARD}}'
 
-  simulate:
-    desc: Rebuild native binary and launch simulator
-    cmds:
-      - mkdir -p build
-      - go build -o build/minime ./launcher
-      - ./build/minime
-
   deploy:
     desc: Fetch image from testing release, flash to SD card, and configure Wi-Fi (reads deploy.cfg)
     silent: true
@@ -170,13 +163,9 @@ tasks:
     desc: Validate Go and shell code (formatting, vet, tests, linters, shellcheck, board checks)
     cmds:
       - test -z "$(gofmt -s -l launcher)" || (echo "Unformatted Go files:" && gofmt -s -l launcher && exit 1)
-      - GOOS=darwin GOARCH=arm64 go vet ./launcher
       - GOOS=linux GOARCH=arm64 go vet ./launcher
-      - GOOS=darwin GOARCH=arm64 deadcode ./launcher
       - GOOS=linux GOARCH=arm64 deadcode ./launcher
-      - GOOS=darwin GOARCH=arm64 golangci-lint run --config .golangci.yml ./launcher
       - GOOS=linux GOARCH=arm64 golangci-lint run --config .golangci.yml ./launcher
-      - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./launcher
       - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./launcher
       - go test -race -v ./launcher
       - ./scripts/check-boards.sh

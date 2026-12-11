@@ -26,8 +26,8 @@ import (
 	"github.com/srwiley/rasterx"
 )
 
-// Default window size used when the display cannot be probed (desktop,
-// simulator) and no game session overrides the layout.
+// Default window size used when the display cannot be probed and no game
+// session overrides the layout.
 const (
 	defaultWidth  = 640
 	defaultHeight = 480

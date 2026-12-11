@@ -11,7 +11,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -569,14 +568,6 @@ func (s *GameSession) ResumeAudio() {
 	}
 }
 
-// SetOutputVolume scales the desktop player's volume to the platform mixer level. Handhelds own volume in the ALSA mixer and keep the player at unity gain, so this is a no-op on Linux.
-func (s *GameSession) SetOutputVolume(percent int) {
-	if runtime.GOOS == "linux" || s.audioPlayer == nil {
-		return
-	}
-	s.audioPlayer.SetVolume(float64(percent) / 100.0)
-}
-
 // suspendPlayback pauses the player and drops buffered samples so a held fast-forward/rewind never plays stale sound.
 func (s *GameSession) suspendPlayback() {
 	s.PauseAudio()
@@ -779,9 +770,6 @@ func (s *GameSession) SwapDisk(index int) error {
 func (s *GameSession) Update() error {
 	if s.prof.enabled && s.audioBuf != nil {
 		s.prof.noteAudio(s.audioBuf.Fill())
-	}
-	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
-		return ebiten.Termination
 	}
 	return nil
 }

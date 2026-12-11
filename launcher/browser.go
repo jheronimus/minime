@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -182,11 +181,7 @@ var coreDir = "/usr/lib/libretro"
 
 // corePath returns the core's library file, or "" when it is not installed.
 func corePath(core string) string {
-	ext := ".so"
-	if runtime.GOOS == "darwin" {
-		ext = ".dylib"
-	}
-	p := filepath.Join(coreDir, core+ext)
+	p := filepath.Join(coreDir, core+".so")
 	if _, err := os.Stat(p); err != nil {
 		return ""
 	}

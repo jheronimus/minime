@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 )
@@ -251,12 +250,8 @@ func gameOptionsFixture(t *testing.T) (*Browser, *gameOptions, string) {
 	oldCoreDir := coreDir
 	coreDir = core
 	t.Cleanup(func() { coreDir = oldCoreDir })
-	coreExt := ".so"
-	if runtime.GOOS == "darwin" {
-		coreExt = ".dylib"
-	}
 	for _, name := range []string{"mgba_libretro", "gpsp_libretro"} {
-		mustWriteFile(t, filepath.Join(core, name+coreExt), "")
+		mustWriteFile(t, filepath.Join(core, name+".so"), "")
 	}
 
 	games, err := ScanROMs(filepath.Join(root, "roms"))

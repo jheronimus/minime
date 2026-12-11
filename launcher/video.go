@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -409,7 +408,7 @@ func (v *Video) pollHDMI() {
 			v.deps.Notify(NoticeOptions{Title: "HDMI Disconnected", Placement: noticeTopLeft})
 		}
 	}
-	if runtime.GOOS == "linux" && v.deps.Reexec != nil {
+	if v.deps.Reexec != nil {
 		v.deps.Reexec()
 	}
 }
@@ -444,9 +443,6 @@ func (v *Video) PanelSize() (int, int) {
 
 // probePanelMode reads the first connected DRM connector's preferred mode.
 func probePanelMode() (int, int) {
-	if runtime.GOOS != "linux" {
-		return 0, 0
-	}
 	drmDirs, err := filepath.Glob("/sys/class/drm/card*-*")
 	if err != nil {
 		return 0, 0
@@ -489,9 +485,6 @@ func detectHDMI() bool {
 
 // setInternalDPMS powers the internal panel off while HDMI is the display and back on afterwards, leaving the HDMI connector alone.
 func (v *Video) setInternalDPMS(on bool) {
-	if runtime.GOOS != "linux" {
-		return
-	}
 	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
 	value := "off\n"
 	if on {
@@ -512,9 +505,6 @@ func (v *Video) setInternalDPMS(on bool) {
 
 // prepareDisplayOutput makes Ebiten's GBM backend choose the TV when HDMI is present. Ebiten opens the first connected DRM connector, and the internal panel is always connector 0. This kernel exposes a writable connector status ("off"/"detect"), so the internal connector can be hidden from the backend without patching Ebiten. It is also called on the re-exec after a hotplug.
 func prepareDisplayOutput() {
-	if runtime.GOOS != "linux" {
-		return
-	}
 	hdmi := detectHDMI()
 	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
 	for _, path := range matches {
