@@ -621,7 +621,7 @@ func (m *Menu) mainItems() []MenuItem {
 		{id: menuItemWiFi, label: "Wi-Fi", value: m.wifiValue()},
 		{id: menuItemBluetooth, label: "Bluetooth", value: m.bluetoothValue()},
 		{id: menuItemAccounts, label: "Online Accounts", value: m.accountsValue()},
-		{id: menuItemInterface, label: "Interface", value: m.themeName(), stepper: true},
+		{id: menuItemInterface, label: "Interface"},
 		{id: menuItemKeyTest, label: "Key Tester"},
 		{action: menuActionCheckUpdate, label: "System Update", value: updateVal},
 		{action: menuActionPowerOff, label: "Power Off", destructive: true},
@@ -662,14 +662,11 @@ func (m *Menu) updateMain(pressed uint32) MenuResult {
 		if ev == listLeft {
 			dir = -1
 		}
-		switch {
-		case it.action == menuActionVolume:
+		switch it.action {
+		case menuActionVolume:
 			m.changeVolume(dir)
-		case it.action == menuActionSaveState, it.action == menuActionLoadState:
+		case menuActionSaveState, menuActionLoadState:
 			m.stepSlot(pressed, it.action == menuActionSaveState)
-		case it.id == menuItemInterface:
-			m.cycleInterface(dir)
-			m.sfx.PlayNav()
 		}
 	case pressed&(1<<DeviceIDJoypadX|1<<DeviceIDJoypadY) != 0 &&
 		(it.action == menuActionSaveState || it.action == menuActionLoadState):
