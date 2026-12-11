@@ -134,6 +134,16 @@ func preferRuntimeCache() {
 		return
 	}
 	_ = os.Setenv("XDG_CACHE_HOME", dir)
+
+	// Mesa's own shader cache ignores XDG_CACHE_HOME and defaults to a
+	// ~/.cache path; point it at /dev/shm explicitly. HW-render cores compile
+	// far more shaders than the UI does and overflow the 16 MB /run tmpfs,
+	// which forces constant recompiles. /dev/shm is equally RAM-backed with
+	// hundreds of MB free.
+	shaderDir := "/dev/shm/minime-shader-cache"
+	if err := os.MkdirAll(shaderDir, 0o700); err == nil {
+		_ = os.Setenv("MESA_SHADER_CACHE_DIR", shaderDir)
+	}
 }
 
 // bootSettings loads the persisted settings and applies the saved interface theme. It runs before anything that needs the theme or the user's volume.

@@ -1656,9 +1656,9 @@ func drawPageDots(dst *ebiten.Image, centerX, y, count, active int, onScrim bool
 }
 
 // drawFPSOverlay renders the debug FPS counter using the OSD notice primitive.
-func drawFPSOverlay(screen *ebiten.Image) {
+func drawFPSOverlay(screen *ebiten.Image, fps float64) {
 	drawToastNotice(screen, screen.Bounds().Dx(), screen.Bounds().Dy(), NoticeOptions{
-		Title:     fmt.Sprintf("FPS: %.1f", ebiten.ActualFPS()),
+		Title:     fmt.Sprintf("FPS: %.1f", fps),
 		Placement: noticeTopLeft,
 	})
 }

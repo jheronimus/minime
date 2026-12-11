@@ -879,7 +879,11 @@ func (a *app) drawOverlays(dst *ebiten.Image, browserBase, wrote bool, chrome St
 	}
 
 	if a.showFPS {
-		drawFPSOverlay(dst)
+		fps := ebiten.ActualFPS()
+		if a.session != nil {
+			fps = a.session.EmuFPS()
+		}
+		drawFPSOverlay(dst, fps)
 	}
 	if a.dialog != nil {
 		a.dialog.draw(dst)

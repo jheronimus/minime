@@ -178,6 +178,7 @@ type glFuncs struct {
 	texParameteri        func(target uint32, pname uint32, param int32)
 	deleteRenderbuffers  func(n int32, ids *uint32)
 	readPixels           func(x, y, w, h int32, format, typ uint32, pixels unsafe.Pointer)
+	getString            func(name uint32) *byte
 }
 
 // hwGL owns one EGL context, its pbuffer surface and the render-target FBO a
@@ -314,6 +315,8 @@ func newHWGL() (*hwGL, error) {
 	if err := g.loadGLFuncs(); err != nil {
 		return nil, err
 	}
+	fmt.Fprintf(os.Stderr, "hwgl: gles %d renderer=%q\n", glesVersion,
+		goString(g.gl.getString(0x1F01)))
 	return g, nil
 }
 
@@ -402,6 +405,7 @@ func (g *hwGL) loadGLFuncs() error {
 		{&gl.texParameteri, "glTexParameteri"},
 		{&gl.deleteRenderbuffers, "glDeleteRenderbuffers"},
 		{&gl.readPixels, "glReadPixels"},
+		{&gl.getString, "glGetString"},
 	} {
 		addr := g.glsym(s.name)
 		if addr == 0 {
@@ -528,6 +532,7 @@ func (g *hwGL) ensureFramebuffer() {
 	}
 	g.fbo, g.tex, g.depthRB, g.stencilRB = fbo, tex, depthRB, stencilRB
 	g.fboW, g.fboH = w, h
+	fmt.Fprintf(os.Stderr, "hwgl: framebuffer %dx%d\n", w, h)
 	if status := gl.checkFramebuffer(glFramebuffer); status != glFramebufferComplete {
 		fmt.Fprintf(os.Stderr, "hwgl: framebuffer incomplete (status 0x%x, gles %d) at %dx%d\n", status, g.glesVersion, w, h)
 		g.fboFailed = true
