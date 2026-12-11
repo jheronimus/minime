@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,6 +59,9 @@ type GameSession struct {
 	prof        *frameProfiler
 
 	fps       float64
+	emuFrames atomic.Int64 // retro_run frames since the last FPS sample
+	emuFPS    float64      // smoothed emulation rate for the FPS overlay
+	fpsSample time.Time    // last emuFPS sample; app goroutine only
 	saveDir   string
 	tempDir   string
 	system    string // roms/ folder name
@@ -135,6 +139,14 @@ func (s *GameSession) snapshot() Frame {
 
 // NewGameSession loads the core and ROM, binding all subsystems for execution.
 func NewGameSession(cfg SessionConfig) (*GameSession, error) {
+	// A HW core's EGL context is current on an OS thread, and Go goroutines
+	// migrate between threads: without pinning, retro_load_game could bind the
+	// context on one thread while release() below runs on another, leaving it
+	// stranded (the emulation thread then sees EGL_BAD_ACCESS and renders
+	// nothing). Pin this goroutine for the whole load.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	core, err := Load(cfg.CorePath)
 	if err != nil {
 		return nil, fmt.Errorf("load core %s: %w", cfg.CorePath, err)
@@ -586,6 +598,10 @@ func (s *GameSession) stopCore() {
 
 // coreLoop runs the core on its own clock. The presenter samples the newest completed frame, so a frame that overruns its period costs one repeated picture instead of a stall of the whole pipeline.
 func (s *GameSession) coreLoop(stop <-chan struct{}) {
+	// The EGL context must stay current on one OS thread for the whole run;
+	// goroutine migration would silently drop every GL call the core makes.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	// A HW core needs its EGL context current for the whole run; it was
 	// released after retro_load_game so this goroutine can acquire it.
 	if s.hw != nil {
@@ -603,10 +619,9 @@ func (s *GameSession) coreLoop(stop <-chan struct{}) {
 
 	next := time.Now()
 	for {
-		s.prof.updates++
-		s.prof.tick()
+		s.prof.emuIters++
 		s.frame.Tick()
-		s.prof.frames++
+		s.emuFrames.Add(1)
 		s.prof.report()
 
 		period := time.Duration(float64(time.Second) / s.frame.Rate())
@@ -868,8 +883,35 @@ func (s *GameSession) Update() error {
 	if s.prof.enabled && s.audioBuf != nil {
 		s.prof.noteAudio(s.audioBuf.Fill())
 	}
+	s.sampleEmuFPS()
 	return nil
 }
+
+// sampleEmuFPS folds the emulation goroutine's frame count into a smoothed
+// rate for the FPS overlay. Update and Draw share the Ebiten goroutine, so
+// the sampled value needs no synchronization.
+func (s *GameSession) sampleEmuFPS() {
+	now := time.Now()
+	if s.fpsSample.IsZero() {
+		s.fpsSample = now
+		return
+	}
+	dt := now.Sub(s.fpsSample).Seconds()
+	s.fpsSample = now
+	frames := s.emuFrames.Swap(0)
+	if dt <= 0 {
+		return
+	}
+	inst := float64(frames) / dt
+	if s.emuFPS == 0 {
+		s.emuFPS = inst
+	} else {
+		s.emuFPS = s.emuFPS*0.9 + inst*0.1
+	}
+}
+
+// EmuFPS returns the measured emulation rate in frames per second.
+func (s *GameSession) EmuFPS() float64 { return s.emuFPS }
 
 // Profiling A/B switches: audioSinkEnabled is false under MINIME_NOAUDIO, so core
 // samples never reach the audio device, and presentEnabled is false under
@@ -925,6 +967,10 @@ func (s *GameSession) Close() error {
 	if s.effects != nil {
 		s.effects.Close()
 	}
+	// GL teardown must stay on one OS thread: the context is re-acquired here
+	// and every glDelete/glDestroy call below depends on it remaining current.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if s.hw != nil {
 		// The core's GL teardown must run while its context is still valid,
 		// before unload/deinit; the EGL objects go away after deinit.

@@ -52,6 +52,11 @@ type frameProfiler struct {
 	frames  int64
 	started time.Time
 
+	// emuIters counts emulation-loop iterations (one per retro_run) so emu-side
+	// stages average per emulated frame, not per app frame: the two clocks
+	// diverge whenever the core cannot keep up.
+	emuIters int64
+
 	// updates and draws count the calls the engine makes per second, so the
 	// reported fps/tps can be checked against the actual frame structure.
 	// presents counts frames that wrote to the screen (and so reach the display);
@@ -234,6 +239,13 @@ func (p *frameProfiler) report() {
 	per := func(s stage) float64 {
 		return float64(s.total.Microseconds()) / 1000 / frames
 	}
+	emuFrames := float64(p.emuIters)
+	perEmu := func(s stage) float64 {
+		if emuFrames == 0 {
+			return 0
+		}
+		return float64(s.total.Microseconds()) / 1000 / emuFrames
+	}
 
 	scene := "-"
 	if v := p.scene.Load(); v != nil {
@@ -271,14 +283,15 @@ func (p *frameProfiler) report() {
 	type named struct {
 		name string
 		s    stage
+		emu  bool // stage runs on the emulation goroutine; divide by emuIters
 	}
 	top := []named{
-		{"keys", p.hotkeys}, {"dispatch", p.dispatch}, {"ui", p.ui},
-		{"base", p.base}, {"ovl", p.overlays},
-		{"core", p.core}, {"convert", p.convert}, {"audio", p.audio},
-		{"input", p.input}, {"capture", p.capture}, {"size", p.size},
-		{"upload", p.upload}, {"present", p.present}, {"env", p.env},
-		{"tick", p.tickSpan},
+		{"keys", p.hotkeys, false}, {"dispatch", p.dispatch, false}, {"ui", p.ui, false},
+		{"base", p.base, false}, {"ovl", p.overlays, false},
+		{"core", p.core, true}, {"convert", p.convert, true}, {"audio", p.audio, true},
+		{"input", p.input, true}, {"capture", p.capture, true}, {"size", p.size, true},
+		{"env", p.env, true},
+		{"upload", p.upload, false}, {"present", p.present, false}, {"tick", p.tickSpan, false},
 	}
 	slices.SortFunc(top, func(a, b named) int { return cmp.Compare(b.s.total, a.s.total) })
 	var work strings.Builder
@@ -287,7 +300,11 @@ func (p *frameProfiler) report() {
 		if e.s.calls == 0 || shown == 6 {
 			break
 		}
-		fmt.Fprintf(&work, " %s=%.2fms", e.name, per(e.s))
+		v := per(e.s)
+		if e.emu {
+			v = perEmu(e.s)
+		}
+		fmt.Fprintf(&work, " %s=%.2fms", e.name, v)
 		shown++
 	}
 	if shown == 0 {
@@ -316,6 +333,7 @@ func (p *frameProfiler) report() {
 
 	p.hotkeys, p.dispatch, p.ui, p.base, p.overlays = stage{}, stage{}, stage{}, stage{}, stage{}
 	p.update, p.tickSpan, p.size, p.env = stage{}, stage{}, stage{}, stage{}
+	p.emuIters = 0
 	p.draw = stage{}
 	p.period = stage{}
 	p.core, p.convert, p.audio, p.capture, p.upload, p.present, p.input = stage{}, stage{}, stage{}, stage{}, stage{}, stage{}, stage{}
