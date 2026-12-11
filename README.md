@@ -8,7 +8,7 @@ A frontend for retro handhelds written in Go/ebiten inspired by "mini" consoles 
 
 ### The base image is very small and simple.  
   
-Minimē built using [Alpine Linux](https://www.alpinelinux.org/) with kernel and uboot patches imported from [Rocknix]()https://rocknix.org/. Full rebuild takes under 40 minutes, most rebuilds take less than 3 minutes. The downside is that it uses the musl libc library. So it probably will never support Portmaster or closed source emulators like Drastic or Pico-8. SeedlessDS may be integrated later.  
+Minimē built using [Alpine Linux](https://www.alpinelinux.org/) with kernel and uboot patches imported from [Rocknix](https://rocknix.org/). Full rebuild takes under 40 minutes, most rebuilds take less than 3 minutes. The downside is that it uses the musl libc library. So it probably will never support Portmaster or closed source emulators like Drastic or Pico-8. SeedlessDS may be integrated later.  
   
 It's a single FAT32 partition that holds a small compressed system image. This ensures very small (<200 MB) updates and maximum space for user roms.
   
