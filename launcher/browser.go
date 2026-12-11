@@ -24,9 +24,9 @@ import (
 
 // Systems lists all supported system folder names under roms/.
 var Systems = []string{
-	"32x", "arcade", "dc", "fc", "gb", "gba", "gbc", "gg", "lynx",
-	"md", "mdcd", "n64", "nds", "ngp", "pce", "pcecd", "psp", "psx",
-	"sfc", "sgfx", "sms", "ss", "ws",
+	"32x", "arcade", "fc", "gb", "gba", "gbc", "gg", "lynx",
+	"md", "mdcd", "ngp", "pce", "pcecd", "psx",
+	"sfc", "sgfx", "sms", "ws",
 }
 
 // systemCoreChoices lists the libretro cores that can run a system's games,
@@ -35,7 +35,6 @@ var Systems = []string{
 var systemCoreChoices = map[string][]string{
 	"32x":    {"picodrive_libretro"},
 	"arcade": {"fbneo_libretro"},
-	"dc":     {"flycast_libretro"},
 	"fc":     {"fceumm_libretro", "nestopia_libretro"},
 	"gb":     {"gambatte_libretro", "mgba_libretro", "sameboy_libretro"},
 	"gbc":    {"gambatte_libretro", "mgba_libretro", "sameboy_libretro"},
@@ -44,17 +43,13 @@ var systemCoreChoices = map[string][]string{
 	"lynx":   {"handy_libretro"},
 	"md":     {"picodrive_libretro", "genesis_plus_gx_libretro"},
 	"mdcd":   {"picodrive_libretro", "genesis_plus_gx_libretro"},
-	"n64":    {"mupen64plus_next_libretro"},
-	"nds":    {"melonds_libretro"},
 	"ngp":    {"mednafen_ngp_libretro"},
 	"pce":    {"mednafen_pce_fast_libretro", "beetle_pce_libretro"},
 	"pcecd":  {"mednafen_pce_fast_libretro", "beetle_pce_libretro"},
-	"psp":    {"ppsspp_libretro"},
 	"psx":    {"pcsx_rearmed_libretro", "mednafen_psx_libretro"},
 	"sfc":    {"snes9x_libretro", "snes9x2010_libretro"},
 	"sgfx":   {"mednafen_supergrafx_libretro"},
 	"sms":    {"picodrive_libretro", "genesis_plus_gx_libretro"},
-	"ss":     {"yabause_libretro"},
 	"ws":     {"mednafen_wswan_libretro"},
 }
 
