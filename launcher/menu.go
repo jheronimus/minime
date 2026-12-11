@@ -75,7 +75,8 @@ const (
 )
 
 // menuItemID names a row on pages that dispatch by identity rather than row
-// position: the main page's destinations and the account fields.
+// position: the main page's destinations, the Interface page's Key Tester and
+// the account fields.
 type menuItemID int
 
 const (
@@ -585,8 +586,6 @@ func (m *Menu) openPage(id menuItemID) MenuResult {
 		m.enterAccounts()
 	case menuItemInterface:
 		m.enterPage(menuPageInterface)
-	case menuItemKeyTest:
-		m.enterKeyTest()
 	}
 	return MenuResultNone
 }
@@ -622,7 +621,6 @@ func (m *Menu) mainItems() []MenuItem {
 		{id: menuItemBluetooth, label: "Bluetooth", value: m.bluetoothValue()},
 		{id: menuItemAccounts, label: "Online Accounts", value: m.accountsValue()},
 		{id: menuItemInterface, label: "Interface"},
-		{id: menuItemKeyTest, label: "Key Tester"},
 		{action: menuActionCheckUpdate, label: "System Update", value: updateVal},
 		{action: menuActionPowerOff, label: "Power Off", destructive: true},
 	}
@@ -1077,6 +1075,7 @@ func (m *Menu) interfaceItems() []MenuItem {
 	return []MenuItem{
 		{action: menuActionCycleTheme, label: "Theme", value: m.themeName(), stepper: true},
 		{action: menuActionToggleSounds, label: "Interface Sounds", value: soundsVal, stepper: true},
+		{id: menuItemKeyTest, label: "Key Tester"},
 	}
 }
 
@@ -1092,25 +1091,30 @@ func (m *Menu) updateInterface(pressed uint32) MenuResult {
 		m.sfx.PlayNav()
 	}
 
+	// Key Tester opens from this page but is launcher-only, so it carries an id
+	// instead of an action and the row switch checks it first.
 	it := page.focused()
 	switch ev {
 	case listLeft, listRight:
-		if it.action == menuActionCycleTheme {
-			dir := 1
-			if ev == listLeft {
-				dir = -1
-			}
+		dir := 1
+		if ev == listLeft {
+			dir = -1
+		}
+		switch it.action {
+		case menuActionCycleTheme:
 			m.cycleInterface(dir)
 			m.sfx.PlayNav()
-		} else {
+		case menuActionToggleSounds:
 			m.toggleInterfaceSounds()
 		}
 	case listConfirm:
-		switch it.action {
-		case menuActionCycleTheme:
+		switch {
+		case it.id == menuItemKeyTest:
+			m.enterKeyTest()
+		case it.action == menuActionCycleTheme:
 			m.cycleInterface(1)
 			m.sfx.PlayNav()
-		case menuActionToggleSounds:
+		case it.action == menuActionToggleSounds:
 			m.toggleInterfaceSounds()
 		}
 	}
@@ -2097,7 +2101,11 @@ func (m *Menu) footerHints() []barItem {
 	case menuPageBT:
 		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "X", Text: "Unpair"}, {Badge: "B", Text: "Back"}}
 	case menuPageInterface:
-		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}, {Badge: "◀▶", Text: "Toggle"}}
+		hints := []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
+		if m.cur().focused().stepper {
+			hints = append(hints, barItem{Badge: "◀▶", Text: "Toggle"})
+		}
+		return hints
 	case menuPageKeyTest:
 		return []barItem{{Badge: "START+SELECT", Text: "Quit"}}
 	case menuPageOptions:
