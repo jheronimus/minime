@@ -405,20 +405,9 @@ func (g *uiGrid) Update(pressed uint32, n int) (prev int, nav bool) {
 
 // --- List ---
 
-// uiItem is one row of a uiList. Rendering comes entirely from these fields
-// through drawRow; there are no per-item callbacks — the host maps the
-// returned event plus the focused item to domain actions.
-type uiItem struct {
-	Label       string
-	Icon        IconName   // leading glyph before the label
-	Value       string     // right-aligned secondary text
-	ValueIcons  []IconName // glyphs between Value and the right edge, keyed first
-	Stepper     bool       // ‹ value › around Value
-	Chevron     bool       // value › — the row leads somewhere
-	Checked     *bool      // radio state drawn before the label
-	Destructive bool       // accent label (Quit, Delete)
-	Disabled    bool
-}
+// A uiList holds MenuItems (menu.go): rendering comes entirely from the row's
+// display fields through drawRow. There are no per-item callbacks — the host
+// maps the returned event plus the focused row to domain actions.
 
 // listLayout selects the row presentation.
 type listLayout uint8
@@ -464,7 +453,7 @@ const (
 // items each frame and routes events; B and page-modal input stay with the
 // host, checked before Update is called.
 type uiList struct {
-	items  []uiItem
+	items  []MenuItem
 	cursor int
 	layout listLayout
 	fixed  int // leading rows pinned above the scroll window (e.g. a toggle row)
@@ -477,7 +466,7 @@ func (l *uiList) Use(layout listLayout, fixed int) {
 }
 
 // SetItems swaps the row set and clamps the cursor into range.
-func (l *uiList) SetItems(items []uiItem) {
+func (l *uiList) SetItems(items []MenuItem) {
 	l.items = items
 	l.cursor = min(l.cursor, max(0, len(items)-1))
 }
@@ -557,18 +546,18 @@ func (l *uiList) drawRow(dst *ebiten.Image, r image.Rectangle, i int) {
 	}
 }
 
-// rowOptions maps a uiItem to RowOptions for the full-width layouts.
+// rowOptions maps a MenuItem to RowOptions for the full-width layouts.
 func (l *uiList) rowOptions(i int, onScrim bool) RowOptions {
 	it := l.items[i]
 	return RowOptions{
-		Label:       it.Label,
-		Icon:        it.Icon,
-		Value:       it.Value,
-		ValueIcons:  it.ValueIcons,
-		Stepper:     it.Stepper,
-		Chevron:     it.Chevron,
-		Checked:     it.Checked,
-		Destructive: it.Destructive,
+		Label:       it.label,
+		Icon:        it.icon,
+		Value:       it.value,
+		ValueIcons:  it.valueIcons,
+		Stepper:     it.stepper,
+		Chevron:     it.chevron,
+		Checked:     it.checked,
+		Destructive: it.destructive,
 		Selected:    i == l.cursor,
 		OnScrim:     onScrim,
 	}
@@ -578,9 +567,9 @@ func (l *uiList) rowOptions(i int, onScrim bool) RowOptions {
 // width follows the label (and value) text, minimum 168px.
 func (l *uiList) drawPillRow(dst *ebiten.Image, r image.Rectangle, i int) {
 	it := l.items[i]
-	w := int(textWidth(it.Label, textBody+2, weightSemiBold)) + 48
-	if it.Value != "" {
-		w += int(textWidth(it.Value, textSmall, weightRegular)) + 26
+	w := int(textWidth(it.label, textBody+2, weightSemiBold)) + 48
+	if it.value != "" {
+		w += int(textWidth(it.value, textSmall, weightRegular)) + 26
 	}
 	r.Max.X = min(r.Max.X, r.Min.X+max(w, 168))
 	o := l.rowOptions(i, true)

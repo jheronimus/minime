@@ -761,11 +761,11 @@ func (a *app) update() error {
 		action := a.menu.Update()
 		prof.record(&prof.ui, start)
 		switch action {
-		case MenuActionClose:
+		case MenuResultClose:
 			if a.session != nil {
 				a.session.Resume()
 			}
-		case MenuActionDiscSwapped:
+		case MenuResultDiscSwapped:
 			if a.session != nil {
 				a.session.Resume()
 			}
@@ -775,9 +775,9 @@ func (a *app) update() error {
 				Subtitle:  fmt.Sprintf("Disc %d", a.menu.SwappedDisc()),
 				Placement: noticeTopLeft,
 			})
-		case MenuActionQuitGame:
+		case MenuResultQuitGame:
 			a.closeSession()
-		case MenuActionPoweroff:
+		case MenuResultPoweroff:
 			a.requestPowerOff()
 		}
 		return nil
