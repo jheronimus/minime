@@ -76,6 +76,10 @@ type GameSession struct {
 	coreDone chan struct{}
 	running  bool
 
+	// hw is the EGL/GLES context a hardware-rendering core negotiated through
+	// SET_HW_RENDER. It is nil for software cores.
+	hw *hwGL
+
 	// inputStates are latched once per core frame by the core's input poll so
 	// button queries are a shift instead of a device scan. Index is the
 	// libretro player port (built-in pad 0, external pads 1-3).
@@ -102,6 +106,16 @@ func (s *GameSession) applyGeometry(geom GameGeometry) {
 		s.aspect.Store(math.Float64bits(geom.AspectRatio))
 	} else if geom.BaseWidth > 0 && geom.BaseHeight > 0 {
 		s.aspect.Store(math.Float64bits(float64(geom.BaseWidth) / float64(geom.BaseHeight)))
+	}
+	w, h := geom.MaxWidth, geom.MaxHeight
+	if w <= 0 {
+		w = geom.BaseWidth
+	}
+	if h <= 0 {
+		h = geom.BaseHeight
+	}
+	if s.hw != nil {
+		s.hw.geometry(w, h)
 	}
 }
 
@@ -301,11 +315,19 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		case EnvironmentGetLogInterface:
 			core.BindLogCallback(data)
 			return true
+		case EnvironmentSetHWRender:
+			return s.setupHWRender(data)
 		}
 		return false
 	})
 
 	core.SetVideoRefresh(func(data unsafe.Pointer, width, height, pitch int32) {
+		// RETRO_HW_FRAME_BUFFER_VALID ((void*)-1) means the core finished a
+		// hardware frame: there is no CPU buffer, the pixels sit in the FBO.
+		if data != nil && uintptr(unsafe.Pointer(data)) == hwFrameBufferValid {
+			s.hwFrame(int(width), int(height))
+			return
+		}
 		if data == nil || width <= 0 || height <= 0 {
 			return
 		}
@@ -384,9 +406,15 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		gi.Data = unsafe.Pointer(&romData[0])
 	}
 	if !core.LoadGame(gi) {
-		return fail(fmt.Errorf("core failed to load game: %s", entryPath))
+		if s.hw != nil {
+			s.hw.contextDestroy()
+		}
+		session, err := fail(fmt.Errorf("core failed to load game: %s", entryPath))
+		if s.hw != nil {
+			s.hw.close()
+		}
+		return session, err
 	}
-
 	av := core.GetSystemAVInfo()
 	s.applyGeometry(av.Geometry)
 	fps := av.Timing.FPS
@@ -434,7 +462,61 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		RestoreAudio: s.restorePlayback,
 	})
 
+	// Load ran on this thread with the GL context current; release it so the
+	// emulation goroutine can acquire it for retro_run. This stays last:
+	// applyGeometry above may still trigger a context reset.
+	if s.hw != nil {
+		s.hw.release()
+	}
+
 	return s, nil
+}
+
+// hwFrameBufferValid is RETRO_HW_FRAME_BUFFER_VALID ((void*)-1): the video
+// refresh signal a HW core emits instead of a CPU framebuffer pointer.
+const hwFrameBufferValid = ^uintptr(0)
+
+// setupHWRender answers RETRO_ENVIRONMENT_SET_HW_RENDER: it creates the EGL/GLES
+// context the core will render into and runs the core's context_reset so its GL
+// objects initialize against our framebuffer. Called inside retro_load_game,
+// so the context binds to the calling thread.
+func (s *GameSession) setupHWRender(data unsafe.Pointer) bool {
+	cb := (*cHWRenderCallback)(data)
+	hw, err := newHWGL()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hw render: %v\n", err)
+		return false
+	}
+	if err := hw.accept(cb); err != nil {
+		hw.close()
+		fmt.Fprintf(os.Stderr, "hw render: %v\n", err)
+		return false
+	}
+	if hw.coreReset != nil {
+		hw.coreReset()
+	}
+	s.hw = hw
+	return true
+}
+
+// hwFrame handles a RETRO_HW_FRAME_BUFFER_VALID video refresh: the core's
+// finished frame is read back from the GL framebuffer into the normal frame
+// queue. Runs on the emulation goroutine with the GL context current.
+func (s *GameSession) hwFrame(width, height int) {
+	if s.hw == nil || width <= 0 || height <= 0 {
+		return
+	}
+	start := s.prof.now()
+	slot, buf := s.frames.Begin(width, height)
+	if slot >= 0 {
+		if s.hw.readFrame(buf, width, height) {
+			s.frames.End(slot, width, height)
+			s.frameMu.Lock()
+			s.latestFrame = Frame{Width: width, Height: height, RGBA: buf[:width*height*4]}
+			s.frameMu.Unlock()
+		}
+	}
+	s.prof.record(&s.prof.convert, start)
 }
 
 // Run executes the emulation loop until the user exits or an error occurs.
@@ -498,6 +580,15 @@ func (s *GameSession) stopCore() {
 
 // coreLoop runs the core on its own clock. The presenter samples the newest completed frame, so a frame that overruns its period costs one repeated picture instead of a stall of the whole pipeline.
 func (s *GameSession) coreLoop(stop <-chan struct{}) {
+	// A HW core needs its EGL context current for the whole run; it was
+	// released after retro_load_game so this goroutine can acquire it.
+	if s.hw != nil {
+		if err := s.hw.ensureCurrent(); err != nil {
+			fmt.Fprintf(os.Stderr, "hw render: %v\n", err)
+		} else {
+			defer s.hw.release()
+		}
+	}
 	timer := time.NewTimer(time.Hour)
 	if !timer.Stop() {
 		<-timer.C
@@ -828,9 +919,17 @@ func (s *GameSession) Close() error {
 	if s.effects != nil {
 		s.effects.Close()
 	}
+	if s.hw != nil {
+		// The core's GL teardown must run while its context is still valid,
+		// before unload/deinit; the EGL objects go away after deinit.
+		s.hw.contextDestroy()
+	}
 	if s.core != nil {
 		s.core.UnloadGame()
 		s.core.Deinit()
+	}
+	if s.hw != nil {
+		s.hw.close()
 	}
 	if s.tempDir != "" {
 		_ = os.RemoveAll(s.tempDir)

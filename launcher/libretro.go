@@ -113,6 +113,28 @@ type (
 		log uintptr
 	}
 
+	// cHWRenderCallback mirrors struct retro_hw_render_callback on LP64:
+	// three pointers, four leading bools with padding, two u32 versions,
+	// cache_context, then the destroy pointer and debug bool.
+	cHWRenderCallback struct {
+		contextType      uint32
+		_                uint32
+		contextReset     uintptr
+		getCurrentFB     uintptr
+		getProcAddress   uintptr
+		depth            bool
+		stencil          bool
+		bottomLeftOrigin bool
+		_                uint8
+		versionMajor     uint32
+		versionMinor     uint32
+		cacheContext     bool
+		_                [3]byte
+		contextDestroy   uintptr
+		debugContext     bool
+		_                [7]byte
+	}
+
 	cPerfCallback struct {
 		getTimeUsec    uintptr
 		getCPUFeatures uintptr
