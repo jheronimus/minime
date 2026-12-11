@@ -116,19 +116,19 @@ func TestMenuEffectsPage(t *testing.T) {
 	// Without a session bound, Effects must not enter the page.
 	plain := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	plain.Open(true, "Test")
-	plain.list.cursor = 3 // Options
+	plain.cur().cursor = 3 // Options
 	plain.updateMain(1 << DeviceIDJoypadA)
-	plain.list.cursor = 3 // Effects
-	if act := plain.updateOptions(1 << DeviceIDJoypadA); act != MenuActionNone || plain.page != menuPageOptions {
+	plain.cur().cursor = 3 // Effects
+	if act := plain.updateOptions(1 << DeviceIDJoypadA); act != MenuResultNone || plain.page != menuPageOptions {
 		t.Fatalf("expected to stay on Options without effects, page=%v act=%v", plain.page, act)
 	}
 
-	m.list.cursor = 3 // Options
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageOptions {
+	m.cur().cursor = 3 // Options
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageOptions {
 		t.Fatalf("expected Options page, page=%v act=%v", m.page, act)
 	}
-	m.list.cursor = 3 // Effects
-	if act := m.updateOptions(1 << DeviceIDJoypadA); act != MenuActionNone || m.page != menuPageEffects {
+	m.cur().cursor = 3 // Effects
+	if act := m.updateOptions(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageEffects {
 		t.Fatalf("expected Effects page, page=%v act=%v", m.page, act)
 	}
 	if len(m.fxItems) != 4 { // scaling, effect, sharpness, bezel
@@ -136,7 +136,7 @@ func TestMenuEffectsPage(t *testing.T) {
 	}
 
 	// Aspect -> Native adds the Scale Factor row.
-	m.list.cursor = 0
+	m.cur().cursor = 0
 	m.updateEffects(1 << DeviceIDJoypadRight)
 	if e.cfg.Scaling != "native" {
 		t.Fatalf("scaling = %q, want native", e.cfg.Scaling)
@@ -146,7 +146,7 @@ func TestMenuEffectsPage(t *testing.T) {
 	}
 
 	// The Bezel row is last and enables the artwork for the session.
-	m.list.cursor = len(m.fxItems) - 1
+	m.cur().cursor = len(m.fxItems) - 1
 	m.updateEffects(1 << DeviceIDJoypadRight)
 	if !e.bezelOn() {
 		t.Fatal("expected the bezel to be enabled")

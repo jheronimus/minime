@@ -210,43 +210,43 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	m.upd.mu.Lock()
 	m.upd.pending = &Update{Available: true, Board: "h700", DownloadURL: srv.URL, AssetSize: 1}
 	m.upd.mu.Unlock()
-	m.page = menuPageUpdateConfirm
-	m.list.cursor = 0
+	m.updOverlay = updConfirm
+	m.cur().cursor = 0
 
 	// A on "Install & Reboot" switches to the dedicated progress screen.
-	if act := m.updateConfirm(1 << DeviceIDJoypadA); act != MenuActionNone {
-		t.Fatalf("expected MenuActionNone, got %v", act)
+	if act := m.updateConfirm(1 << DeviceIDJoypadA); act != MenuResultNone {
+		t.Fatalf("expected MenuResultNone, got %v", act)
 	}
-	if m.page != menuPageUpdateProgress || !m.isBusy() {
-		t.Fatalf("expected progress page with install in flight, page=%v busy=%v", m.page, m.isBusy())
+	if m.updOverlay != updProgress || !m.isBusy() {
+		t.Fatalf("expected progress overlay with install in flight, overlay=%v busy=%v", m.updOverlay, m.isBusy())
 	}
 
 	// Input is locked on the progress screen: nothing navigates or cancels.
-	if act := m.Update(); act != MenuActionNone {
+	if act := m.Update(); act != MenuResultNone {
 		t.Fatalf("progress screen must swallow input, got %v", act)
 	}
-	if m.page != menuPageUpdateProgress {
-		t.Fatalf("progress page changed by input, page=%v", m.page)
+	if m.updOverlay != updProgress {
+		t.Fatalf("progress overlay changed by input, overlay=%v", m.updOverlay)
 	}
 
 	// The failed install returns to the dialog with the error surfaced.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		m.Update() // applies the result the install worker posts
-		if m.page == menuPageUpdateConfirm && !m.isBusy() && m.getStatus() != "" {
+		if m.updOverlay == updConfirm && !m.isBusy() && m.getStatus() != "" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if m.page != menuPageUpdateConfirm || m.isBusy() {
-		t.Fatalf("expected return to confirm dialog after failure, page=%v busy=%v", m.page, m.isBusy())
+	if m.updOverlay != updConfirm || m.isBusy() {
+		t.Fatalf("expected return to confirm dialog after failure, overlay=%v busy=%v", m.updOverlay, m.isBusy())
 	}
 	if st := m.getStatus(); !strings.Contains(st, "Update failed") {
 		t.Fatalf("expected failure status, got %q", st)
 	}
 
 	// Cancel returns to main and clears the flow.
-	if act := m.updateConfirm(1 << DeviceIDJoypadB); act != MenuActionNone || m.page != menuPageMain {
-		t.Fatalf("expected back on main, page=%v act=%v", m.page, act)
+	if act := m.updateConfirm(1 << DeviceIDJoypadB); act != MenuResultNone || m.updOverlay != updNone || m.page != menuPageMain {
+		t.Fatalf("expected back on main, page=%v overlay=%v act=%v", m.page, m.updOverlay, act)
 	}
 }

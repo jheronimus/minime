@@ -52,13 +52,13 @@ func (m *Menu) CapturesInput() bool {
 	return m.open && m.page == menuPageKeyTest
 }
 
-func (m *Menu) updateKeyTest(pressed uint32) MenuAction {
+func (m *Menu) updateKeyTest(pressed uint32) MenuResult {
 	// Start+Select is the only way out; B and every other system chord are
 	// deliberately ignored so the tester can report them.
 	if pressed&(1<<DeviceIDJoypadStart) != 0 && pressed&(1<<DeviceIDJoypadSelect) != 0 {
 		m.backToParent()
 	}
-	return MenuActionNone
+	return MenuResultNone
 }
 
 func (m *Menu) drawKeyTest(screen *ebiten.Image, w, h int) {

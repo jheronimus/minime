@@ -399,47 +399,47 @@ func (o *gameOptions) update(b *Browser, mask uint32) {
 }
 
 // menuUIItems converts the options-menu row kinds into list items.
-func (o *gameOptions) menuUIItems() []uiItem {
+func (o *gameOptions) menuUIItems() []MenuItem {
 	rows := o.menuRows()
-	items := make([]uiItem, len(rows))
+	items := make([]MenuItem, len(rows))
 	for i, kind := range rows {
 		switch kind {
 		case rowVersion:
-			items[i] = uiItem{Label: "Version", Value: o.game.Versions[o.currentVersionIndex()].Label, Chevron: true}
+			items[i] = MenuItem{label: "Version", value: o.game.Versions[o.currentVersionIndex()].Label, chevron: true}
 		case rowCore:
-			items[i] = uiItem{Label: "Core", Value: coreDisplayName(o.chosenCore()), Chevron: true}
+			items[i] = MenuItem{label: "Core", value: coreDisplayName(o.chosenCore()), chevron: true}
 		case rowRescrape:
-			items[i] = uiItem{Label: "Rescrape"}
+			items[i] = MenuItem{label: "Rescrape"}
 		case rowDelete:
-			items[i] = uiItem{Label: "Delete", Destructive: true}
+			items[i] = MenuItem{label: "Delete", destructive: true}
 		}
 	}
 	return items
 }
 
 // versionItems, coreItems and matchItems build the sub-page rows.
-func (o *gameOptions) versionItems() []uiItem {
-	items := make([]uiItem, len(o.game.Versions))
+func (o *gameOptions) versionItems() []MenuItem {
+	items := make([]MenuItem, len(o.game.Versions))
 	for i, v := range o.game.Versions {
-		items[i] = uiItem{Label: v.Label}
+		items[i] = MenuItem{label: v.Label}
 	}
 	return items
 }
 
-func (o *gameOptions) coreItems() []uiItem {
-	items := make([]uiItem, len(o.cores))
+func (o *gameOptions) coreItems() []MenuItem {
+	items := make([]MenuItem, len(o.cores))
 	chosen := o.chosenCore()
 	for i, c := range o.cores {
 		on := c == chosen
-		items[i] = uiItem{Label: coreDisplayName(c), Checked: &on}
+		items[i] = MenuItem{label: coreDisplayName(c), checked: &on}
 	}
 	return items
 }
 
-func (o *gameOptions) matchItems() []uiItem {
-	items := make([]uiItem, len(o.matches))
+func (o *gameOptions) matchItems() []MenuItem {
+	items := make([]MenuItem, len(o.matches))
 	for i, m := range o.matches {
-		items[i] = uiItem{Label: m.Name, Value: m.Value()}
+		items[i] = MenuItem{label: m.Name, value: m.Value()}
 	}
 	return items
 }
