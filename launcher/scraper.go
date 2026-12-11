@@ -51,7 +51,6 @@ var ssRegions = []string{"wor", "us", "eu", "jp"}
 var systemScreenscraperIDs = map[string]int{
 	"32x":    19,  // Sega 32X
 	"arcade": 75,  // Arcade (FBNeo)
-	"dc":     23,  // Dreamcast
 	"fc":     3,   // NES / Famicom
 	"gb":     9,   // Game Boy
 	"gba":    12,  // Game Boy Advance
@@ -60,17 +59,13 @@ var systemScreenscraperIDs = map[string]int{
 	"lynx":   28,  // Atari Lynx
 	"md":     1,   // Mega Drive / Genesis
 	"mdcd":   20,  // Mega CD / Sega CD
-	"n64":    14,  // Nintendo 64
-	"nds":    15,  // Nintendo DS
 	"ngp":    25,  // Neo Geo Pocket
 	"pce":    31,  // PC Engine
 	"pcecd":  114, // PC Engine CD
-	"psp":    61,  // PlayStation Portable
 	"psx":    57,  // PlayStation
 	"sfc":    4,   // Super Nintendo
 	"sgfx":   105, // PC Engine SuperGrafx
 	"sms":    2,   // Master System
-	"ss":     22,  // Saturn
 	"ws":     45,  // WonderSwan
 }
 

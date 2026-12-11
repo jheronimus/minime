@@ -135,15 +135,10 @@ libretro-beetle-supergrafx
 libretro-beetle-wswan
 libretro-fbneo
 libretro-fceumm
-libretro-flycast
 libretro-gambatte
 libretro-handy
-libretro-melonds
 libretro-mgba
-libretro-mupen64plus-next
 libretro-pcsx-rearmed
 libretro-picodrive
-libretro-ppsspp
 libretro-snes9x
-libretro-yabause
 
