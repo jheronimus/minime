@@ -131,15 +131,15 @@ func (p *MenuPage) focused() MenuItem {
 // heading and the list presentation it uses for every frame it is on screen.
 func newPages() []MenuPage {
 	pages := make([]MenuPage, menuPageCount)
-	pages[menuPageMain] = MenuPage{Title: "System Menu", uiList: uiList{layout: listPill}}
-	pages[menuPageOptions] = MenuPage{Title: "Options", uiList: uiList{layout: listPill}}
-	pages[menuPageWiFi] = MenuPage{Title: "Wi-Fi", uiList: uiList{layout: listRow, fixed: 1}}
-	pages[menuPageBT] = MenuPage{Title: "Bluetooth", uiList: uiList{layout: listRow, fixed: 1}}
-	pages[menuPageGameSettings] = MenuPage{Title: "Emulation", uiList: uiList{layout: listRow}}
-	pages[menuPageEffects] = MenuPage{Title: "Effects", uiList: uiList{layout: listRow}}
-	pages[menuPageAccounts] = MenuPage{Title: "Online Accounts", uiList: uiList{layout: listRow}}
-	pages[menuPageInterface] = MenuPage{Title: "Interface", uiList: uiList{layout: listRow}}
-	pages[menuPageKeyTest] = MenuPage{Title: "Key Tester", uiList: uiList{layout: listRow}}
+	pages[menuPageMain] = MenuPage{Title: "System Menu", layout: listPill}
+	pages[menuPageOptions] = MenuPage{Title: "Options", layout: listPill}
+	pages[menuPageWiFi] = MenuPage{Title: "Wi-Fi", layout: listRow, fixed: 1}
+	pages[menuPageBT] = MenuPage{Title: "Bluetooth", layout: listRow, fixed: 1}
+	pages[menuPageGameSettings] = MenuPage{Title: "Emulation", layout: listRow}
+	pages[menuPageEffects] = MenuPage{Title: "Effects", layout: listRow}
+	pages[menuPageAccounts] = MenuPage{Title: "Online Accounts", layout: listRow}
+	pages[menuPageInterface] = MenuPage{Title: "Interface", layout: listRow}
+	pages[menuPageKeyTest] = MenuPage{Title: "Key Tester", layout: listRow}
 	return pages
 }
 
