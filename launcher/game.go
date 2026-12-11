@@ -77,8 +77,10 @@ type GameSession struct {
 	running  bool
 
 	// hw is the EGL/GLES context a hardware-rendering core negotiated through
-	// SET_HW_RENDER. It is nil for software cores.
-	hw *hwGL
+	// SET_HW_RENDER. It is nil for software cores. hwFrames counts presented
+	// readbacks for the one-time first-frame log.
+	hw       *hwGL
+	hwFrames int
 
 	// inputStates are latched once per core frame by the core's input poll so
 	// button queries are a shift instead of a device scan. Index is the
@@ -510,6 +512,10 @@ func (s *GameSession) hwFrame(width, height int) {
 	slot, buf := s.frames.Begin(width, height)
 	if slot >= 0 {
 		if s.hw.readFrame(buf, width, height) {
+			if s.hwFrames == 0 {
+				fmt.Fprintf(os.Stderr, "hwgl: first frame %dx%d\n", width, height)
+			}
+			s.hwFrames++
 			s.frames.End(slot, width, height)
 			s.frameMu.Lock()
 			s.latestFrame = Frame{Width: width, Height: height, RGBA: buf[:width*height*4]}
