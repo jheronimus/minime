@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Minime <minime@localhost>
+Subject: [PATCH] Reduce C stack usage in savestate freeze/load paths
+
+Go frontends call libretro cores via cgocall on a fixed ~124KB g0 stack
+that cannot grow. pcsx_rearmed's SaveState/LoadState allocate a ~50KB
+union locally, and ndrc_freeze allocates a ~16KB address table, pushing
+retro_unserialize past the limit and crashing with morestack on g0 when
+loading states with a deep call chain (e.g. CD/CHD track reads).
+
+Move these buffers to static storage; core calls are single-threaded,
+so there is no reentrancy risk.
+---
+
+--- a/libpcsxcore/misc.c	2026-12-07 03:29:46
++++ b/libpcsxcore/misc.c	2026-12-12 22:57:45
+@@ -779,7 +779,7 @@
+ int SaveState(const char *file) {
+ 	struct misc_save_data *misc = (void *)(psxRegs.ptrs.psxH + 0xf000);
+ 	struct origin_info oi = { 0, };
+-	union {
++	static union {
+ 		// save stack space
+ 		u8 buf[EX_SCREENPIC_SIZE];
+ 		GPUFreeze_t gpu_hdr;
+@@ -877,7 +877,7 @@
+ 	struct misc_save_data *misc = (void *)(psxRegs.ptrs.psxH + 0xf000);
+ 	u32 biosBranchCheckOld = psxRegs.biosBranchCheck;
+ 	u32 oldCP0sr = psxRegs.CP0.n.SR;
+-	union {
++	static union {
+ 		// save stack space
+ 		GPUFreeze_t gpu_hdr;
+ 		struct {
+--- a/libpcsxcore/new_dynarec/emu_if.c	2026-12-07 03:29:46
++++ b/libpcsxcore/new_dynarec/emu_if.c	2026-12-12 22:57:45
+@@ -41,7 +41,7 @@
+ void ndrc_freeze(void *f, int mode)
+ {
+ 	const char header_save[8] = "ariblks";
+-	uint32_t addrs[1024 * 4];
++	static uint32_t addrs[1024 * 4];
+ 	int32_t size = 0;
+ 	int bytes;
+ 	char header[8];
