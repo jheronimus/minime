@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"strconv"
@@ -119,14 +120,6 @@ type MenuPage struct {
 	uiList
 }
 
-// focused returns the row under the cursor, or the zero row for an empty list.
-func (p *MenuPage) focused() MenuItem {
-	if len(p.items) == 0 {
-		return MenuItem{}
-	}
-	return p.items[p.cursor]
-}
-
 // newPages lays out one page per menuPage, in enum order, each with its
 // heading and the list presentation it uses for every frame it is on screen.
 func newPages() []MenuPage {
@@ -164,13 +157,13 @@ type Menu struct {
 	// splash, card released, init unmounts it). Nil falls back to a plain reboot.
 	onRestart func()
 
-	// coreOpts exposes the running core's options; nil when no game runs.
+	// coreOpts exposes the running core's options; a no-op backend while no game runs.
 	coreOpts CoreOptionsBackend
 
 	// effects exposes the running session's video effects; nil when no game runs.
 	effects *Effects
 
-	// savestates exposes the running game's savestate slots; nil when no game runs.
+	// savestates exposes the running game's savestate slots; a no-op backend while no game runs.
 	savestates SavestatesBackend
 
 	// Savestates strip snapshot, refreshed on open and after each edit
@@ -195,18 +188,12 @@ type Menu struct {
 	scraper  *Scraper
 	sfx      *SoundEffects
 
-	open        bool
-	inGame      bool
-	page        menuPage   // the page on screen
-	pages       []MenuPage // one per menuPage: heading, rows, cursor, layout, scroll
-	parents     []menuPage // pages B unwinds through; empty at the top level
-	updCursor   int        // update-confirm dialog cursor (a dialog, not a list)
-	suppressInp bool       // drop one poll's buttons (the B in Menu+B screenshot)
-
-	repeater buttonRepeater
-
-	// Transient stub notices drawn over the card.
-	osd osd
+	open      bool
+	inGame    bool
+	page      menuPage   // the page on screen
+	pages     []MenuPage // one per menuPage: heading, rows, cursor, layout, scroll
+	parents   []menuPage // pages B unwinds through; empty at the top level
+	updCursor int        // update-confirm dialog cursor (a dialog, not a list)
 
 	// wifiScan paces the Wi-Fi page's background scans (policy in link.go).
 	wifiScan WiFiScanPolicy
@@ -248,7 +235,7 @@ type Menu struct {
 	fxItems   []CoreOption
 	fxShownAt time.Time
 
-	// discs exposes the running core's disc tray; nil when no game runs.
+	// discs exposes the running core's disc tray; a no-op backend while no game runs.
 	discs DiscsBackend
 
 	// discSwapped is the zero-based tray index inserted by the last swap.
@@ -256,7 +243,8 @@ type Menu struct {
 }
 
 // CoreOptionsBackend exposes the running core's options to the menu. It is
-// implemented by GameSession and nil while no game is running. The page edits
+// implemented by GameSession; while no game runs the menu binds nopCoreOptions.
+// The page edits
 // a local draft; ApplyOptions is the only call that reaches the core, so
 // abandoning an edit never changes the running game.
 type CoreOptionsBackend interface {
@@ -264,8 +252,11 @@ type CoreOptionsBackend interface {
 	ApplyOptions(values map[string]string, scope CoreOptionScope) error
 }
 
-// SetCoreOptions binds (or clears) the running core's options backend.
+// SetCoreOptions binds the running core's options backend; nil restores the no-op backend.
 func (m *Menu) SetCoreOptions(b CoreOptionsBackend) {
+	if b == nil {
+		b = nopCoreOptions{}
+	}
 	m.coreOpts = b
 }
 
@@ -275,7 +266,7 @@ func (m *Menu) SetEffects(e *Effects) {
 }
 
 // SavestatesBackend exposes the running game's savestate slots to the menu. It
-// is implemented by GameSession and nil while no game is running.
+// is implemented by GameSession; while no game runs the menu binds nopSavestates.
 type SavestatesBackend interface {
 	SaveStateSlot(slot int) error
 	ActiveStateSlot() int
@@ -288,23 +279,59 @@ type SavestatesBackend interface {
 	Thumbnail(slot int) (image.Image, bool)
 }
 
-// SetSavestates binds (or clears) the running game's savestate backend.
+// SetSavestates binds the running game's savestate backend; nil restores the no-op backend.
 func (m *Menu) SetSavestates(b SavestatesBackend) {
+	if b == nil {
+		b = nopSavestates{}
+	}
 	m.savestates = b
 }
 
 // DiscsBackend exposes a running multi-disc game's tray to the menu. It is
-// implemented by GameSession and nil while no game is running.
+// implemented by GameSession; while no game runs the menu binds nopDiscs.
 type DiscsBackend interface {
 	DiskCount() int
 	CurrentDisk() int
 	SwapDisk(index int) error
 }
 
-// SetDiscs binds (or clears) the running game's disc tray backend.
+// SetDiscs binds the running game's disc tray backend; nil restores the no-op backend.
 func (m *Menu) SetDiscs(b DiscsBackend) {
+	if b == nil {
+		b = nopDiscs{}
+	}
 	m.discs = b
 }
+
+// errNoGameBackend is returned by the no-op backends bound while no game runs.
+var errNoGameBackend = errors.New("no game running")
+
+// nopCoreOptions reports no options, so the Emulation page keeps its
+// "No core options" status exactly like an option-less core.
+type nopCoreOptions struct{}
+
+func (nopCoreOptions) Options() []CoreOption { return nil }
+
+func (nopCoreOptions) ApplyOptions(map[string]string, CoreOptionScope) error { return nil }
+
+// nopSavestates reports no slots and fails every write, keeping the Save and
+// Load rows inert while no game runs.
+type nopSavestates struct{}
+
+func (nopSavestates) SaveStateSlot(int) error           { return errNoGameBackend }
+func (nopSavestates) ActiveStateSlot() int              { return 0 }
+func (nopSavestates) Slots() []SavestateSlot            { return nil }
+func (nopSavestates) LoadState(int) error               { return errNoGameBackend }
+func (nopSavestates) DeleteState(int) error             { return errNoGameBackend }
+func (nopSavestates) CompactSlots() error               { return nil }
+func (nopSavestates) Thumbnail(int) (image.Image, bool) { return nil, false }
+
+// nopDiscs reports an empty tray, so the Switch Disc entry never appears.
+type nopDiscs struct{}
+
+func (nopDiscs) DiskCount() int     { return 0 }
+func (nopDiscs) CurrentDisk() int   { return 0 }
+func (nopDiscs) SwapDisk(int) error { return errNoGameBackend }
 
 // BindAccounts connects the Online accounts page to persistent settings and the background art scraper. Optional; the page is inert until bound.
 func (m *Menu) BindAccounts(settings *SettingsStore, scraper *Scraper) {
@@ -325,12 +352,15 @@ func (m *Menu) controllersConnected() bool {
 // NewMenu constructs the unified menu controller.
 func NewMenu(audio *Audio, input *InputService, wifi WiFiBackend, bt BluetoothBackend) *Menu {
 	m := &Menu{
-		audio:    audio,
-		input:    input,
-		wifi:     wifi,
-		bt:       bt,
-		pages:    newPages(),
-		dispatch: make(chan func(), 16),
+		audio:      audio,
+		input:      input,
+		wifi:       wifi,
+		bt:         bt,
+		coreOpts:   nopCoreOptions{},
+		savestates: nopSavestates{},
+		discs:      nopDiscs{},
+		pages:      newPages(),
+		dispatch:   make(chan func(), 16),
 	}
 	m.upd = NewUpdater(m.onMain, m.setStatus, m.setBusy)
 	return m
@@ -360,16 +390,13 @@ func (m *Menu) Open(inGame bool, title string) {
 	m.trayOpen = false
 	m.updOverlay = updNone
 	m.ssConfirmSlot = -1
-	m.repeater.reset(m.currentMask())
 	m.setStatus("")
 
 	if inGame {
 		m.refreshSavestates()
 		// The Save entry opens on the shortcut's target slot, the first empty
 		// one after the newest state.
-		if m.savestates != nil {
-			m.ssSlot = m.savestates.ActiveStateSlot()
-		}
+		m.ssSlot = m.savestates.ActiveStateSlot()
 	}
 	if m.wifi != nil {
 		m.wifi.PrewarmScan()
@@ -384,7 +411,7 @@ func (m *Menu) Close() {
 	// Deleting a state leaves a hole while the menu is open, so the user sees
 	// which state went away. Quitting the menu closes the gap: the survivors
 	// move down and renumber like a stack.
-	if m.ssCompact && m.savestates != nil {
+	if m.ssCompact {
 		if err := m.savestates.CompactSlots(); err != nil {
 			m.setStatus("Renumber failed: " + err.Error())
 		}
@@ -395,7 +422,6 @@ func (m *Menu) Close() {
 	m.gsDraft = nil
 	m.gsSavePrompt = false
 	m.open = false
-	m.repeater.reset(0)
 }
 
 func (m *Menu) setStatus(s string) {
@@ -470,20 +496,6 @@ func (m *Menu) persistBluetoothEnabled(on bool) {
 	_ = m.settings.Update(func(s *Settings) { s.BluetoothEnabled = new(on) })
 }
 
-func (m *Menu) pollButtons() (pressed uint32) {
-	mask := m.currentMask()
-	if m.suppressInp {
-		m.suppressInp = false
-		m.repeater.reset(mask)
-		return 0
-	}
-	return m.repeater.poll(mask,
-		DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight)
-}
-
-// SuppressNextInput swallows the next input poll. Menu+B takes a system screenshot; the B must not also reach the open menu as a Back/close.
-func (m *Menu) SuppressNextInput() { m.suppressInp = true }
-
 // onMain schedules fn to run on the next Update. Background workers report results this way instead of mutating navigation state that Update and Draw read on the main goroutine.
 func (m *Menu) onMain(fn func()) {
 	m.dispatch <- fn
@@ -502,7 +514,8 @@ func (m *Menu) runDispatched() {
 }
 
 // Update advances menu navigation, background scanning, and async actions.
-func (m *Menu) Update() MenuResult {
+// pressed is this frame's edge-detected buttons from the app's input arbiter.
+func (m *Menu) Update(pressed uint32) MenuResult {
 	m.runDispatched()
 	if !m.open {
 		return MenuResultNone
@@ -511,8 +524,6 @@ func (m *Menu) Update() MenuResult {
 	if m.page == menuPageWiFi {
 		m.wifiScan.Tick(m.wifi)
 	}
-
-	pressed := m.pollButtons()
 
 	// Modal overlays own input before the page underneath.
 	switch m.updOverlay {
@@ -562,7 +573,7 @@ func (m *Menu) volumeItem() MenuItem {
 	return MenuItem{action: menuActionVolume, label: "Sound Volume", value: strconv.Itoa(level)}
 }
 
-// changeVolume steps the menu volume and shows the usual volume pill.
+// changeVolume steps the menu volume; the audio domain shows the volume pill.
 func (m *Menu) changeVolume(dir int) {
 	if m.audio == nil {
 		return
@@ -573,13 +584,6 @@ func (m *Menu) changeVolume(dir int) {
 	}
 	m.audio.SetVolumeLevel(level)
 	m.sfx.PlayNav()
-	m.osd.show(NoticeOptions{
-		Icon:      IconVolume,
-		Title:     "Volume",
-		Value:     level,
-		Max:       10,
-		Placement: noticeTopLeft,
-	})
 }
 
 // openPage follows a row's id to the page it opens, keeping the guards that
@@ -655,9 +659,7 @@ func (m *Menu) updateMain(pressed uint32) MenuResult {
 		return MenuResultClose
 	}
 
-	page := m.cur()
-	page.SetItems(m.mainItems())
-	ev, moved := page.Update(pressed)
+	page, ev, moved := m.pollList(pressed, m.mainItems())
 	if moved {
 		m.sfx.PlayNav()
 		m.focusSlot(page.focused())
@@ -749,9 +751,6 @@ func (m *Menu) slotCount(save bool) int {
 
 // focusSlot seeds the slot preview when Save or Load takes focus: Save opens on the shortcut's target slot, Load on the newest state.
 func (m *Menu) focusSlot(it MenuItem) {
-	if m.savestates == nil {
-		return
-	}
 	switch it.action {
 	case menuActionSaveState:
 		m.ssSlot = min(m.savestates.ActiveStateSlot(), m.slotCount(true)-1)
@@ -780,10 +779,6 @@ func (m *Menu) stepSlot(pressed uint32, save bool) {
 
 // saveSlot writes into the previewed slot, asking before overwriting.
 func (m *Menu) saveSlot(slot int) {
-	if m.savestates == nil {
-		m.setStatus("Save states unavailable")
-		return
-	}
 	if slot >= 0 && slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
 		m.requestOverwrite(slot, false)
 		return
@@ -793,9 +788,6 @@ func (m *Menu) saveSlot(slot int) {
 
 // loadSlot restores the previewed slot and resumes the game.
 func (m *Menu) loadSlot(slot int) MenuResult {
-	if m.savestates == nil {
-		return MenuResultNone
-	}
 	if len(m.ssSlots) == 0 {
 		m.setStatus("No saves found")
 		return MenuResultNone
@@ -814,9 +806,6 @@ func (m *Menu) loadSlot(slot int) MenuResult {
 
 // saveState writes the current state into the given slot and refreshes the preview so the new thumbnail shows.
 func (m *Menu) saveState(slot int) {
-	if m.savestates == nil {
-		return
-	}
 	if err := m.savestates.SaveStateSlot(slot); err != nil {
 		m.setStatus("Save failed: " + err.Error())
 	} else {
@@ -907,10 +896,6 @@ func (m *Menu) deleteState(slot int) {
 
 // restoreState loads a confirmed slot, reporting failures in the menu.
 func (m *Menu) restoreState(slot int) bool {
-	if m.savestates == nil {
-		m.setStatus("Save states unavailable")
-		return false
-	}
 	if err := m.savestates.LoadState(slot); err != nil {
 		m.setStatus("Load failed: " + err.Error())
 		return false
@@ -920,9 +905,6 @@ func (m *Menu) restoreState(slot int) bool {
 
 // refreshSavestates re-snapshots the slots and clears cached thumbnails.
 func (m *Menu) refreshSavestates() {
-	if m.savestates == nil {
-		return
-	}
 	m.ssSlots = m.savestates.Slots()
 	m.ssImgs = make(map[int]*ebiten.Image)
 	if m.ssSlot > len(m.ssSlots) {
@@ -932,7 +914,7 @@ func (m *Menu) refreshSavestates() {
 
 // stateThumb decodes and caches the preview thumbnail of a slot, returning nil when the slot has none.
 func (m *Menu) stateThumb(slot int) *ebiten.Image {
-	if m.savestates == nil || slot >= len(m.ssSlots) || !m.ssSlots[slot].HasThumbnail {
+	if slot >= len(m.ssSlots) || !m.ssSlots[slot].HasThumbnail {
 		return nil
 	}
 	if img, ok := m.ssImgs[slot]; ok {
@@ -1022,9 +1004,7 @@ func (m *Menu) updateOptions(pressed uint32) MenuResult {
 		m.backToParent()
 		return MenuResultNone
 	}
-	page := m.cur()
-	page.SetItems(m.optionsItems())
-	ev, moved := page.Update(pressed)
+	page, ev, moved := m.pollList(pressed, m.optionsItems())
 	if moved {
 		m.sfx.PlayNav()
 	}
@@ -1035,10 +1015,7 @@ func (m *Menu) updateOptions(pressed uint32) MenuResult {
 }
 
 func (m *Menu) drawOptions(screen *ebiten.Image, w, h int) {
-	content := m.drawScreen(screen, w, h)
-	page := m.cur()
-	page.SetItems(m.optionsItems())
-	page.Draw(screen, content)
+	m.drawListPage(screen, w, h, m.optionsItems(), "")
 }
 
 // --- Interface page ---
@@ -1096,9 +1073,7 @@ func (m *Menu) updateInterface(pressed uint32) MenuResult {
 		m.backToParent()
 		return MenuResultNone
 	}
-	page := m.cur()
-	page.SetItems(m.interfaceItems())
-	ev, moved := page.Update(pressed)
+	page, ev, moved := m.pollList(pressed, m.interfaceItems())
 	if moved {
 		m.sfx.PlayNav()
 	}
@@ -1136,10 +1111,7 @@ func (m *Menu) updateInterface(pressed uint32) MenuResult {
 }
 
 func (m *Menu) drawInterface(screen *ebiten.Image, w, h int) {
-	content := m.drawScreen(screen, w, h)
-	page := m.cur()
-	page.SetItems(m.interfaceItems())
-	page.Draw(screen, content)
+	m.drawListPage(screen, w, h, m.interfaceItems(), "")
 }
 
 // --- Scraper account page ---
@@ -1186,9 +1158,7 @@ func (m *Menu) updateAccounts(pressed uint32) MenuResult {
 		m.backToParent()
 		return MenuResultNone
 	}
-	page := m.cur()
-	page.SetItems(m.accountsItems())
-	ev, _ := page.Update(pressed)
+	page, ev, _ := m.pollList(pressed, m.accountsItems())
 	if ev != listConfirm {
 		return MenuResultNone
 	}
@@ -1332,9 +1302,7 @@ func (m *Menu) updateWiFi(pressed uint32) MenuResult {
 
 	st := m.wifi.State()
 	// Row 0 is the pinned power toggle; the networks follow it.
-	page := m.cur()
-	page.SetItems(m.wifiItems(st))
-	ev, moved := page.Update(pressed)
+	page, ev, moved := m.pollList(pressed, m.wifiItems(st))
 	if moved {
 		m.wifiScan.Reset() // moved off the idle window: rescan soon
 	}
@@ -1395,15 +1363,13 @@ func (m *Menu) connectWiFi(net WiFiNetwork, passphrase string) {
 }
 
 func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
-	content := m.drawScreen(screen, w, h)
 	if m.wifi == nil {
+		content := m.drawScreen(screen, w, h)
 		drawText(screen, "Wi-Fi unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
 			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	page := m.cur()
-	page.SetItems(m.wifiItems(m.wifi.State()))
-	page.Draw(screen, content)
+	m.drawListPage(screen, w, h, m.wifiItems(m.wifi.State()), "")
 }
 
 // --- Bluetooth page ---
@@ -1482,9 +1448,7 @@ func (m *Menu) updateBT(pressed uint32) MenuResult {
 
 	st := m.bt.State()
 	// Row 0 is the pinned power toggle; the devices follow it.
-	page := m.cur()
-	page.SetItems(m.btItems(st))
-	ev, _ := page.Update(pressed)
+	page, ev, _ := m.pollList(pressed, m.btItems(st))
 	cur := page.Cursor()
 
 	if cur == 0 {
@@ -1522,15 +1486,13 @@ func (m *Menu) updateBT(pressed uint32) MenuResult {
 }
 
 func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
-	content := m.drawScreen(screen, w, h)
 	if m.bt == nil {
+		content := m.drawScreen(screen, w, h)
 		drawText(screen, "Bluetooth unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
 			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	page := m.cur()
-	page.SetItems(m.btItems(m.bt.State()))
-	page.Draw(screen, content)
+	m.drawListPage(screen, w, h, m.btItems(m.bt.State()), "")
 }
 
 // --- Emulation page ---
@@ -1539,10 +1501,6 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 
 // enterGameSettings snapshots the running core's options for the settings page.
 func (m *Menu) enterGameSettings() {
-	if m.coreOpts == nil {
-		m.setStatus("No core options")
-		return
-	}
 	items := m.coreOpts.Options()
 	if len(items) == 0 {
 		m.setStatus("No core options")
@@ -1585,12 +1543,10 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuResult {
 		m.backToParent()
 		return MenuResultNone
 	}
-	if len(m.gsItems) == 0 || m.coreOpts == nil {
+	if len(m.gsItems) == 0 {
 		return MenuResultNone
 	}
-	page := m.cur()
-	page.SetItems(coreOptionItems(m.gsItems))
-	_, moved := page.Update(pressed)
+	page, _, moved := m.pollList(pressed, coreOptionItems(m.gsItems))
 	if moved {
 		m.gsShownAt = time.Now() // restart the help scroll for the new option
 	}
@@ -1707,9 +1663,7 @@ func (m *Menu) updateEffects(pressed uint32) MenuResult {
 	if len(m.fxItems) == 0 || m.effects == nil {
 		return MenuResultNone
 	}
-	page := m.cur()
-	page.SetItems(coreOptionItems(m.fxItems))
-	_, moved := page.Update(pressed)
+	page, _, moved := m.pollList(pressed, coreOptionItems(m.fxItems))
 	if moved {
 		m.fxShownAt = time.Now() // restart the help scroll for the new option
 	}
@@ -1843,15 +1797,12 @@ func (m *Menu) drawUpdateProgress(screen *ebiten.Image, w, h int) {
 
 // diskCount returns the running core's disc count, 0 when it exposes none.
 func (m *Menu) diskCount() int {
-	if m.discs == nil {
-		return 0
-	}
 	return max(0, m.discs.DiskCount())
 }
 
 // currentDisk clamps the inserted disc index to the available discs.
 func (m *Menu) currentDisk(n int) int {
-	if m.discs == nil {
+	if n <= 0 {
 		return 0
 	}
 	return min(max(0, m.discs.CurrentDisk()), n-1)
@@ -1954,6 +1905,7 @@ func (m *Menu) drawDiscTray(screen *ebiten.Image, w, h int) {
 // oskRequest describes one prompt shown on the on-screen keyboard overlay.
 type oskRequest struct {
 	heading string // shown in the header bar
+	hint    string // optional line above the entry field explaining the prompt
 	initial string // prefilled text; OK without edits keeps it
 	masked  bool   // hide typed characters (passwords)
 	status  string // status message shown on entry
@@ -1996,12 +1948,22 @@ func (m *Menu) submitOSK() {
 func (m *Menu) drawOSK(screen *ebiten.Image, w, h int) {
 	content := m.drawScreen(screen, w, h)
 	// The keycap grid is sized for a comfortable width and centered in the
-	// full-screen content column.
+	// full-screen content column, with the optional hint line above it.
 	const kbH = 40 + 14 + 4*42 + 3*8 // field + gap + keycap grid
 	kbW := min(content.Dx(), 560)
+	hintH := 0
+	if m.oskReq.hint != "" {
+		hintH = int(textHeight("Ay", textSmall, weightRegular)) + 10
+	}
+	top := content.Min.Y + max(0, (content.Dy()-(hintH+kbH))/2)
+	cx := (content.Min.X + content.Max.X) / 2
+	if hintH > 0 {
+		drawText(screen, m.oskReq.hint, float64(cx), float64(top+hintH/2-int(textHeight("Ay", textSmall, weightRegular))/2),
+			TextOptions{Size: textSmall, Color: theme.menuTextMuted, Align: alignCenter})
+	}
 	r := image.Rect(
-		(content.Min.X+content.Max.X-kbW)/2, content.Min.Y+max(0, (content.Dy()-kbH)/2),
-		(content.Min.X+content.Max.X+kbW)/2, content.Min.Y+max(0, (content.Dy()-kbH)/2)+kbH)
+		(content.Min.X+content.Max.X-kbW)/2, top+hintH,
+		(content.Min.X+content.Max.X+kbW)/2, top+hintH+kbH)
 	m.kb.draw(screen, r, m.oskReq.masked)
 }
 
@@ -2023,7 +1985,6 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		if st := m.getStatus(); st != "" {
 			drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.menuText})
 		}
-		m.osd.draw(screen)
 		return
 	}
 
@@ -2074,8 +2035,6 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 	} else {
 		drawKeyHints(screen, 24, h-52, m.footerHints(), true)
 	}
-
-	m.osd.draw(screen)
 }
 
 // cardTitle is the heading drawn at the top-left of the menu.
@@ -2152,6 +2111,34 @@ func (m *Menu) drawScreen(screen *ebiten.Image, w, h int) image.Rectangle {
 	drawText(screen, title, float64(menuMarginX), 20,
 		TextOptions{Size: titleSize, Weight: titleWeight, Color: theme.menuText})
 	return image.Rect(menuMarginX, 64, w-menuMarginX, h-64)
+}
+
+// pollList feeds items through the current page's list and returns the page,
+// the event and whether the cursor moved. Pages rebuild their rows every poll,
+// so SetItems runs before Update.
+func (m *Menu) pollList(pressed uint32, items []MenuItem) (*MenuPage, listEventKind, bool) {
+	page := m.cur()
+	page.SetItems(items)
+	ev, moved := page.Update(pressed)
+	return page, ev, moved
+}
+
+// drawListPage renders the standard full-screen list page — shell, rows and an
+// optional centered empty state — and returns the content rect for pages that
+// draw extra chrome inside it.
+func (m *Menu) drawListPage(screen *ebiten.Image, w, h int, items []MenuItem, empty string) image.Rectangle {
+	content := m.drawScreen(screen, w, h)
+	if len(items) == 0 {
+		if empty != "" {
+			drawText(screen, empty, float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
+				TextOptions{Size: textBody, Color: theme.menuTextMuted})
+		}
+		return content
+	}
+	page := m.cur()
+	page.SetItems(items)
+	page.Draw(screen, content)
+	return content
 }
 
 // drawChoicePage renders a scrolling option list with the focused option's help text in the bottom band. Emulation options and Effects share the shape.

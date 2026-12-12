@@ -294,18 +294,35 @@ func (a *Audio) VolumeLevel() int {
 	return min(10, (a.Volume()+5)/10)
 }
 
-// SetVolumeLevel sets the volume from the 0-10 menu scale.
+// SetVolumeLevel sets the volume from the 0-10 menu scale and shows the volume pill.
 func (a *Audio) SetVolumeLevel(level int) {
 	a.SetVolume(max(0, min(10, level)) * 10)
+	a.notifyVolume()
 }
 
-// AdjustVolume steps the audio volume up or down by 5%.
+// AdjustVolume steps the audio volume up or down by 5% and shows the volume pill.
 func (a *Audio) AdjustVolume(increase bool) {
 	step := 5
 	if !increase {
 		step = -5
 	}
 	a.SetVolume(a.Volume() + step)
+	a.notifyVolume()
+}
+
+// notifyVolume shows the volume OSD pill. Only the user-facing mutators above
+// call it; SetVolume stays silent so boot restore and route changes do not
+// flash the pill.
+func (a *Audio) notifyVolume() {
+	if a.notify != nil {
+		a.notify(NoticeOptions{
+			Icon:      IconVolume,
+			Title:     "Volume",
+			Value:     a.Volume(),
+			Max:       100,
+			Placement: noticeTopLeft,
+		})
+	}
 }
 
 // probeAudioMixer discovers the mixer control via amixer. The card layout differs between the supported SoCs (Line Out on H700, Master on RK3566), so try the known controls in order rather than pinning one per board. The audible level comes from the Pulse sink when it is up; the raw control's percentage is the fallback.

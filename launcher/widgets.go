@@ -474,6 +474,14 @@ func (l *uiList) SetItems(items []MenuItem) {
 // Cursor returns the focused row index.
 func (l *uiList) Cursor() int { return l.cursor }
 
+// focused returns the row under the cursor, or the zero row for an empty list.
+func (l *uiList) focused() MenuItem {
+	if len(l.items) == 0 {
+		return MenuItem{}
+	}
+	return l.items[l.cursor]
+}
+
 // Reset returns the cursor to the top — page entry does this.
 func (l *uiList) Reset() { l.cursor = 0 }
 

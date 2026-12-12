@@ -1287,12 +1287,6 @@ type buttonRepeater struct {
 	now         func() time.Time // nil: time.Now
 }
 
-// reset clears repeat state and seeds the mask so buttons already held don't register as newly pressed on the next poll.
-func (r *buttonRepeater) reset(mask uint32) {
-	r.prevMask = mask
-	r.repeatDir = 0
-}
-
 // poll returns the pressed mask (edge-detected against the previous poll) with auto-repeat presses injected for the first held direction in dirs.
 func (r *buttonRepeater) poll(mask uint32, dirs ...uint32) (pressed uint32) {
 	pressed = mask & ^r.prevMask

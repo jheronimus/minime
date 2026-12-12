@@ -33,10 +33,13 @@ type app struct {
 	splash   *splashState
 	// prof times the launcher's own frame pipeline when no game session is
 	// running; the session profiler takes over in-game.
-	prof     *frameProfiler
-	repeater buttonRepeater
-	osd      osd
-	showFPS  bool
+	prof    *frameProfiler
+	uiPoll  uiInputPoll
+	osd     osd
+	showFPS bool
+	// suppressUI drops one frame's buttons after a system chord consumed them
+	// (the B in Menu+B must not also reach the open menu as a Back/close).
+	suppressUI bool
 	// screenshotRequested is set by the Menu+B chord and fulfilled in Draw,
 	// after the whole frame (including menus and OSD chrome) is composited.
 	screenshotRequested bool
@@ -268,7 +271,7 @@ func (a *app) initServices() {
 	audioSvc.Watch()
 	a.cards.Watch()
 
-	browser := NewBrowser(a.cards.RomDirs()[0], input)
+	browser := NewBrowser(a.cards.RomDirs()[0])
 	browser.SetRoots(a.cards.RomDirs())
 	browser.SetSounds(sfx)
 	scraper := NewScraper(a.settings, wifi, a.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
@@ -474,12 +477,11 @@ func (a *app) closeSession() {
 	a.session = nil
 	a.currentLaunch = nil
 	a.paused = false
-	// Buttons held while quitting (the A that confirmed Quit Game) must not
-	// surface as presses, or releases, in the browser.
+	// The browser's retained screen still shows the last game frame; the
+	// browser canvas has to repaint before presents can resume. Buttons held
+	// through the handoff need no reseed: the input arbiter polls every frame,
+	// so they never register as fresh presses.
 	if a.browser != nil {
-		a.browser.SeedInput()
-		// The retained screen still shows the last game frame; the browser
-		// canvas has to repaint before presents can resume.
 		a.browser.Invalidate()
 	}
 	ebiten.SetTPS(60)
@@ -504,21 +506,78 @@ func (a *app) toggleMenu() {
 	a.menu.Open(a.session != nil, title)
 }
 
-// hotkeyDebug logs a hotkey-handler invocation when MINIME_HOTKEY_LOG is set.
-func hotkeyDebug(format string, args ...any) {
-	if hotkeyLog() {
-		fmt.Fprintf(os.Stderr, "hotkey: "+format+"\n", args...)
+// uiOwner identifies which surface consumes a frame's buttons; it selects the
+// auto-repeat profile. The tracker polls every frame regardless of owner, so
+// buttons held through any handoff (menu, dialog, game edit, session end)
+// stay edge-detected and can never leak as fresh presses — the role the old
+// per-screen repeaters and SeedInput calls played.
+type uiOwner uint8
+
+const (
+	uiOwnerNone   uiOwner = iota // gameplay, splash, shutdown: no UI consumer
+	uiOwnerDialog                // modal dialogs: edge-only, no auto-repeat
+	uiOwnerList                  // scrolling lists: all directions auto-repeat
+)
+
+// uiInputPoll is the launcher's single button arbiter: it edge-detects the
+// input service's raw mask once per frame and injects held-direction repeats
+// for list surfaces.
+type uiInputPoll struct {
+	repeater buttonRepeater
+}
+
+// poll returns this frame's pressed buttons for owner. Every call advances the
+// tracker, even for uiOwnerNone, so the edge state never goes stale.
+func (p *uiInputPoll) poll(mask uint32, owner uiOwner) uint32 {
+	if owner != uiOwnerList {
+		return p.repeater.poll(mask) // edge-only
 	}
+	return p.repeater.poll(mask,
+		DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight)
+}
+
+// uiOwner resolves which surface owns this frame's buttons, in the same
+// priority order update() routes them: dialogs, the menu, then the browser;
+// a session with no overlay consumes nothing (the core reads the published
+// port masks instead).
+func (a *app) uiOwner() uiOwner {
+	switch {
+	case a.dialog != nil:
+		return uiOwnerDialog
+	case a.menu != nil && a.menu.IsOpen():
+		return uiOwnerList
+	case a.session != nil:
+		return uiOwnerNone
+	case a.browser != nil:
+		return a.browser.inputOwner()
+	}
+	return uiOwnerNone
+}
+
+// pollInput publishes the port masks for the core, dispatches this frame's
+// shortcut chords and returns the pressed buttons for the owning surface. It
+// runs every frame — including gameplay — so the tracker never loses sync.
+func (a *app) pollInput() uint32 {
+	if a.input == nil {
+		return 0
+	}
+	// The emulation goroutine reads the published per-port snapshot instead of
+	// the live node masks, which the evdev listeners update off-thread.
+	a.input.Publish()
+	a.pollGlobalHotkeys()
+
+	pressed := a.uiPoll.poll(a.input.RawState(), a.uiOwner())
+	if a.suppressUI {
+		a.suppressUI = false
+		pressed = 0
+	}
+	return pressed
 }
 
 func (a *app) pollGlobalHotkeys() {
 	if a.input == nil {
 		return
 	}
-	// The emulation goroutine reads the published per-port snapshot instead of
-	// the live node masks, which the evdev listeners update off-thread.
-	a.input.Publish()
-
 	// While the key tester is open it owns the raw input state; drop pending
 	// global shortcuts so B, MENU and the other system chords cannot act on
 	// the launcher behind it.
@@ -541,9 +600,11 @@ func (a *app) pollGlobalHotkeys() {
 			case ShortcutToggleFPS:
 				a.showFPS = !a.showFPS
 			case ShortcutVolumeUp, ShortcutVolumeDown:
-				a.adjustVolume(ev == ShortcutVolumeUp)
+				if a.audio != nil {
+					a.audio.AdjustVolume(ev == ShortcutVolumeUp)
+				}
 			case ShortcutBrightnessUp, ShortcutBrightnessDown:
-				a.adjustBrightness(ev == ShortcutBrightnessUp)
+				a.power.AdjustBrightness(ev == ShortcutBrightnessUp)
 			case ShortcutSaveState:
 				if a.gameplayActive() {
 					a.saveStateSlot()
@@ -569,11 +630,9 @@ func (a *app) pollGlobalHotkeys() {
 					a.takeScreenshot()
 				} else {
 					// Launcher and menus are Ebiten screens; capture them after
-					// Draw composites the frame. Suppress this frame's menu input
-					// so the B in Menu+B does not also close the menu.
-					if a.menu != nil && a.menu.IsOpen() {
-						a.menu.SuppressNextInput()
-					}
+					// Draw composites the frame. Suppress this frame's UI input
+					// so the B in Menu+B does not also reach the open surface.
+					a.suppressUI = true
 					a.requestSystemScreenshot()
 				}
 			case ShortcutSuspend:
@@ -583,36 +642,6 @@ func (a *app) pollGlobalHotkeys() {
 			return
 		}
 	}
-}
-
-// adjustVolume steps the hardware mixer and shows its OSD pill.
-func (a *app) adjustVolume(up bool) {
-	if a.audio == nil {
-		return
-	}
-	a.audio.AdjustVolume(up)
-	volume := a.audio.Volume()
-	hotkeyDebug("volume -> %d", volume)
-	a.osd.show(NoticeOptions{
-		Icon:      IconVolume,
-		Title:     "Volume",
-		Value:     volume,
-		Max:       100,
-		Placement: noticeTopLeft,
-	})
-}
-
-// adjustBrightness steps the panel backlight and shows its OSD pill.
-func (a *app) adjustBrightness(up bool) {
-	a.power.AdjustBrightness(up)
-	hotkeyDebug("brightness -> %d", a.power.Brightness())
-	a.osd.show(NoticeOptions{
-		Icon:      IconSun,
-		Title:     "Brightness",
-		Value:     a.power.Brightness(),
-		Max:       a.power.MaxBrightness(),
-		Placement: noticeTopRight,
-	})
 }
 
 // notify shows an OSD notice; safe from domain goroutines, which must not touch UI state the frame loop reads.
@@ -752,7 +781,7 @@ func (a *app) update() error {
 	}
 
 	start = prof.now()
-	a.pollGlobalHotkeys()
+	pressed := a.pollInput()
 	prof.record(&prof.hotkeys, start)
 	// SD work pauses while a game, splash or card dialog owns the slot.
 	a.cards.SetPolling(a.session == nil && a.splash == nil && a.dialog == nil)
@@ -760,13 +789,13 @@ func (a *app) update() error {
 		return ebiten.Termination
 	}
 	if a.dialog != nil {
-		a.updateDialog()
+		a.updateDialog(pressed)
 		return nil
 	}
 
 	if a.menu != nil && a.menu.IsOpen() {
 		start = prof.now()
-		action := a.menu.Update()
+		action := a.menu.Update(pressed)
 		prof.record(&prof.ui, start)
 		switch action {
 		case MenuResultClose:
@@ -801,7 +830,7 @@ func (a *app) update() error {
 	}
 
 	start = prof.now()
-	req := a.browser.Update()
+	req := a.browser.Update(pressed)
 	prof.record(&prof.ui, start)
 	if req != nil {
 		a.launch(req)
@@ -907,14 +936,10 @@ func (a *app) drawHDMI(screen *ebiten.Image, prof *frameProfiler) {
 	screen.DrawImage(a.uiCanvas, opts)
 }
 
-// updateDialog routes one input poll through the open dialog, plays the matching interface sound and runs its answer when it closes.
-func (a *app) updateDialog() {
-	var mask uint32
-	if a.input != nil {
-		mask = a.input.RawState()
-	}
+// updateDialog routes one input poll through the open dialog, plays the matching interface sound and runs its answer when it closes. pressed is edge-only: the arbiter gives dialog owners no auto-repeat.
+func (a *app) updateDialog(pressed uint32) {
 	d := a.dialog
-	switch d.update(a.repeater.poll(mask)) {
+	switch d.update(pressed) {
 	case dialogMoved:
 		a.sfx.PlayNav()
 	case dialogConfirmed:
