@@ -109,6 +109,45 @@ func TestDefaultShortcutTable(t *testing.T) {
 	}
 }
 
+// TestSynDroppedReleasesLostKeys covers the stuck-button bug: when the kernel
+// drops a batch of events, a key-up can be in it. The node mask used to keep
+// that button held, so the UI's auto-repeat never stopped until the button was
+// pressed again. SYN_DROPPED now re-reads the device state.
+func TestSynDroppedReleasesLostKeys(t *testing.T) {
+	input := NewInputService(nil)
+	defer func() { _ = input.Close() }()
+
+	n := &inputNode{path: "/dev/input/event9", scheme: SchemeAnbernic, stop: make(chan struct{})}
+	input.processNodeEvent(n, evKeyPress(544)) // BTN_DPAD_UP
+	input.processNodeEvent(n, inputEvent{Type: evSyn, Code: synDropped})
+	if got := n.mask.Load(); got != 0 {
+		t.Fatalf("lost release left a button held: mask = %#x", got)
+	}
+
+	// The resync rebuilds the whole mask, so no button kind stays stale.
+	keys := make([]byte, 96)      // EVIOCGKEY bitset for KEY_MAX
+	keys[544/8] |= 1 << (544 % 8) // BTN_DPAD_UP
+	keys[45/8] |= 1 << (45 % 8)   // KEY_X -> A
+	if got := maskFromKeyState(n, keys); got != 1<<DeviceIDJoypadUp|1<<DeviceIDJoypadA {
+		t.Fatalf("maskFromKeyState(held up+A) = %#x", got)
+	}
+
+	// The handheld's volume rocker maps to its virtual action bits.
+	vol := make([]byte, 96)
+	vol[keyVolumeUp/8] |= 1 << (keyVolumeUp % 8)
+	if got := maskFromKeyState(n, vol); got != 1<<ActionVolumeUp {
+		t.Fatalf("maskFromKeyState(volume up) = %#x", got)
+	}
+
+	// An Xbox pad maps Select through its own table.
+	pad := &inputNode{external: true, scheme: SchemeXbox, port: 1, stop: make(chan struct{})}
+	sel := make([]byte, 96)
+	sel[314/8] |= 1 << (314 % 8) // BTN_SELECT
+	if got := maskFromKeyState(pad, sel); got != 1<<DeviceIDJoypadSelect {
+		t.Fatalf("maskFromKeyState(xbox select) = %#x", got)
+	}
+}
+
 func drainShortcuts(input *InputService) []ShortcutAction {
 	var got []ShortcutAction
 	for {

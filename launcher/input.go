@@ -12,6 +12,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // InputScheme selects the button layout and menu modifier of a controller.
@@ -151,8 +154,11 @@ func shortcutForPress(prev, btn uint32) (Shortcut, bool) {
 
 // Linux evdev constants.
 const (
+	evSyn             = 0x00
 	evKey             = 0x01
 	evSw              = 0x05
+	synDropped        = 0x03
+	keyMax            = 0x2ff // KEY_MAX: the highest key code of the bitset
 	keyPower          = 116
 	keyVolumeUp       = 115
 	keyVolumeDown     = 114
@@ -190,6 +196,10 @@ type inputNode struct {
 	volChord atomic.Uint32
 	// xboxModifier is set while Select is held on an Xbox-style pad.
 	xboxModifier atomic.Bool
+
+	// dev is the open evdev node, used to re-read the held keys after the
+	// kernel drops events. Written once by the node's own listener.
+	dev *os.File
 
 	stop      chan struct{}
 	closeOnce sync.Once
@@ -627,6 +637,7 @@ func (is *InputService) listenNode(n *inputNode) {
 		is.dropNode(n)
 		return
 	}
+	n.dev = file
 	defer func() {
 		_ = file.Close()
 		is.dropNode(n)
@@ -660,6 +671,76 @@ func (is *InputService) listenNode(n *inputNode) {
 	}
 }
 
+// resyncNode rebuilds a node's button mask from the keys the device currently
+// reports as held, clearing any bit whose release was lost with dropped events.
+// When the state cannot be read, every bit is dropped: the next press re-arms
+// the button, while a stale held bit would keep its action firing.
+func (is *InputService) resyncNode(n *inputNode) {
+	keys, err := evdevKeyState(n.dev)
+	if err != nil {
+		keys = nil
+	}
+	mask := maskFromKeyState(n, keys)
+	n.mask.Store(mask)
+	// A volume key whose press fired the brightness chord keeps that choice
+	// only while it is still down; the rest of the chord state is re-derived.
+	n.volChord.Store(n.volChord.Load() & mask)
+	n.xboxModifier.Store(n.scheme == SchemeXbox && mask&(1<<DeviceIDJoypadSelect) != 0)
+}
+
+// evdevKeyState reads the device's held-key bitset (EVIOCGKEY). A nil device
+// (tests, or a listener that never opened) reports no held keys.
+func evdevKeyState(dev *os.File) ([]byte, error) {
+	if dev == nil {
+		return nil, nil
+	}
+	keys := make([]byte, (keyMax+7)/8)
+	// EVIOCGKEY(len) = _IOC(_IOC_READ, 'E', 0x18, len)
+	req := uint(0x80000000 | len(keys)<<16 | 0x45<<8 | 0x18)
+	for {
+		// IoctlSetInt forwards its argument verbatim to ioctl(2), so the
+		// pointer's bit pattern is the buffer argument the request expects.
+		err := unix.IoctlSetInt(int(dev.Fd()), req, int(uintptr(unsafe.Pointer(&keys[0]))))
+		if err == unix.EINTR || err == unix.EAGAIN {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return keys, nil
+	}
+}
+
+// maskFromKeyState maps a held-key bitset to one node's button mask, including
+// the virtual volume bits of the handheld's own controls.
+func maskFromKeyState(n *inputNode, keys []byte) uint32 {
+	binds := evdevBinds
+	if n.scheme == SchemeXbox {
+		binds = evdevBindsXbox
+	}
+	var mask uint32
+	for code, btn := range binds {
+		if keyHeld(keys, code) {
+			mask |= 1 << btn
+		}
+	}
+	if !n.external {
+		if keyHeld(keys, keyVolumeUp) {
+			mask |= 1 << ActionVolumeUp
+		}
+		if keyHeld(keys, keyVolumeDown) {
+			mask |= 1 << ActionVolumeDown
+		}
+	}
+	return mask
+}
+
+// keyHeld reports whether code is set in an evdev key bitset.
+func keyHeld(keys []byte, code uint16) bool {
+	i := int(code) / 8
+	return i < len(keys) && keys[i]&(1<<(code%8)) != 0
+}
+
 // hotkeyLog reports whether MINIME_HOTKEY_LOG is set; every hotkey stage
 // (device events, emissions, handler invocations) logs under it so a dead
 // key can be traced to the stage that dropped it.
@@ -668,6 +749,16 @@ var hotkeyLog = sync.OnceValue(func() bool {
 })
 
 func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
+	if ev.Type == evSyn {
+		// When its queue overflows the kernel drops the events it could not
+		// keep and marks the gap with SYN_DROPPED. A key-up may be in the lost
+		// batch, which would leave that button held in the mask forever: the
+		// UI's auto-repeat would then never stop. Re-read the device state.
+		if ev.Code == synDropped {
+			is.resyncNode(n)
+		}
+		return
+	}
 	if ev.Type == evSw {
 		if ev.Code == swLid || ev.Code == swHeadphoneInsert {
 			if fn := is.switchHandler(); fn != nil {
