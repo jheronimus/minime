@@ -457,7 +457,7 @@ func TestFindSavestates(t *testing.T) {
 func TestCompactSavestates(t *testing.T) {
 	dir := t.TempDir()
 	title := "Stack Game"
-	for slot := 0; slot < 4; slot++ {
+	for slot := range 4 {
 		if err := os.MkdirAll(gameSaveDir(dir, title), 0o755); err != nil {
 			t.Fatal(err)
 		}
