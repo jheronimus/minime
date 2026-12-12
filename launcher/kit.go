@@ -554,7 +554,7 @@ type Theme struct {
 	shadow       color.RGBA // drop-shadow tint under floating surfaces
 
 	// The full-screen menu replaces the card with text over a dimmed frame,
-	// like MinUI and Allium; these are its backdrop and foreground colors.
+	// these are its backdrop and foreground colors.
 	// They follow the palette: off-white with dark text in Light, near-black
 	// with light text in Dark.
 	menuScrim     color.RGBA

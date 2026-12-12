@@ -25,11 +25,11 @@ var bezelFS embed.FS
 type ScalingMode int
 
 const (
-	// ScalingAspect preserves the core's reported aspect ratio (MinUI "Aspect").
+	// ScalingAspect preserves the core's reported aspect ratio
 	ScalingAspect ScalingMode = iota
-	// ScalingNative uses an integer pixel multiple (MinUI "Native").
+	// ScalingNative uses an integer pixel multiple
 	ScalingNative
-	// ScalingStretch fills the panel with non-square pixels (MinUI "Fullscreen").
+	// ScalingStretch fills the panel with non-square pixels
 	ScalingStretch
 )
 
@@ -427,7 +427,7 @@ func (e *Effects) drawEffect(screen *ebiten.Image, r image.Rectangle, cellW, cel
 
 // buildEffectOverlay rasterizes the dark cell borders once; the result is drawn as a single GPU blit per frame.
 func buildEffectOverlay(w, h, cellW, cellH int, eff ScreenEffect) *ebiten.Image {
-	const alpha = 0x60 // ~37% black: MinUI's grid sits around 40-50%
+	const alpha = 0x60 // ~37% black
 	buf := make([]byte, w*h*4)
 	for y := range h {
 		hLine := cellH > 1 && y%cellH == 0
