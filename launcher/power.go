@@ -149,7 +149,7 @@ func (p *Power) SetBrightness(val int) error {
 	return os.WriteFile(path, []byte(strconv.Itoa(val)+"\n"), 0644)
 }
 
-// AdjustBrightness steps the display backlight by 10%.
+// AdjustBrightness steps the display backlight by 10% and shows the brightness pill.
 func (p *Power) AdjustBrightness(increase bool) {
 	p.mu.RLock()
 	cur := p.brightness
@@ -162,6 +162,15 @@ func (p *Power) AdjustBrightness(increase bool) {
 		target = cur - step
 	}
 	_ = p.SetBrightness(target)
+	if p.deps.Notify != nil {
+		p.deps.Notify(NoticeOptions{
+			Icon:      IconSun,
+			Title:     "Brightness",
+			Value:     p.Brightness(),
+			Max:       p.MaxBrightness(),
+			Placement: noticeTopRight,
+		})
+	}
 }
 
 // probeBacklight discovers the backlight device. The chosen path is fixed during initialization and immutable afterwards, so SetBrightness may read it under the state mutex alone.

@@ -222,7 +222,7 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	}
 
 	// Input is locked on the progress screen: nothing navigates or cancels.
-	if act := m.Update(); act != MenuResultNone {
+	if act := m.Update(0); act != MenuResultNone {
 		t.Fatalf("progress screen must swallow input, got %v", act)
 	}
 	if m.updOverlay != updProgress {
@@ -232,7 +232,7 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	// The failed install returns to the dialog with the error surfaced.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		m.Update() // applies the result the install worker posts
+		m.Update(0) // applies the result the install worker posts
 		if m.updOverlay == updConfirm && !m.isBusy() && m.getStatus() != "" {
 			break
 		}

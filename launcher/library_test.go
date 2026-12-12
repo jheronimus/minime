@@ -237,8 +237,8 @@ func TestLibraryRemoveDropsCoreOptions(t *testing.T) {
 	}
 }
 
-// gameOptionsFixture builds a card with a two-version GBA game, a fake core directory carrying two GBA cores, and a browser to post results through.
-func gameOptionsFixture(t *testing.T) (*Browser, *gameOptions, string) {
+// gameEditFixture builds a card with a two-version GBA game, a fake core directory carrying two GBA cores, and a browser to post results through.
+func gameEditFixture(t *testing.T) (*Browser, *gameEdit, string) {
 	t.Helper()
 	root := t.TempDir()
 	roms := filepath.Join(root, "roms", "gba")
@@ -263,9 +263,9 @@ func gameOptionsFixture(t *testing.T) (*Browser, *gameOptions, string) {
 	}
 
 	b := &Browser{roots: []string{root}, dispatch: make(chan func(), 16)}
-	o := newGameOptions(games[0], nil, 0)
-	b.opts = o
-	return b, o, filepath.Join(root, "roms")
+	ge := newGameEdit(games[0], nil)
+	b.edit = ge
+	return b, ge, filepath.Join(root, "roms")
 }
 
 // drainDispatch drains the browser's posted results; cond-style helpers call it before checking their condition.
@@ -280,60 +280,58 @@ func drainDispatch(b *Browser) {
 	}
 }
 
-func TestGameOptionsVersionAndCore(t *testing.T) {
-	b, o, roms := gameOptionsFixture(t)
+func TestGameEditVersionAndCore(t *testing.T) {
+	b, ge, roms := gameEditFixture(t)
 
 	// Rows: Version, Core (two cores installed), Rescrape, Delete.
-	if rows := o.menuRows(); len(rows) != 4 || rows[0] != rowVersion || rows[1] != rowCore {
-		t.Fatalf("menu rows = %v", rows)
+	if rows := ge.rows(); len(rows) != 4 || rows[0] != geRowVersion || rows[1] != geRowCore {
+		t.Fatalf("rows = %v", rows)
 	}
 
-	// A on Version opens the version page on the remembered entry.
-	o.update(b, 1<<DeviceIDJoypadA)
-	if o.page != goVersion {
-		t.Fatalf("page = %v, want goVersion", o.page)
+	// A on Version opens the picker; B returns to the editor.
+	ge.update(b, 1<<DeviceIDJoypadA)
+	if ge.page != geScreenVersion {
+		t.Fatalf("page = %v, want geScreenVersion", ge.page)
+	}
+	ge.update(b, 1<<DeviceIDJoypadB)
+	if ge.page != geScreenEdit {
+		t.Fatalf("page = %v, want geScreenEdit", ge.page)
 	}
 
-	// B returns to the menu without changing anything.
-	o.update(b, 1<<DeviceIDJoypadB)
-	if o.page != goMenu {
-		t.Fatalf("page = %v, want goMenu", o.page)
+	ge.update(b, 1<<DeviceIDJoypadA)
+	ge.update(b, 1<<DeviceIDJoypadDown)
+	ge.update(b, 1<<DeviceIDJoypadA)
+	if ge.page != geScreenEdit {
+		t.Fatalf("page = %v, want geScreenEdit after pick", ge.page)
 	}
-
-	o.update(b, 1<<DeviceIDJoypadA)
-	o.update(b, 1<<DeviceIDJoypadDown)
-	o.update(b, 1<<DeviceIDJoypadA)
-	if o.page != goMenu {
-		t.Fatalf("page = %v, want goMenu after pick", o.page)
-	}
-	want := o.game.Versions[1].RelPath
+	want := ge.game.Versions[1].RelPath
 	if got := libraryRecord(roms, "gba", "Sonic").Version; got != want {
 		t.Fatalf("version = %q, want %q", got, want)
 	}
 
-	// Core page: picking the second core persists it.
-	o.update(b, 1<<DeviceIDJoypadDown)
-	o.update(b, 1<<DeviceIDJoypadA)
-	if o.page != goCore || len(o.cores) != 2 {
-		t.Fatalf("page = %v cores = %v", o.page, o.cores)
+	// Core row: Down to it, A opens the picker, Down picks the second core.
+	ge.update(b, 1<<DeviceIDJoypadDown)
+	ge.update(b, 1<<DeviceIDJoypadA)
+	if ge.page != geScreenCore || len(ge.cores) != 2 {
+		t.Fatalf("page = %v cores = %v", ge.page, ge.cores)
 	}
-	o.update(b, 1<<DeviceIDJoypadDown)
-	o.update(b, 1<<DeviceIDJoypadA)
+	ge.update(b, 1<<DeviceIDJoypadDown)
+	ge.update(b, 1<<DeviceIDJoypadA)
 	if got := libraryRecord(roms, "gba", "Sonic").Core; got != "gpsp_libretro" {
 		t.Fatalf("core = %q, want gpsp_libretro", got)
 	}
 
-	// B on the menu closes the flow.
-	o.update(b, 1<<DeviceIDJoypadB)
-	if b.opts != nil {
+	// B on the editor closes the flow.
+	ge.update(b, 1<<DeviceIDJoypadB)
+	if b.edit != nil {
 		t.Fatal("flow still open after B")
 	}
 }
 
 // TestBrowserLaunchVersionDefaults pins the picker removal: a launch uses the remembered version, else the game's original (first) version.
 func TestBrowserLaunchVersionDefaults(t *testing.T) {
-	b, o, roms := gameOptionsFixture(t)
-	g := o.game
+	b, ge, roms := gameEditFixture(t)
+	g := ge.game
 
 	req := b.launchOrPick(g)
 	if req == nil || req.ROMPath != g.Versions[0].Path {
@@ -351,117 +349,114 @@ func TestBrowserLaunchVersionDefaults(t *testing.T) {
 
 // TestBrowserSelectOpensOptions covers the Select trigger: Select opens the game options menu, A still launches.
 func TestBrowserSelectOpensOptions(t *testing.T) {
-	b, o, _ := gameOptionsFixture(t)
-	b.games = []GameEntry{o.game}
-	b.opts = nil // drive the browser directly, not the open flow
+	b, ge, _ := gameEditFixture(t)
+	b.games = []GameEntry{ge.game}
+	b.edit = nil // drive the browser directly, not the open flow
 
 	// A launches.
-	if req := b.update(1 << DeviceIDJoypadA); req == nil || req.ROMPath != o.game.Versions[0].Path {
+	if req := b.update(1 << DeviceIDJoypadA); req == nil || req.ROMPath != ge.game.Versions[0].Path {
 		t.Fatalf("launch = %+v, want the original version", req)
 	}
-	b.opts = nil
+	b.edit = nil
 
-	// Select opens the options menu without launching.
+	// Select opens the game editor without launching.
 	if req := b.update(1 << DeviceIDJoypadSelect); req != nil {
 		t.Fatalf("select must not launch, got %+v", req)
 	}
 	b.mu.RLock()
-	open := b.opts != nil && b.opts.page == goMenu
+	open := b.edit != nil && b.edit.page == geScreenEdit
 	b.mu.RUnlock()
 	if !open {
-		t.Fatal("select did not open the game options menu")
+		t.Fatal("select did not open the game editor")
 	}
 }
 
-// TestGameOptionsRescrapeFlow drives the whole rescrape path against a stub server: keyboard → search → preview → back to matches → preview → apply.
-func TestGameOptionsRescrapeFlow(t *testing.T) {
-	b, o, roms := gameOptionsFixture(t)
+// TestGameEditRescrapeFlow drives the whole rescrape path against a stub server: keyboard → search → preview → back to matches → preview → apply.
+func TestGameEditRescrapeFlow(t *testing.T) {
+	b, ge, roms := gameEditFixture(t)
 	scraper := rescrapeStub(t, roms)
-	o.scraper = scraper
+	ge.scraper = scraper
 	defer func() { _ = scraper.Close() }()
 
-	// Menu → Rescrape row (third): the keyboard opens prefilled.
-	o.update(b, 1<<DeviceIDJoypadDown)
-	o.update(b, 0)
-	o.update(b, 1<<DeviceIDJoypadDown)
-	o.update(b, 0)
-	o.update(b, 1<<DeviceIDJoypadA)
-	if o.page != goScrape || o.kb.text() != o.game.Title {
-		t.Fatalf("page = %v text = %q", o.page, o.kb.text())
+	// Editor → Rescrape row (third): the keyboard opens prefilled.
+	ge.pages[geScreenEdit].cursor = 2
+	ge.update(b, 1<<DeviceIDJoypadA)
+	if !ge.kbOpen || ge.kb.text() != ge.game.Title {
+		t.Fatalf("kbOpen = %v text = %q", ge.kbOpen, ge.kb.text())
 	}
 
 	// START submits the search.
-	o.update(b, 1<<DeviceIDJoypadStart)
+	ge.update(b, 1<<DeviceIDJoypadStart)
 	waitFor(t, 5*time.Second, func() bool {
 		drainDispatch(b)
-		return o.page == goMatches
+		return ge.page == geScreenMatches && !ge.searching
 	})
-	if len(o.matches) != 2 {
-		t.Fatalf("matches = %+v", o.matches)
+	if len(ge.matches) != 2 {
+		t.Fatalf("matches = %+v", ge.matches)
 	}
 
 	// A on a match previews its art.
-	o.update(b, 1<<DeviceIDJoypadA)
+	ge.update(b, 1<<DeviceIDJoypadA)
 	waitFor(t, 5*time.Second, func() bool {
 		drainDispatch(b)
-		return o.page == goPreview
+		return ge.page == geScreenPreview
 	})
-	if len(o.previewArt.BG) == 0 || len(o.previewArt.Wheel) == 0 {
-		t.Fatalf("preview art = %+v", o.previewArt)
+	if len(ge.previewArt.BG) == 0 || len(ge.previewArt.Wheel) == 0 {
+		t.Fatalf("preview art = %+v", ge.previewArt)
 	}
 
 	// B walks back to the matches, A forward again.
-	o.update(b, 1<<DeviceIDJoypadB)
-	if o.page != goMatches {
-		t.Fatalf("page = %v, want goMatches after B", o.page)
+	ge.update(b, 1<<DeviceIDJoypadB)
+	if ge.page != geScreenMatches {
+		t.Fatalf("page = %v, want geScreenMatches after B", ge.page)
 	}
-	o.update(b, 1<<DeviceIDJoypadA)
+	ge.update(b, 1<<DeviceIDJoypadA)
 	waitFor(t, 5*time.Second, func() bool {
 		drainDispatch(b)
-		return o.page == goPreview
+		return ge.page == geScreenPreview
 	})
 
-	// X applies the match: art written, status scraped, back to the menu.
-	o.update(b, 1<<DeviceIDJoypadX)
+	// X applies the match: art written, status scraped, back to the editor.
+	ge.update(b, 1<<DeviceIDJoypadX)
 	waitFor(t, 5*time.Second, func() bool {
 		drainDispatch(b)
-		return o.page == goMenu
+		return ge.page == geScreenEdit
 	})
-	mediaDir := ssMediaDir(roms, o.game.System)
+	mediaDir := ssMediaDir(roms, ge.game.System)
 	for _, name := range []string{"Sonic.png", "Sonic_wheel.png"} {
 		if !fileExists(filepath.Join(mediaDir, name)) {
 			t.Fatalf("%s was not applied", name)
 		}
 	}
-	if got := libraryRecord(roms, o.game.System, o.game.Title).ScrapeStatus; got != ScrapeStatusScraped {
+	if got := libraryRecord(roms, ge.game.System, ge.game.Title).ScrapeStatus; got != ScrapeStatusScraped {
 		t.Fatalf("scrape status = %q, want scraped", got)
 	}
 }
 
-// TestGameOptionsRescrapeBackToMenu covers the full back walk: matches → keyboard (text kept) → options menu.
-func TestGameOptionsRescrapeBackToMenu(t *testing.T) {
-	b, o, roms := gameOptionsFixture(t)
+// TestGameEditRescrapeBackToMenu covers the full back walk: matches → keyboard (text kept) → editor.
+func TestGameEditRescrapeBackToMenu(t *testing.T) {
+	b, ge, roms := gameEditFixture(t)
 	scraper := rescrapeStub(t, roms)
-	o.scraper = scraper
+	ge.scraper = scraper
 	defer func() { _ = scraper.Close() }()
 
-	o.list.cursor = 2 // Rescrape row
-	o.update(b, 1<<DeviceIDJoypadA)
-	o.kb.open("Custom query")
-	o.update(b, 1<<DeviceIDJoypadStart)
+	ge.pages[geScreenEdit].cursor = 2 // Rescrape row
+	ge.update(b, 1<<DeviceIDJoypadA)
+	ge.kb.open("Custom query")
+	ge.update(b, 1<<DeviceIDJoypadStart)
 	waitFor(t, 5*time.Second, func() bool {
 		drainDispatch(b)
-		return o.page == goMatches
+		return ge.page == geScreenMatches && !ge.searching
 	})
 
-	o.update(b, 1<<DeviceIDJoypadB)
-	if o.page != goScrape || o.kb.text() != "Custom query" {
-		t.Fatalf("page = %v text = %q, want keyboard with text kept", o.page, o.kb.text())
+	ge.update(b, 1<<DeviceIDJoypadB)
+	if !ge.kbOpen || ge.kb.text() != "Custom query" {
+		t.Fatalf("kbOpen = %v text = %q, want keyboard with text kept", ge.kbOpen, ge.kb.text())
 	}
-	o.update(b, 0)
-	o.update(b, 1<<DeviceIDJoypadB)
-	if o.page != goMenu {
-		t.Fatalf("page = %v, want goMenu", o.page)
+	ge.update(b, 0)
+	ge.update(b, 1<<DeviceIDJoypadB)
+	if ge.page != geScreenEdit || ge.kbOpen {
+		t.Fatalf("page = %v kbOpen = %v, want the editor", ge.page, ge.kbOpen)
 	}
 }
 
@@ -485,32 +480,32 @@ func TestGameOptionsDelete(t *testing.T) {
 	}
 
 	b := &Browser{roots: []string{root}, dispatch: make(chan func(), 16)}
-	o := newGameOptions(games[0], nil, 0)
-	b.opts = o
+	ge := newGameEdit(games[0], nil)
+	b.edit = ge
 
 	// Enter Delete and answer Cancel: nothing is removed.
-	o.list.cursor = len(o.menuRows()) - 1
-	o.update(b, 1<<DeviceIDJoypadA)
-	if o.page != goDelete {
-		t.Fatalf("page = %v, want goDelete", o.page)
+	ge.pages[geScreenEdit].cursor = len(ge.rows()) - 1
+	ge.update(b, 1<<DeviceIDJoypadA)
+	if ge.page != geScreenDelete {
+		t.Fatalf("page = %v, want geScreenDelete", ge.page)
 	}
-	o.update(b, 0)                  // release A before the next press
-	o.update(b, 1<<DeviceIDJoypadA) // Cancel is selected by default
-	if o.page != goMenu {
-		t.Fatalf("page = %v, want goMenu after cancel", o.page)
+	ge.update(b, 0)                  // release A before the next press
+	ge.update(b, 1<<DeviceIDJoypadA) // Cancel is selected by default
+	if ge.page != geScreenEdit {
+		t.Fatalf("page = %v, want geScreenEdit after cancel", ge.page)
 	}
 	if !fileExists(filepath.Join(psx, "Game (Disc 1).cue")) {
 		t.Fatal("cancel deleted the game")
 	}
 
 	// Enter Delete and confirm.
-	o.update(b, 0) // release the cancel press
-	o.list.cursor = len(o.menuRows()) - 1
-	o.update(b, 1<<DeviceIDJoypadA)
-	o.update(b, 0)
-	o.confirm.Selected = 1
-	o.update(b, 1<<DeviceIDJoypadA)
-	if b.opts != nil {
+	ge.update(b, 0) // release the cancel press
+	ge.pages[geScreenEdit].cursor = len(ge.rows()) - 1
+	ge.update(b, 1<<DeviceIDJoypadA)
+	ge.update(b, 0)
+	ge.confirm.Selected = 1
+	ge.update(b, 1<<DeviceIDJoypadA)
+	if b.edit != nil {
 		t.Fatal("flow still open after delete")
 	}
 	for _, name := range []string{

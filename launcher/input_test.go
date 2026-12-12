@@ -433,3 +433,30 @@ func TestVolumeChordAcrossNodes(t *testing.T) {
 		t.Fatalf("standalone volume = %v, want repeated ShortcutVolumeDown", got)
 	}
 }
+
+// TestUiInputPollHeldButtons pins the arbiter guarantee that replaced the old
+// per-screen repeaters and SeedInput calls: a button held across consumer
+// changes (gameplay → menu → dialog → browser) never re-fires as a fresh
+// press, while a genuine release-and-press still registers.
+func TestUiInputPollHeldButtons(t *testing.T) {
+	var p uiInputPoll
+	const a = 1 << DeviceIDJoypadA
+
+	// First sight of A is an edge regardless of owner.
+	if got := p.poll(a, uiOwnerNone); got != a {
+		t.Fatalf("first poll = %x, want the press", got)
+	}
+	// Held through every handoff: never an edge again.
+	for _, owner := range []uiOwner{uiOwnerList, uiOwnerDialog, uiOwnerList, uiOwnerNone} {
+		if got := p.poll(a, owner); got != 0 {
+			t.Fatalf("held A under owner %d = %x, want 0", owner, got)
+		}
+	}
+	// Release, then press again: the new press registers.
+	if got := p.poll(0, uiOwnerList); got != 0 {
+		t.Fatalf("release poll = %x, want 0", got)
+	}
+	if got := p.poll(a, uiOwnerList); got != a {
+		t.Fatalf("re-press = %x, want the press", got)
+	}
+}

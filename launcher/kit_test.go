@@ -64,13 +64,6 @@ func TestButtonRepeater(t *testing.T) {
 	if got := r.poll(down, DeviceIDJoypadUp, DeviceIDJoypadDown); got != down {
 		t.Fatal("new direction never repeated")
 	}
-
-	// reset seeds the mask: a button held before the reset (e.g. the one that
-	// opened the menu) must not count as just-pressed afterwards.
-	r.reset(up)
-	if got := r.poll(up, DeviceIDJoypadUp); got != 0 {
-		t.Fatal("held button counted as just-pressed after reset")
-	}
 }
 
 func TestMoveCursor(t *testing.T) {

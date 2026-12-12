@@ -102,7 +102,7 @@ func TestBrowserFileWatch(t *testing.T) {
 	}
 	roms := filepath.Join(root, "roms")
 
-	b := NewBrowser(roms, nil)
+	b := NewBrowser(roms)
 	defer func() {
 		_ = b.Close()
 	}()
@@ -122,46 +122,29 @@ func TestBrowserFileWatch(t *testing.T) {
 	t.Fatalf("timed out waiting for fsnotify rescan")
 }
 
-// TestBrowserSeedInputAfterSession covers the regression where quitting a game reopened the resume prompt: the A held while confirming Quit Game registered as a fresh press in the browser, and its release launched the game again.
-func TestBrowserSeedInputAfterSession(t *testing.T) {
+// TestBrowserUpdatePressedInput covers the pressed-mask contract: the browser
+// consumes this frame's edge-detected buttons from the app's input arbiter —
+// each call's mask is already a press, so two A polls launch twice.
+func TestBrowserUpdatePressedInput(t *testing.T) {
 	root := t.TempDir()
 	roms := filepath.Join(root, "roms", "gba")
 	mustWriteFile(t, filepath.Join(roms, "Sonic (USA).gba"), "")
 
-	// buildLaunch needs an installed core for the system.
 	core := t.TempDir()
 	oldCoreDir := coreDir
 	coreDir = core
 	t.Cleanup(func() { coreDir = oldCoreDir })
 	mustWriteFile(t, filepath.Join(core, "mgba_libretro.so"), "")
 
-	games, err := ScanROMs(filepath.Join(root, "roms"))
-	if err != nil || len(games) != 1 {
-		t.Fatalf("ScanROMs: %v %+v", err, games)
+	b := NewBrowser(filepath.Join(root, "roms"))
+	b.refreshGames()
+	if len(b.games) != 1 {
+		t.Fatalf("games = %+v", b.games)
 	}
 
-	input := NewInputService(nil)
-	defer func() { _ = input.Close() }()
-	pad := &inputNode{path: "/dev/input/event9", scheme: SchemeAnbernic, stop: make(chan struct{})}
-	input.mu.Lock()
-	input.nodes[pad.path] = pad
-	input.mu.Unlock()
-
-	b := &Browser{roots: []string{root}, input: input, dispatch: make(chan func(), 16)}
-	b.games = games
-
-	// A launches on press.
-	if req := b.update(1 << DeviceIDJoypadA); req == nil {
-		t.Fatal("A did not launch")
-	}
-
-	// The session hands control back while A is still held from quitting.
-	pad.mask.Store(1 << DeviceIDJoypadA)
-	b.SeedInput()
-	if req := b.update(1 << DeviceIDJoypadA); req != nil {
-		t.Fatalf("A held through the handoff must not launch, got %+v", req)
-	}
-	if req := b.update(0); req != nil {
-		t.Fatalf("A release after the handoff must not launch, got %+v", req)
+	for i := range 2 {
+		if req := b.update(1 << DeviceIDJoypadA); req == nil {
+			t.Fatalf("poll %d: A did not launch", i)
+		}
 	}
 }
