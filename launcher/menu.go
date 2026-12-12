@@ -610,7 +610,7 @@ func (m *Menu) openPage(id menuItemID) MenuResult {
 }
 
 // mainItems builds the main page rows for the current context. In-game the
-// list follows MinUI and Allium (Continue, Save, Load, Options, ... Quit); the
+// list adds game-specific commands (Continue, Save, Load, Options, ... Quit); the
 // launcher keeps its flat list of system pages.
 func (m *Menu) mainItems() []MenuItem {
 	if m.inGame {
@@ -2103,7 +2103,7 @@ const menuMarginX = 28
 // instead of running underneath it.
 const menuTrayReserve = 190
 
-// drawScreen paints the full-screen menu shell over the frozen frame — the backdrop scrim and the page heading — and returns the content column pages render into. Like MinUI and Allium there is no panel: entries sit directly on the dimmed frame.
+// drawScreen paints the full-screen menu shell over the frozen frame — the backdrop scrim and the page heading — and returns the content column pages render into. There is no panel: entries sit directly on the dimmed frame.
 func (m *Menu) drawScreen(screen *ebiten.Image, w, h int) image.Rectangle {
 	screen.Fill(theme.menuScrim)
 	const titleSize, titleWeight = textTitle + 6, weightBold

@@ -1,4 +1,4 @@
-// testkey.go is the key tester: the launcher-only page that reports every physical button's pressed state, grouped MinUI-minput style.
+// testkey.go is the key tester: the launcher-only page that reports every physical button's pressed state
 package main
 
 import (
@@ -13,7 +13,7 @@ type testKey struct {
 	bit   uint32
 }
 
-// testGroups mirrors MinUI's minput layout: every physical button grouped by where it sits on the handheld. Pressed state comes from the same raw mask the input service dispatches shortcuts from. L3/R3 only appear when the board actually has clickable sticks.
+// every physical button grouped by where it sits on the handheld. Pressed state comes from the same raw mask the input service dispatches shortcuts from. L3/R3 only appear when the board actually has clickable sticks.
 func (m *Menu) testGroups() []struct {
 	label string
 	keys  []testKey
