@@ -902,6 +902,9 @@ func (s *GameSession) LoadState(slot int) error { return s.frame.LoadSavestate(s
 // DeleteState removes a savestate slot and its thumbnail.
 func (s *GameSession) DeleteState(slot int) error { return s.frame.DeleteSavestate(slot) }
 
+// CompactSlots renumbers the surviving savestate slots to fill deleted gaps.
+func (s *GameSession) CompactSlots() error { return s.frame.CompactSavestates() }
+
 // Thumbnail decodes a slot's thumbnail, if present.
 func (s *GameSession) Thumbnail(slot int) (image.Image, bool) { return s.frame.Thumbnail(slot) }
 

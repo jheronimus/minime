@@ -452,6 +452,56 @@ func TestFindSavestates(t *testing.T) {
 	}
 }
 
+// Deleting a middle slot leaves a hole until the menu closes; compaction then
+// moves the later states down and renumbers them like a stack.
+func TestCompactSavestates(t *testing.T) {
+	dir := t.TempDir()
+	title := "Stack Game"
+	for slot := 0; slot < 4; slot++ {
+		if err := os.MkdirAll(gameSaveDir(dir, title), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeStateFile(stateFilePath(dir, title, slot), []byte{byte(slot)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(thumbnailPath(dir, title, slot), []byte{byte(slot)}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fc := &FrameController{saveDir: dir, title: title}
+
+	// The menu deletes slot 2 and only quits afterwards.
+	if err := fc.DeleteSavestate(2); err != nil {
+		t.Fatalf("DeleteSavestate: %v", err)
+	}
+	if slots := FindSavestates(dir, title); !slots[3].Exists || slots[2].Exists {
+		t.Fatalf("expected the hole to stay while the menu is open: %+v", slots)
+	}
+
+	if err := fc.CompactSavestates(); err != nil {
+		t.Fatalf("CompactSavestates: %v", err)
+	}
+	slots := FindSavestates(dir, title)
+	if len(slots) != 3 {
+		t.Fatalf("expected 3 slots after compaction, got %d", len(slots))
+	}
+	for slot, want := range []byte{0, 1, 3} {
+		raw, err := readStateFile(stateFilePath(dir, title, slot))
+		if err != nil || len(raw) != 1 || raw[0] != want {
+			t.Fatalf("slot %d holds %q (err=%v), want %d", slot, raw, err, want)
+		}
+		if _, err := os.Stat(thumbnailPath(dir, title, slot)); err != nil {
+			t.Fatalf("thumbnail for slot %d missing: %v", slot, err)
+		}
+	}
+	if _, err := os.Stat(stateFilePath(dir, title, 3)); !os.IsNotExist(err) {
+		t.Fatalf("slot 3 must be gone after compaction")
+	}
+	if fc.activeSlot != 3 {
+		t.Fatalf("expected the save target to follow the stack (3), got %d", fc.activeSlot)
+	}
+}
+
 // States from builds that kept them flat in saves/ move into the per-game folder once, and a newer state already in place is never overwritten.
 func TestMigrateSavestateLayout(t *testing.T) {
 	dir := t.TempDir()

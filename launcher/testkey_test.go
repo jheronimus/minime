@@ -5,11 +5,11 @@ import "testing"
 func TestMenuKeyTesterLauncherOnly(t *testing.T) {
 	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
 	m.Open(false, "")
-	m.cur().cursor = 3 // Interface
+	m.cur().cursor = 2 // Interface
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageInterface {
 		t.Fatalf("expected interface page, page=%v act=%v", m.page, act)
 	}
-	m.cur().cursor = 2 // Key Tester, below Theme and Interface Sounds
+	m.cur().cursor = 3 // Key Tester, below Theme, Interface Sounds and Scraper account
 	if act := m.updateInterface(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageKeyTest {
 		t.Fatalf("expected key tester page, page=%v act=%v", m.page, act)
 	}

@@ -105,7 +105,7 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
-	if len(sysItems) != 6 || sysItems[0].id != menuItemWiFi || sysItems[2].id != menuItemAccounts || sysItems[3].id != menuItemInterface || sysItems[4].action != menuActionCheckUpdate || sysItems[5].action != menuActionPowerOff {
+	if len(sysItems) != 5 || sysItems[0].id != menuItemWiFi || sysItems[1].id != menuItemBluetooth || sysItems[2].id != menuItemInterface || sysItems[3].action != menuActionCheckUpdate || sysItems[4].action != menuActionPowerOff {
 		t.Fatalf("unexpected in-system items: %+v", sysItems)
 	}
 
@@ -132,7 +132,7 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	// Power Off is a launcher entry: the in-game menu only leaves the game.
 	m.Open(false, "")
-	m.cur().cursor = 6
+	m.cur().cursor = 4
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultPoweroff {
 		t.Fatalf("expected MenuResultPoweroff, got %v", act)
 	}
@@ -464,9 +464,13 @@ func TestMenuAccountsPage(t *testing.T) {
 	m.BindAccounts(settings, scraper)
 	m.Open(false, "")
 
-	// The third system-menu entry opens the accounts page.
+	// The Interface page hosts the Scraper account entry.
 	m.cur().cursor = 2
-	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageAccounts {
+	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageInterface {
+		t.Fatalf("expected interface page, got page=%v act=%v", m.page, act)
+	}
+	m.cur().cursor = 2 // Theme, Interface Sounds, Scraper account
+	if act := m.updateInterface(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageAccounts {
 		t.Fatalf("expected accounts page, got page=%v act=%v", m.page, act)
 	}
 
@@ -592,6 +596,8 @@ func (s *stubSavestates) DeleteState(slot int) error {
 	s.deleted = append(s.deleted, slot)
 	return nil
 }
+
+func (s *stubSavestates) CompactSlots() error { return nil }
 
 func (s *stubSavestates) Thumbnail(int) (image.Image, bool) { return nil, false }
 

@@ -554,7 +554,6 @@ func (l *uiList) rowOptions(i int, onScrim bool) RowOptions {
 		Icon:        it.icon,
 		Value:       it.value,
 		ValueIcons:  it.valueIcons,
-		Stepper:     it.stepper,
 		Chevron:     it.chevron,
 		Checked:     it.checked,
 		Destructive: it.destructive,
@@ -633,11 +632,17 @@ func (d *dialog) draw(dst *ebiten.Image) {
 	)
 	titleH := int(textHeight("Ay", textTitle, weightSemiBold))
 	subLineH := int(textHeight("Ay", textSmall, weightRegular)) + 4
+	// Wrap the body to the panel's inner width, so long hints stay inside
+	// the window instead of running past its edges.
+	const bodyInset = 24
 	var subLines []string
 	for line := range strings.SplitSeq(strings.TrimRight(d.Body, "\n"), "\n") {
-		if strings.TrimSpace(line) != "" {
-			subLines = append(subLines, line)
+		if strings.TrimSpace(line) == "" {
+			continue
 		}
+		subLines = append(subLines, wrapText(line, float64(dialogW-2*bodyInset), func(s string) float64 {
+			return textWidth(s, textSmall, weightRegular)
+		})...)
 	}
 	subH := len(subLines) * subLineH
 	boxH := 24 + titleH + 4 + subH + 14 + len(d.Actions)*rowH + (len(d.Actions)-1)*rowGap + 24

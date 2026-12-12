@@ -150,21 +150,26 @@ func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, a
 
 // drawBase renders the bottom layer: the running game or the browser, plus
 // the pause label. On HDMI with a session the game already went to the screen
-// at native resolution, so the base stays empty.
-func (a *app) drawBase(dst *ebiten.Image) {
+// at native resolution, so the base stays empty. It reports whether it wrote
+// the base, so chrome is painted only over a fresh frame and not composited
+// over itself on idle frames.
+func (a *app) drawBase(dst *ebiten.Image) bool {
+	painted := false
 	if a.session != nil {
 		if a.video.HDMI() {
-			return
+			return false
 		}
 		a.session.Draw(dst)
+		painted = true
 	} else if a.browser != nil {
-		a.browser.Draw(dst, a.frameWillPresent)
+		painted = a.browser.Draw(dst, a.frameWillPresent)
 	}
 	// The pause shortcut freezes the game under a small label; the menu has
 	// its own paused card, so only draw this while no overlay is open.
 	if a.paused && (a.menu == nil || !a.menu.IsOpen()) {
 		drawText(dst, "Paused", 24, 24, TextOptions{Size: textBody, Weight: weightSemiBold})
 	}
+	return painted
 }
 
 // drawMenuSurface renders the open system menu.
@@ -175,11 +180,14 @@ func (a *app) drawMenuSurface(dst *ebiten.Image) {
 }
 
 // drawChromeSurface renders the launcher status bar and the FPS readout.
-func (a *app) drawChromeSurface(dst *ebiten.Image) {
+// painted reports whether the base layer was rewritten below it.
+func (a *app) drawChromeSurface(dst *ebiten.Image, painted bool) {
 	menuOpen := a.menu != nil && a.menu.IsOpen()
 	// Launcher chrome: status bar on every launcher-context screen, and over
-	// the full-screen in-game menu so the tray stays put there too.
-	if a.session == nil || menuOpen {
+	// the full-screen in-game menu so the tray stays put there too. On an
+	// idle frame the base is untouched, so redrawing the tray would blend
+	// its antialiased edges over the copy already on screen.
+	if (a.session == nil && painted) || menuOpen {
 		drawStatusBar(dst, dst.Bounds().Dx(), a.chromeStatus())
 	}
 	if a.showFPS {
@@ -201,9 +209,9 @@ func (a *app) drawDialogSurface(dst *ebiten.Image) {
 // drawSurfaces composites every screen layer in order: base, menu, chrome,
 // dialog, OSD.
 func (a *app) drawSurfaces(dst *ebiten.Image) {
-	a.drawBase(dst)
+	painted := a.drawBase(dst)
 	a.drawMenuSurface(dst)
-	a.drawChromeSurface(dst)
+	a.drawChromeSurface(dst, painted)
 	a.drawDialogSurface(dst)
 	a.osd.draw(dst)
 }
@@ -884,7 +892,7 @@ func (a *app) drawHDMI(screen *ebiten.Image, prof *frameProfiler) {
 		prof.record(&prof.base, start)
 		a.uiCanvas.Clear()
 		a.drawMenuSurface(a.uiCanvas)
-		a.drawChromeSurface(a.uiCanvas)
+		a.drawChromeSurface(a.uiCanvas, true)
 		a.drawDialogSurface(a.uiCanvas)
 		a.osd.draw(a.uiCanvas)
 	} else {
