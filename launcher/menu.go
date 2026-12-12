@@ -106,7 +106,6 @@ type MenuItem struct {
 	icon        IconName   // leading glyph before the label
 	value       string     // right-aligned secondary text
 	valueIcons  []IconName // glyphs between value and the right edge, keyed first
-	stepper     bool       // ‹ value › around value
 	chevron     bool       // value › — the row leads somewhere
 	checked     *bool      // radio state drawn before the label
 	destructive bool       // accent label (Quit, Power Off)
@@ -138,7 +137,7 @@ func newPages() []MenuPage {
 	pages[menuPageBT] = MenuPage{Title: "Bluetooth", layout: listRow, fixed: 1}
 	pages[menuPageGameSettings] = MenuPage{Title: "Emulation", layout: listRow}
 	pages[menuPageEffects] = MenuPage{Title: "Effects", layout: listRow}
-	pages[menuPageAccounts] = MenuPage{Title: "Online Accounts", layout: listRow}
+	pages[menuPageAccounts] = MenuPage{Title: "Scraper account", layout: listRow}
 	pages[menuPageInterface] = MenuPage{Title: "Interface", layout: listRow}
 	pages[menuPageKeyTest] = MenuPage{Title: "Key Tester", layout: listRow}
 	return pages
@@ -178,6 +177,10 @@ type Menu struct {
 	ssSlots []SavestateSlot
 	ssImgs  map[int]*ebiten.Image
 	ssSlot  int // strip slot cursor
+
+	// ssCompact latches a deleted slot: the stack renumbers its survivors only
+	// when the user leaves the menu, so the hole stays visible while deleting.
+	ssCompact bool
 
 	// Overwrite-save confirmation: the slot awaiting consent, the dialog
 	// cursor, and whether accepting/cancelling resumes the paused game (the
@@ -279,6 +282,9 @@ type SavestatesBackend interface {
 	Slots() []SavestateSlot
 	LoadState(slot int) error
 	DeleteState(slot int) error
+	// CompactSlots renumbers the existing slots to fill the gaps left by
+	// deleted states, like a stack.
+	CompactSlots() error
 	Thumbnail(slot int) (image.Image, bool)
 }
 
@@ -375,6 +381,15 @@ func (m *Menu) Close() {
 	if m.page == menuPageBT && m.bt != nil {
 		m.bt.StopDiscoveryAsync()
 	}
+	// Deleting a state leaves a hole while the menu is open, so the user sees
+	// which state went away. Quitting the menu closes the gap: the survivors
+	// move down and renumber like a stack.
+	if m.ssCompact && m.savestates != nil {
+		if err := m.savestates.CompactSlots(); err != nil {
+			m.setStatus("Renumber failed: " + err.Error())
+		}
+	}
+	m.ssCompact = false
 	// Leaving the menu drops staged option edits: the running core only ever
 	// receives values the user explicitly saved.
 	m.gsDraft = nil
@@ -544,7 +559,7 @@ func (m *Menu) volumeItem() MenuItem {
 	if m.audio != nil {
 		level = m.audio.VolumeLevel()
 	}
-	return MenuItem{action: menuActionVolume, label: "Sound Volume", value: strconv.Itoa(level), stepper: true}
+	return MenuItem{action: menuActionVolume, label: "Sound Volume", value: strconv.Itoa(level)}
 }
 
 // changeVolume steps the menu volume and shows the usual volume pill.
@@ -597,8 +612,8 @@ func (m *Menu) mainItems() []MenuItem {
 	if m.inGame {
 		items := []MenuItem{
 			{action: menuActionClose, label: "Continue"},
-			{action: menuActionSaveState, label: "Save", stepper: true},
-			{action: menuActionLoadState, label: "Load", stepper: true},
+			{action: menuActionSaveState, label: "Save"},
+			{action: menuActionLoadState, label: "Load"},
 		}
 		if m.controllersConnected() {
 			items = append(items, m.volumeItem())
@@ -612,16 +627,11 @@ func (m *Menu) mainItems() []MenuItem {
 		return append(items, MenuItem{action: menuActionQuitGame, label: "Quit", destructive: true})
 	}
 
-	updateVal := "Check for updates"
-	if m.upd.Pending() != nil {
-		updateVal = "Update ready to install"
-	}
 	items := []MenuItem{
 		{id: menuItemWiFi, label: "Wi-Fi", value: m.wifiValue()},
 		{id: menuItemBluetooth, label: "Bluetooth", value: m.bluetoothValue()},
-		{id: menuItemAccounts, label: "Online Accounts", value: m.accountsValue()},
 		{id: menuItemInterface, label: "Interface"},
-		{action: menuActionCheckUpdate, label: "System Update", value: updateVal},
+		{action: menuActionCheckUpdate, label: "Check for updates"},
 		{action: menuActionPowerOff, label: "Power Off", destructive: true},
 	}
 	if m.controllersConnected() {
@@ -889,6 +899,7 @@ func (m *Menu) deleteState(slot int) {
 		m.setStatus("Delete failed: " + err.Error())
 	} else {
 		m.setStatus(fmt.Sprintf("Deleted slot %d", slot+1))
+		m.ssCompact = true
 	}
 	m.refreshSavestates()
 	m.ssSlot = previousStateSlot(m.ssSlots, slot)
@@ -1073,8 +1084,9 @@ func (m *Menu) interfaceItems() []MenuItem {
 		soundsVal = "Off"
 	}
 	return []MenuItem{
-		{action: menuActionCycleTheme, label: "Theme", value: m.themeName(), stepper: true},
-		{action: menuActionToggleSounds, label: "Interface Sounds", value: soundsVal, stepper: true},
+		{action: menuActionCycleTheme, label: "Theme", value: m.themeName()},
+		{action: menuActionToggleSounds, label: "Interface Sounds", value: soundsVal},
+		{id: menuItemAccounts, label: "Scraper account", value: m.accountsValue()},
 		{id: menuItemKeyTest, label: "Key Tester"},
 	}
 }
@@ -1111,6 +1123,8 @@ func (m *Menu) updateInterface(pressed uint32) MenuResult {
 		switch {
 		case it.id == menuItemKeyTest:
 			m.enterKeyTest()
+		case it.id == menuItemAccounts:
+			m.enterAccounts()
 		case it.action == menuActionCycleTheme:
 			m.cycleInterface(1)
 			m.sfx.PlayNav()
@@ -1128,7 +1142,7 @@ func (m *Menu) drawInterface(screen *ebiten.Image, w, h int) {
 	page.Draw(screen, content)
 }
 
-// --- Online Accounts page ---
+// --- Scraper account page ---
 
 func (m *Menu) enterAccounts() {
 	if m.settings == nil {
@@ -1138,7 +1152,7 @@ func (m *Menu) enterAccounts() {
 	m.enterPage(menuPageAccounts)
 }
 
-// accountsValue summarizes the stored ScreenScraper account for the main menu.
+// accountsValue summarizes the stored ScreenScraper account for the Interface page.
 func (m *Menu) accountsValue() string {
 	if m.settings == nil {
 		return "N/A"
@@ -1150,7 +1164,7 @@ func (m *Menu) accountsValue() string {
 	return "Not set"
 }
 
-// accountsItems builds the Online Accounts rows with masked secrets.
+// accountsItems builds the Scraper account rows with masked secrets.
 func (m *Menu) accountsItems() []MenuItem {
 	st := m.settings.Snapshot()
 	user := "Not set"
@@ -2091,21 +2105,17 @@ func (m *Menu) footerHints() []barItem {
 	}
 	switch m.page {
 	case menuPageGameSettings:
-		return []barItem{{Badge: "◀▶", Text: "Change"}, {Badge: "X", Text: "Default"}, {Badge: "B", Text: "Back"}}
+		return []barItem{{Badge: "X", Text: "Default"}, {Badge: "B", Text: "Back"}}
 	case menuPageEffects:
-		return []barItem{{Badge: "◀▶", Text: "Change"}, {Badge: "B", Text: "Back"}}
+		return []barItem{{Badge: "B", Text: "Back"}}
 	case menuPageAccounts:
 		return []barItem{{Badge: "A", Text: "Edit"}, {Badge: "B", Text: "Back"}}
 	case menuPageWiFi:
-		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "◀▶", Text: "Toggle"}, {Badge: "X", Text: "Forget"}, {Badge: "B", Text: "Back"}}
+		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "X", Text: "Forget"}, {Badge: "B", Text: "Back"}}
 	case menuPageBT:
 		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "X", Text: "Unpair"}, {Badge: "B", Text: "Back"}}
 	case menuPageInterface:
-		hints := []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
-		if m.cur().focused().stepper {
-			hints = append(hints, barItem{Badge: "◀▶", Text: "Toggle"})
-		}
-		return hints
+		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
 	case menuPageKeyTest:
 		return []barItem{{Badge: "START+SELECT", Text: "Quit"}}
 	case menuPageOptions:
@@ -2116,16 +2126,14 @@ func (m *Menu) footerHints() []barItem {
 		if page := m.cur(); len(page.items) > 0 {
 			switch page.focused().action {
 			case menuActionSaveState:
-				return []barItem{{Badge: "A", Text: "Save"}, {Badge: "◀▶", Text: "Slot"}, {Badge: "X", Text: "Delete"}, {Badge: "B", Text: "Resume"}}
+				return []barItem{{Badge: "A", Text: "Save"}, {Badge: "X", Text: "Delete"}, {Badge: "B", Text: "Resume"}}
 			case menuActionLoadState:
-				return []barItem{{Badge: "A", Text: "Load"}, {Badge: "◀▶", Text: "Slot"}, {Badge: "X", Text: "Delete"}, {Badge: "B", Text: "Resume"}}
-			case menuActionVolume:
-				return []barItem{{Badge: "◀▶", Text: "Volume"}, {Badge: "B", Text: "Resume"}}
+				return []barItem{{Badge: "A", Text: "Load"}, {Badge: "X", Text: "Delete"}, {Badge: "B", Text: "Resume"}}
 			}
 		}
 		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Resume"}}
 	}
-	return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}, {Badge: "◀▶", Text: "Change"}}
+	return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
 }
 
 // menuMarginX is the left inset of the full-screen heading and rows.

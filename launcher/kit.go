@@ -438,7 +438,6 @@ type RowOptions struct {
 	Icon        IconName   // leading glyph before the label
 	Value       string     // right-aligned secondary text
 	ValueIcons  []IconName // glyphs between Value and the right edge, keyed first
-	Stepper     bool       // ‹ value › around Value
 	Chevron     bool       // value ›
 	Checked     *bool      // radio state drawn before the label
 	Selected    bool       // accent pill fill with onAccent text
@@ -500,16 +499,12 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, o RowOptions) {
 
 	vx := r.Max.X - padX
 	if o.Value != "" {
-		if o.Stepper || o.Chevron {
+		if o.Chevron {
 			drawIcon(dst, IconChevronRight, image.Rect(vx-12, rc-6, vx, rc+6), IconOptions{Color: valueColor})
 			vx -= 16
 		}
-		vw := int(textWidth(o.Value, textSmall, weightRegular))
 		drawText(dst, o.Value, float64(vx), float64(vcenterY(r.Min.Y, h, textSmall, weightRegular)),
 			TextOptions{Size: textSmall, Color: valueColor, Align: alignRight})
-		if o.Stepper {
-			drawIcon(dst, IconChevronLeft, image.Rect(vx-vw-6-12, rc-6, vx-vw-6, rc+6), IconOptions{Color: valueColor})
-		}
 	}
 
 	// Value icons sit left of the value text, or of the right edge when the

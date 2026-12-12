@@ -694,7 +694,9 @@ func (o *gameOptions) deleteGame(b *Browser) error {
 	if err := libraryRemove(o.romsDir, o.game.System, o.game.Title); err != nil {
 		return err
 	}
-	b.rescan()
+	// Rescan on the next Update, not here: this runs while Browser.update holds
+	// the view lock, and the scan's notify path takes the same lock.
+	b.onMain(b.rescan)
 	return nil
 }
 

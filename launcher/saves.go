@@ -1258,6 +1258,48 @@ func (fc *FrameController) DeleteSavestate(slot int) error {
 	return nil
 }
 
+// CompactSavestates renumbers the existing slots so they sit without holes,
+// like a stack: with slots 1, 2, 3 and 4, deleting 3 moves 4 into its place.
+// The menu calls it only after the user quits the pause menu, so the deleted
+// state stays visible while the menu is open.
+func (fc *FrameController) CompactSavestates() error {
+	next := 0
+	for _, slot := range FindSavestates(fc.saveDir, fc.title) {
+		if !slot.Exists {
+			continue
+		}
+		if slot.Slot != next {
+			if err := moveSavestate(fc.saveDir, fc.title, slot.Slot, next); err != nil {
+				return err
+			}
+		}
+		next++
+	}
+	// The shortcut save target is the first empty slot after the last state.
+	fc.activeSlot = next
+	return nil
+}
+
+// moveSavestate renames a slot's state and thumbnail files to another slot.
+func moveSavestate(saveDir, title string, from, to int) error {
+	pairs := [][2]string{
+		{stateFilePath(saveDir, title, from), stateFilePath(saveDir, title, to)},
+		{thumbnailPath(saveDir, title, from), thumbnailPath(saveDir, title, to)},
+	}
+	for _, p := range pairs {
+		if _, err := os.Stat(p[0]); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return err
+		}
+		if err := os.Rename(p[0], p[1]); err != nil {
+			return fmt.Errorf("renumber %s: %w", p[0], err)
+		}
+	}
+	return nil
+}
+
 // Slots reports the savestate slots of the running game.
 func (fc *FrameController) Slots() []SavestateSlot {
 	return FindSavestates(fc.saveDir, fc.title)
