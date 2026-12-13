@@ -293,6 +293,12 @@ func drawKeyHints(dst *ebiten.Image, x, y int, hints []barItem, onScrim bool) {
 	uiBar{items: hints, onScrim: onScrim, band: 24, gap: 18}.draw(dst, x, y)
 }
 
+// drawStatusLine paints a transient status message along the bottom edge in
+// the slot the key hints would otherwise occupy.
+func drawStatusLine(dst *ebiten.Image, h int, s string) {
+	drawText(dst, s, 16, float64(h-26), TextOptions{Size: textSmall, Color: theme.textMuted})
+}
+
 // keyCapArrows maps the d-pad labels to icons. The bundled font has no arrow
 // glyphs, so the tester draws these instead of text.
 var keyCapArrows = map[string]IconName{
@@ -448,6 +454,39 @@ const (
 	listRight                 // ▶ on the focused row
 	listAux                   // X/Y/L/R/L2/R2/L3/R3/Select — host inspects pressed
 )
+
+// uiPage is one screen of a page-table UI — the menu's pages and the game
+// editor's screens: a heading plus the row list that owns the screen's
+// cursor, layout and scroll. A page keeps its cursor while another page is
+// on screen, so coming back restores the user's position.
+type uiPage struct {
+	title string
+	uiList
+}
+
+// pageNav is the page trail shared by page-table UIs — the menu's pages and
+// the game editor's screens. enter pushes the current page for back to pop;
+// back returns to the fallback at the top level.
+type pageNav[P ~int] struct {
+	page    P
+	parents []P
+}
+
+// enter pushes the current page before switching to p.
+func (n *pageNav[P]) enter(p P) {
+	n.parents = append(n.parents, n.page)
+	n.page = p
+}
+
+// back pops to the page that opened the current one, or fallback at the top level.
+func (n *pageNav[P]) back(fallback P) {
+	if k := len(n.parents); k > 0 {
+		n.page = n.parents[k-1]
+		n.parents = n.parents[:k-1]
+	} else {
+		n.page = fallback
+	}
+}
 
 // uiList is a scrolling row list with a wrapping cursor. The host rebuilds
 // items each frame and routes events; B and page-modal input stay with the

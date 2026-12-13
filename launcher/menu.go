@@ -15,12 +15,12 @@ import (
 // The menu is a page table over three types:
 //
 //	MenuItem    one row — what it shows, and optionally what it does
-//	MenuPage    one screen — a heading plus the list that owns its cursor
+//	uiPage       one screen — a heading plus the list that owns its cursor
 //	MenuAction  what activating a row starts when it is not a page change
 //
 // Menu.pages holds one page per menuPage value, so every page owns its rows,
-// cursor, layout and scroll. Menu.page is the page on screen and Menu.parents
-// is the trail B unwinds through. Modal states — the on-screen keyboard, the
+// cursor, layout and scroll. Menu.page is the page on screen and the embedded
+// pageNav is the trail B unwinds through. Modal states — the on-screen keyboard, the
 // disc tray, the OTA flow, save confirmations — are overlays drawn above the
 // page, which never changes while one is open.
 
@@ -112,27 +112,19 @@ type MenuItem struct {
 	destructive bool       // accent label (Quit, Power Off)
 }
 
-// MenuPage is one full-screen page: its heading plus the row list that owns
-// the page's items, cursor, layout and scroll. A page keeps its cursor while
-// another page is on screen, so coming back restores the user's position.
-type MenuPage struct {
-	Title string
-	uiList
-}
-
 // newPages lays out one page per menuPage, in enum order, each with its
 // heading and the list presentation it uses for every frame it is on screen.
-func newPages() []MenuPage {
-	pages := make([]MenuPage, menuPageCount)
-	pages[menuPageMain] = MenuPage{Title: "System Menu", layout: listPill}
-	pages[menuPageOptions] = MenuPage{Title: "Options", layout: listPill}
-	pages[menuPageWiFi] = MenuPage{Title: "Wi-Fi", layout: listRow, fixed: 1}
-	pages[menuPageBT] = MenuPage{Title: "Bluetooth", layout: listRow, fixed: 1}
-	pages[menuPageGameSettings] = MenuPage{Title: "Emulation", layout: listRow}
-	pages[menuPageEffects] = MenuPage{Title: "Effects", layout: listRow}
-	pages[menuPageAccounts] = MenuPage{Title: "Scraper account", layout: listRow}
-	pages[menuPageInterface] = MenuPage{Title: "Interface", layout: listRow}
-	pages[menuPageKeyTest] = MenuPage{Title: "Key Tester", layout: listRow}
+func newPages() []uiPage {
+	pages := make([]uiPage, menuPageCount)
+	pages[menuPageMain] = uiPage{title: "System Menu", layout: listPill}
+	pages[menuPageOptions] = uiPage{title: "Options", layout: listPill}
+	pages[menuPageWiFi] = uiPage{title: "Wi-Fi", layout: listRow, fixed: 1}
+	pages[menuPageBT] = uiPage{title: "Bluetooth", layout: listRow, fixed: 1}
+	pages[menuPageGameSettings] = uiPage{title: "Emulation", layout: listRow}
+	pages[menuPageEffects] = uiPage{title: "Effects", layout: listRow}
+	pages[menuPageAccounts] = uiPage{title: "Scraper account", layout: listRow}
+	pages[menuPageInterface] = uiPage{title: "Interface", layout: listRow}
+	pages[menuPageKeyTest] = uiPage{title: "Key Tester", layout: listRow}
 	return pages
 }
 
@@ -175,11 +167,11 @@ type Menu struct {
 	// when the user leaves the menu, so the hole stays visible while deleting.
 	ssCompact bool
 
-	// Overwrite-save confirmation: the slot awaiting consent, the dialog
-	// cursor, and whether accepting/cancelling resumes the paused game (the
-	// prompt was raised by a gameplay shortcut rather than the strip).
+	// Overwrite-save confirmation: the slot awaiting consent, the shared
+	// dialog, and whether answering resumes the paused game (the prompt was
+	// raised by a gameplay shortcut rather than the strip).
 	ssConfirmSlot   int
-	ssConfirmCursor int
+	ssConfirm       dialog
 	ssConfirmResume bool
 	ssConfirmLoad   bool // the prompt restores a state instead of overwriting one
 
@@ -188,12 +180,10 @@ type Menu struct {
 	scraper  *Scraper
 	sfx      *SoundEffects
 
-	open      bool
-	inGame    bool
-	page      menuPage   // the page on screen
-	pages     []MenuPage // one per menuPage: heading, rows, cursor, layout, scroll
-	parents   []menuPage // pages B unwinds through; empty at the top level
-	updCursor int        // update-confirm dialog cursor (a dialog, not a list)
+	open   bool
+	inGame bool
+	pageNav[menuPage]
+	pages []uiPage // one per menuPage: heading, rows, cursor, layout, scroll
 
 	// wifiScan paces the Wi-Fi page's background scans (policy in link.go).
 	wifiScan WiFiScanPolicy
@@ -210,11 +200,10 @@ type Menu struct {
 	// the only writer of navigation state (page, cursor, OSK request).
 	dispatch chan func()
 
-	// Virtual keyboard overlay: widget state lives in ui.go, the request is
-	// menu flow. A nil request means the keyboard is closed; the page
-	// underneath never changes while it is open.
-	oskReq *oskRequest
-	kb     osk
+	// Virtual keyboard overlay: the shared prompt widget owns the request and
+	// key state; a nil prompt means the keyboard is closed and the page
+	// underneath resumes.
+	osk *oskPrompt
 
 	// Disc tray picker: a modal dialog over the main page. tray is its own
 	// list so its cursor never aliases the page list's.
@@ -223,13 +212,14 @@ type Menu struct {
 
 	// OTA flow overlay: confirmation dialog, then a locked progress screen.
 	updOverlay updOverlay
+	updDlg     dialog // the install confirmation's actions and cursor
 
 	// Game settings page snapshot and its unsaved edits
 	gsItems      []CoreOption
 	gsShownAt    time.Time         // when the focused option's help text appeared
 	gsDraft      map[string]string // staged option changes, key → value
 	gsSavePrompt bool              // the save-scope dialog is up
-	gsSaveCursor int               // 0 = this game, 1 = always
+	gsSave       dialog            // the save-scope dialog itself
 
 	// Effects page snapshot, refreshed on entry and after each edit
 	fxItems   []CoreOption
@@ -363,6 +353,7 @@ func NewMenu(audio *Audio, input *InputService, wifi WiFiBackend, bt BluetoothBa
 		dispatch:   make(chan func(), 16),
 	}
 	m.upd = NewUpdater(m.onMain, m.setStatus, m.setBusy)
+	m.updDlg = dialog{Title: "System Update", Actions: []string{"Install & Reboot", "Cancel"}}
 	return m
 }
 
@@ -378,7 +369,7 @@ func (m *Menu) Open(inGame bool, title string) {
 	if title == "" {
 		title = "System Menu"
 	}
-	m.pages[menuPageMain].Title = title
+	m.pages[menuPageMain].title = title
 	m.page = menuPageMain
 	m.parents = m.parents[:0]
 	// A fresh menu starts every page at the top; within a session the pages
@@ -386,7 +377,7 @@ func (m *Menu) Open(inGame bool, title string) {
 	for i := range m.pages {
 		m.pages[i].Reset()
 	}
-	m.oskReq = nil
+	m.osk = nil
 	m.trayOpen = false
 	m.updOverlay = updNone
 	m.ssConfirmSlot = -1
@@ -449,27 +440,21 @@ func (m *Menu) setBusy(b bool) {
 }
 
 // cur returns the page on screen; its embedded list owns that page's rows.
-func (m *Menu) cur() *MenuPage {
+func (m *Menu) cur() *uiPage {
 	return &m.pages[m.page]
 }
 
 // enterPage pushes the current page for B to unwind to. The target page keeps
 // its own cursor, so it reopens where the user left it.
 func (m *Menu) enterPage(p menuPage) {
-	m.parents = append(m.parents, m.page)
-	m.page = p
+	m.enter(p)
 	m.setStatus("")
 }
 
 // backToParent pops to the page that opened the current one (the main page at the top level).
 func (m *Menu) backToParent() {
 	m.sfx.PlayBack()
-	if n := len(m.parents); n > 0 {
-		m.page = m.parents[n-1]
-		m.parents = m.parents[:n-1]
-	} else {
-		m.page = menuPageMain
-	}
+	m.back(menuPageMain)
 	m.setStatus("")
 }
 
@@ -532,7 +517,7 @@ func (m *Menu) Update(pressed uint32) MenuResult {
 	case updProgress:
 		return MenuResultNone // install in flight: input locked until reboot
 	}
-	if m.oskReq != nil {
+	if m.osk != nil {
 		return m.updateOSK(pressed)
 	}
 	if m.trayOpen {
@@ -818,9 +803,21 @@ func (m *Menu) saveState(slot int) {
 // requestConfirm raises the savestate confirmation dialog. load selects the load warning over the overwrite one; resumeAfter is set when the prompt came from a shortcut outside the menu.
 func (m *Menu) requestConfirm(slot int, load, resumeAfter bool) {
 	m.ssConfirmSlot = slot
-	m.ssConfirmCursor = 0
 	m.ssConfirmResume = resumeAfter
 	m.ssConfirmLoad = load
+	if load {
+		m.ssConfirm = dialog{
+			Title:   "Load Save State?",
+			Body:    fmt.Sprintf("Slot %d will replace the current game.\nProgress since it was saved will be lost.", slot+1),
+			Actions: []string{"Load", "Cancel"},
+		}
+	} else {
+		m.ssConfirm = dialog{
+			Title:   "Overwrite Save?",
+			Body:    fmt.Sprintf("Slot %d already has a save state.", slot+1),
+			Actions: []string{"Overwrite", "Cancel"},
+		}
+	}
 	m.sfx.PlayNav()
 }
 
@@ -839,41 +836,45 @@ func (m *Menu) PromptLoadState(slot int) {
 	m.requestConfirm(slot, true, true)
 }
 
-// updateSaveConfirm routes the overwrite dialog: A overwrites, B cancels.
+// updateSaveConfirm routes the overwrite dialog: the first action confirms,
+// Cancel and B dismiss. resumeAfter closes the menu once answered.
 func (m *Menu) updateSaveConfirm(pressed uint32) MenuResult {
-	if pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
-		m.ssConfirmCursor = 1 - m.ssConfirmCursor
-		m.sfx.PlayNav()
-	}
-
-	confirmed := pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 && m.ssConfirmCursor == 0
-	cancelled := pressed&(1<<DeviceIDJoypadB) != 0 ||
-		(pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 && m.ssConfirmCursor == 1)
-	if !confirmed && !cancelled {
+	slot, load, resume := m.ssConfirmSlot, m.ssConfirmLoad, m.ssConfirmResume
+	dismiss := func() MenuResult {
+		m.ssConfirmSlot = -1
+		m.ssConfirmLoad = false
+		if resume {
+			m.Close()
+			return MenuResultClose
+		}
 		return MenuResultNone
 	}
-
-	slot := m.ssConfirmSlot
-	load := m.ssConfirmLoad
-	resume := m.ssConfirmResume
-	m.ssConfirmSlot = -1
-	m.ssConfirmLoad = false
-	if confirmed {
-		if load {
+	switch m.ssConfirm.update(pressed) {
+	case dialogMoved:
+		m.sfx.PlayNav()
+	case dialogCancelled:
+		m.sfx.PlayBack()
+		return dismiss()
+	case dialogConfirmed:
+		confirmed := m.ssConfirm.Selected == 0
+		m.ssConfirmSlot = -1
+		m.ssConfirmLoad = false
+		switch {
+		case !confirmed:
+			m.sfx.PlayBack()
+		case load:
 			if !m.restoreState(slot) {
 				// Keep the menu up so the failure is readable; the game stays
 				// paused until the player leaves.
 				return MenuResultNone
 			}
-		} else {
+		default:
 			m.saveState(slot)
 		}
-	} else {
-		m.sfx.PlayBack()
-	}
-	if resume {
-		m.Close()
-		return MenuResultClose
+		if resume {
+			m.Close()
+			return MenuResultClose
+		}
 	}
 	return MenuResultNone
 }
@@ -966,23 +967,9 @@ func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle, sa
 	drawPageDots(screen, (r.Min.X+r.Max.X)/2, r.Max.Y+12, m.slotCount(save), m.ssSlot, true)
 }
 
-// drawSaveConfirm confirms overwriting an occupied slot or loading a state.
+// drawSaveConfirm renders the savestate confirmation dialog.
 func (m *Menu) drawSaveConfirm(screen *ebiten.Image) {
-	d := dialog{
-		Title:    "Overwrite Save?",
-		Body:     fmt.Sprintf("Slot %d already has a save state.", m.ssConfirmSlot+1),
-		Actions:  []string{"Overwrite", "Cancel"},
-		Selected: m.ssConfirmCursor,
-	}
-	if m.ssConfirmLoad {
-		d = dialog{
-			Title:    "Load Save State?",
-			Body:     fmt.Sprintf("Slot %d will replace the current game.\nProgress since it was saved will be lost.", m.ssConfirmSlot+1),
-			Actions:  []string{"Load", "Cancel"},
-			Selected: m.ssConfirmCursor,
-		}
-	}
-	d.draw(screen)
+	m.ssConfirm.draw(screen)
 }
 
 // --- Options page ---
@@ -1000,14 +987,7 @@ func (m *Menu) optionsItems() []MenuItem {
 
 // updateOptions routes the Options page to the service and settings pages.
 func (m *Menu) updateOptions(pressed uint32) MenuResult {
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToParent()
-		return MenuResultNone
-	}
-	page, ev, moved := m.pollList(pressed, m.optionsItems())
-	if moved {
-		m.sfx.PlayNav()
-	}
+	page, ev, _ := m.pagePoll(pressed, m.optionsItems())
 	if ev != listConfirm {
 		return MenuResultNone
 	}
@@ -1069,14 +1049,7 @@ func (m *Menu) interfaceItems() []MenuItem {
 }
 
 func (m *Menu) updateInterface(pressed uint32) MenuResult {
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToParent()
-		return MenuResultNone
-	}
-	page, ev, moved := m.pollList(pressed, m.interfaceItems())
-	if moved {
-		m.sfx.PlayNav()
-	}
+	page, ev, _ := m.pagePoll(pressed, m.interfaceItems())
 
 	// Key Tester opens from this page but is launcher-only, so it carries an id
 	// instead of an action and the row switch checks it first.
@@ -1154,11 +1127,7 @@ func (m *Menu) accountsItems() []MenuItem {
 }
 
 func (m *Menu) updateAccounts(pressed uint32) MenuResult {
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToParent()
-		return MenuResultNone
-	}
-	page, ev, _ := m.pollList(pressed, m.accountsItems())
+	page, ev, _ := m.pagePoll(pressed, m.accountsItems())
 	if ev != listConfirm {
 		return MenuResultNone
 	}
@@ -1216,15 +1185,14 @@ func stringDeref(p *string) string {
 }
 
 func (m *Menu) drawAccounts(screen *ebiten.Image, w, h int) {
-	content := m.drawScreen(screen, w, h)
+	var items []MenuItem
+	if m.settings != nil {
+		items = m.accountsItems()
+	}
+	content := m.drawListPage(screen, w, h, items, "Accounts unavailable")
 	if m.settings == nil {
-		drawText(screen, "Accounts unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	page := m.cur()
-	page.SetItems(m.accountsItems())
-	page.Draw(screen, content)
 	drawText(screen, "Game art is scraped automatically while online.", float64(content.Min.X), float64(content.Min.Y+2*46+6),
 		TextOptions{Size: textSmall, Color: theme.menuTextMuted})
 }
@@ -1257,17 +1225,23 @@ func (m *Menu) enterWiFi() {
 	}
 }
 
+// powerToggleItem builds the pinned first row of a radio page (Wi-Fi,
+// Bluetooth): the radio's name with its power state, noting an active scan.
+func powerToggleItem(label string, powered, scanning bool) MenuItem {
+	value := "Off"
+	if powered {
+		value = "On"
+		if scanning {
+			value = "On (Scanning...)"
+		}
+	}
+	return MenuItem{label: label, value: value}
+}
+
 // wifiItems builds the Wi-Fi rows: the power toggle pinned on top, then one
 // row per discovered network while powered.
 func (m *Menu) wifiItems(st WiFiState) []MenuItem {
-	toggleVal := "Off"
-	if st.Powered {
-		toggleVal = "On"
-	}
-	if st.Scanning {
-		toggleVal = "On (Scanning...)"
-	}
-	items := []MenuItem{{label: "Wi-Fi", value: toggleVal}}
+	items := []MenuItem{powerToggleItem("Wi-Fi", st.Powered, st.Scanning)}
 	if !st.Powered {
 		return items
 	}
@@ -1292,17 +1266,16 @@ func (m *Menu) wifiItems(st WiFiState) []MenuItem {
 }
 
 func (m *Menu) updateWiFi(pressed uint32) MenuResult {
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToParent()
-		return MenuResultNone
-	}
 	if m.wifi == nil {
+		if pressed&(1<<DeviceIDJoypadB) != 0 {
+			m.backToParent()
+		}
 		return MenuResultNone
 	}
 
 	st := m.wifi.State()
 	// Row 0 is the pinned power toggle; the networks follow it.
-	page, ev, moved := m.pollList(pressed, m.wifiItems(st))
+	page, ev, moved := m.pagePoll(pressed, m.wifiItems(st))
 	if moved {
 		m.wifiScan.Reset() // moved off the idle window: rescan soon
 	}
@@ -1364,9 +1337,7 @@ func (m *Menu) connectWiFi(net WiFiNetwork, passphrase string) {
 
 func (m *Menu) drawWiFi(screen *ebiten.Image, w, h int) {
 	if m.wifi == nil {
-		content := m.drawScreen(screen, w, h)
-		drawText(screen, "Wi-Fi unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.menuTextMuted})
+		m.drawListPage(screen, w, h, nil, "Wi-Fi unavailable")
 		return
 	}
 	m.drawListPage(screen, w, h, m.wifiItems(m.wifi.State()), "")
@@ -1408,14 +1379,7 @@ func (m *Menu) enterBT() {
 // btItems builds the Bluetooth rows: the power toggle pinned on top, then one
 // row per discovered device while powered.
 func (m *Menu) btItems(st BluetoothState) []MenuItem {
-	toggleVal := "Off"
-	if st.Powered {
-		toggleVal = "On"
-		if st.Discovering {
-			toggleVal = "On (Scanning...)"
-		}
-	}
-	items := []MenuItem{{label: "Bluetooth", value: toggleVal}}
+	items := []MenuItem{powerToggleItem("Bluetooth", st.Powered, st.Discovering)}
 	if !st.Powered {
 		return items
 	}
@@ -1435,24 +1399,23 @@ func (m *Menu) btItems(st BluetoothState) []MenuItem {
 }
 
 func (m *Menu) updateBT(pressed uint32) MenuResult {
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		if m.bt != nil {
-			m.bt.StopDiscoveryAsync()
+	if m.bt == nil {
+		if pressed&(1<<DeviceIDJoypadB) != 0 {
+			m.backToParent()
 		}
-		m.backToParent()
 		return MenuResultNone
 	}
-	if m.bt == nil {
-		return MenuResultNone
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.bt.StopDiscoveryAsync()
 	}
 
 	st := m.bt.State()
 	// Row 0 is the pinned power toggle; the devices follow it.
-	page, ev, _ := m.pollList(pressed, m.btItems(st))
+	page, ev, _ := m.pagePoll(pressed, m.btItems(st))
 	cur := page.Cursor()
 
 	if cur == 0 {
-		if ev == listConfirm {
+		if ev == listConfirm || ev == listLeft || ev == listRight {
 			target := !st.Powered
 			m.persistBluetoothEnabled(target)
 			m.bt.SetPoweredAsync(target)
@@ -1487,9 +1450,7 @@ func (m *Menu) updateBT(pressed uint32) MenuResult {
 
 func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 	if m.bt == nil {
-		content := m.drawScreen(screen, w, h)
-		drawText(screen, "Bluetooth unavailable", float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.menuTextMuted})
+		m.drawListPage(screen, w, h, nil, "Bluetooth unavailable")
 		return
 	}
 	m.drawListPage(screen, w, h, m.btItems(m.bt.State()), "")
@@ -1509,7 +1470,6 @@ func (m *Menu) enterGameSettings() {
 	m.gsItems = items
 	m.gsDraft = nil
 	m.gsSavePrompt = false
-	m.gsSaveCursor = 0
 	m.enterPage(menuPageGameSettings)
 	m.gsShownAt = time.Now()
 }
@@ -1533,20 +1493,23 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuResult {
 	if m.gsSavePrompt {
 		return m.updateSaveScope(pressed)
 	}
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		if len(m.gsDraft) > 0 {
-			m.gsSavePrompt = true
-			m.gsSaveCursor = 0
-			m.sfx.PlayEnter()
-			return MenuResultNone
+	if len(m.gsDraft) > 0 && pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.gsSavePrompt = true
+		m.gsSave = dialog{
+			Title:   "Save Settings",
+			Body:    "Apply these settings to this game only, or always for this core?\nAlways applies to every game and system using this emulator.",
+			Actions: []string{"This Game", "Always"},
 		}
-		m.backToParent()
+		m.sfx.PlayEnter()
 		return MenuResultNone
+	}
+	page, _, moved := m.pagePoll(pressed, coreOptionItems(m.gsItems))
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		return MenuResultNone // pagePoll already backed out
 	}
 	if len(m.gsItems) == 0 {
 		return MenuResultNone
 	}
-	page, _, moved := m.pollList(pressed, coreOptionItems(m.gsItems))
 	if moved {
 		m.gsShownAt = time.Now() // restart the help scroll for the new option
 	}
@@ -1587,27 +1550,19 @@ func (m *Menu) setDraftOption(index int, value string) {
 	m.gsItems[index].Value = value
 }
 
-// updateSaveScope routes the save-scope dialog: A saves, B returns to the option list, X discards the staged changes.
+// updateSaveScope routes the save-scope dialog: the shared dialog owns
+// navigation and A/B; X discards the staged changes.
 func (m *Menu) updateSaveScope(pressed uint32) MenuResult {
-	if pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
-		m.gsSaveCursor = 1 - m.gsSaveCursor
+	switch m.gsSave.update(pressed) {
+	case dialogMoved:
 		m.sfx.PlayNav()
-		return MenuResultNone
-	}
-	switch {
-	case pressed&(1<<DeviceIDJoypadX) != 0:
-		m.gsDraft = nil
+	case dialogCancelled:
 		m.gsSavePrompt = false
 		m.sfx.PlayBack()
-		m.backToParent()
-		m.setStatus("Changes discarded")
-	case pressed&(1<<DeviceIDJoypadB) != 0:
-		m.gsSavePrompt = false
-		m.sfx.PlayBack()
-	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
+	case dialogConfirmed:
 		scope := CoreOptionsForGame
 		status := "Saved for this game"
-		if m.gsSaveCursor == 1 {
+		if m.gsSave.Selected == 1 {
 			scope = CoreOptionsForCore
 			status = "Saved for this core"
 		}
@@ -1620,6 +1575,14 @@ func (m *Menu) updateSaveScope(pressed uint32) MenuResult {
 		m.sfx.PlayEnter()
 		m.backToParent()
 		m.setStatus(status)
+		return MenuResultNone
+	}
+	if pressed&(1<<DeviceIDJoypadX) != 0 {
+		m.gsDraft = nil
+		m.gsSavePrompt = false
+		m.sfx.PlayBack()
+		m.backToParent()
+		m.setStatus("Changes discarded")
 	}
 	return MenuResultNone
 }
@@ -1627,13 +1590,7 @@ func (m *Menu) updateSaveScope(pressed uint32) MenuResult {
 func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
 	m.drawChoicePage(screen, w, h, m.gsItems, m.gsShownAt, "No core options")
 	if m.gsSavePrompt {
-		d := dialog{
-			Title:    "Save Settings",
-			Body:     "Apply these settings to this game only, or always for this core?\nAlways applies to every game and system using this emulator.",
-			Actions:  []string{"This Game", "Always"},
-			Selected: m.gsSaveCursor,
-		}
-		d.draw(screen)
+		m.gsSave.draw(screen)
 	}
 }
 
@@ -1656,14 +1613,13 @@ func (m *Menu) enterEffects() {
 }
 
 func (m *Menu) updateEffects(pressed uint32) MenuResult {
+	page, _, moved := m.pagePoll(pressed, coreOptionItems(m.fxItems))
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.backToParent()
-		return MenuResultNone
+		return MenuResultNone // pagePoll already backed out
 	}
 	if len(m.fxItems) == 0 || m.effects == nil {
 		return MenuResultNone
 	}
-	page, _, moved := m.pollList(pressed, coreOptionItems(m.fxItems))
 	if moved {
 		m.fxShownAt = time.Now() // restart the help scroll for the new option
 	}
@@ -1698,7 +1654,7 @@ func (m *Menu) drawEffects(screen *ebiten.Image, w, h int) {
 func (m *Menu) startUpdateCheck() {
 	m.setBusy(true)
 	m.upd.Check(func() {
-		m.updCursor = 0
+		m.updDlg.Selected = 0
 		m.updOverlay = updConfirm
 	})
 }
@@ -1707,34 +1663,27 @@ func (m *Menu) updateConfirm(pressed uint32) MenuResult {
 	if m.isBusy() {
 		return MenuResultNone
 	}
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
+	dismiss := func() MenuResult {
 		m.updOverlay = updNone
 		m.sfx.PlayBack()
 		m.setStatus("")
 		return MenuResultNone
 	}
-	if pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
-		m.updCursor = 1 - m.updCursor
-	}
-	if pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0 {
-		if m.updCursor == 1 {
-			m.updOverlay = updNone
-			m.sfx.PlayBack()
-			m.setStatus("")
-			return MenuResultNone
-		}
-		if m.upd.Pending() == nil {
-			m.updOverlay = updNone
-			m.sfx.PlayBack()
-			m.setStatus("")
-			return MenuResultNone
+	switch m.updDlg.update(pressed) {
+	case dialogMoved:
+		m.sfx.PlayNav()
+	case dialogCancelled:
+		return dismiss()
+	case dialogConfirmed:
+		if m.updDlg.Selected == 1 || m.upd.Pending() == nil {
+			return dismiss()
 		}
 		m.setBusy(true)
 		m.upd.Apply(
 			func() { m.updOverlay = updProgress },
 			func(err error) {
 				m.updOverlay = updConfirm
-				m.updCursor = 0
+				m.updDlg.Selected = 0
 				m.setStatus("Update failed: " + err.Error())
 			},
 			func() {
@@ -1756,13 +1705,8 @@ func (m *Menu) drawUpdateConfirm(screen *ebiten.Image) {
 	if info != nil {
 		msg = fmt.Sprintf("Testing build ready for %s (%.1f MB)", info.Board, float64(info.AssetSize)/(1024*1024))
 	}
-	d := dialog{
-		Title:    "System Update",
-		Body:     msg,
-		Actions:  []string{"Install & Reboot", "Cancel"},
-		Selected: m.updCursor,
-	}
-	d.draw(screen)
+	m.updDlg.Body = msg
+	m.updDlg.draw(screen)
 }
 
 // drawUpdateProgress renders the OTA install screen: status line, progress bar and a no-power-off note. Input is locked until the reboot.
@@ -1902,26 +1846,16 @@ func (m *Menu) drawDiscTray(screen *ebiten.Image, w, h int) {
 
 // --- Virtual keyboard overlay ---
 
-// oskRequest describes one prompt shown on the on-screen keyboard overlay.
-type oskRequest struct {
-	heading string // shown in the header bar
-	hint    string // optional line above the entry field explaining the prompt
-	initial string // prefilled text; OK without edits keeps it
-	masked  bool   // hide typed characters (passwords)
-	status  string // status message shown on entry
-	submit  func(value string)
-}
-
 func (m *Menu) openOSK(req oskRequest) {
-	m.oskReq = &req
-	m.kb.open(req.initial)
+	m.osk = &oskPrompt{}
+	m.osk.open(req)
 	m.setStatus(req.status)
 }
 
 func (m *Menu) updateOSK(pressed uint32) MenuResult {
-	switch m.kb.update(pressed) {
+	switch m.osk.update(pressed) {
 	case oskCancel:
-		m.oskReq = nil
+		m.osk = nil
 	case oskSubmit:
 		m.submitOSK()
 	}
@@ -1929,8 +1863,8 @@ func (m *Menu) updateOSK(pressed uint32) MenuResult {
 }
 
 func (m *Menu) submitOSK() {
-	req := m.oskReq
-	text := m.kb.text()
+	req := m.osk.req
+	text := m.osk.text()
 	if text == "" {
 		if req.initial == "" {
 			m.setStatus("Value cannot be empty")
@@ -1939,32 +1873,14 @@ func (m *Menu) submitOSK() {
 		// OK without edits keeps the prefilled value.
 		text = req.initial
 	}
-	m.oskReq = nil
+	m.osk = nil
 	if req.submit != nil {
 		req.submit(text)
 	}
 }
 
-func (m *Menu) drawOSK(screen *ebiten.Image, w, h int) {
-	content := m.drawScreen(screen, w, h)
-	// The keycap grid is sized for a comfortable width and centered in the
-	// full-screen content column, with the optional hint line above it.
-	const kbH = 40 + 14 + 4*42 + 3*8 // field + gap + keycap grid
-	kbW := min(content.Dx(), 560)
-	hintH := 0
-	if m.oskReq.hint != "" {
-		hintH = int(textHeight("Ay", textSmall, weightRegular)) + 10
-	}
-	top := content.Min.Y + max(0, (content.Dy()-(hintH+kbH))/2)
-	cx := (content.Min.X + content.Max.X) / 2
-	if hintH > 0 {
-		drawText(screen, m.oskReq.hint, float64(cx), float64(top+hintH/2-int(textHeight("Ay", textSmall, weightRegular))/2),
-			TextOptions{Size: textSmall, Color: theme.menuTextMuted, Align: alignCenter})
-	}
-	r := image.Rect(
-		(content.Min.X+content.Max.X-kbW)/2, top+hintH,
-		(content.Min.X+content.Max.X+kbW)/2, top+hintH+kbH)
-	m.kb.draw(screen, r, m.oskReq.masked)
+func (m *Menu) drawOSK(screen *ebiten.Image) {
+	m.osk.drawPage(screen, theme.menuScrim)
 }
 
 // --- Shared shell ---
@@ -1983,7 +1899,7 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		// place, mirroring the other pages.
 		m.drawUpdateConfirm(screen)
 		if st := m.getStatus(); st != "" {
-			drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.menuText})
+			drawMenuStatus(screen, h, st)
 		}
 		return
 	}
@@ -1994,10 +1910,10 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		return
 	}
 
-	if m.oskReq != nil {
+	if m.osk != nil {
 		// The keyboard covers the screen like a page; the page underneath
 		// is untouched and resumes when the prompt closes.
-		m.drawOSK(screen, w, h)
+		m.drawOSK(screen)
 	} else {
 		switch m.page {
 		case menuPageMain:
@@ -2031,21 +1947,24 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 	// Contextual key hints along the bottom; a transient status message takes
 	// their place while set.
 	if st := m.getStatus(); st != "" {
-		drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.menuText})
+		drawMenuStatus(screen, h, st)
 	} else {
 		drawKeyHints(screen, 24, h-52, m.footerHints(), true)
 	}
 }
 
+// drawMenuStatus paints a transient status message along the menu's bottom
+// edge, in the slot the key hints would otherwise occupy.
+func drawMenuStatus(screen *ebiten.Image, h int, st string) {
+	drawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.menuText})
+}
+
 // cardTitle is the heading drawn at the top-left of the menu.
 func (m *Menu) cardTitle() string {
-	if m.oskReq != nil {
-		return m.oskReq.heading
-	}
 	if m.updOverlay == updProgress {
 		return "Updating System"
 	}
-	return m.cur().Title
+	return m.cur().title
 }
 
 // footerHints returns the contextual key hints for the current context.
@@ -2056,7 +1975,7 @@ func (m *Menu) footerHints() []barItem {
 	if m.gsSavePrompt {
 		return []barItem{{Badge: "A", Text: "Save"}, {Badge: "B", Text: "Back"}, {Badge: "X", Text: "Discard"}}
 	}
-	if m.oskReq != nil {
+	if m.osk != nil {
 		return []barItem{{Badge: "A", Text: "Type"}, {Badge: "B", Text: "Cancel"}}
 	}
 	if m.trayOpen {
@@ -2116,10 +2035,25 @@ func (m *Menu) drawScreen(screen *ebiten.Image, w, h int) image.Rectangle {
 // pollList feeds items through the current page's list and returns the page,
 // the event and whether the cursor moved. Pages rebuild their rows every poll,
 // so SetItems runs before Update.
-func (m *Menu) pollList(pressed uint32, items []MenuItem) (*MenuPage, listEventKind, bool) {
+func (m *Menu) pollList(pressed uint32, items []MenuItem) (*uiPage, listEventKind, bool) {
 	page := m.cur()
 	page.SetItems(items)
 	ev, moved := page.Update(pressed)
+	return page, ev, moved
+}
+
+// pagePoll backs out to the parent page on B and polls the current page's
+// rebuilt rows, playing the nav sound on cursor moves. It returns the page,
+// the list event and whether the cursor moved; pages dispatch on ev.
+func (m *Menu) pagePoll(pressed uint32, items []MenuItem) (*uiPage, listEventKind, bool) {
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.backToParent()
+		return m.cur(), listNone, false
+	}
+	page, ev, moved := m.pollList(pressed, items)
+	if moved {
+		m.sfx.PlayNav()
+	}
 	return page, ev, moved
 }
 

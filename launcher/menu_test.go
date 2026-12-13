@@ -475,13 +475,13 @@ func TestMenuAccountsPage(t *testing.T) {
 	}
 
 	// Login row opens an unmasked OSK overlay; submitting stores the value.
-	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.oskReq == nil {
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.osk == nil {
 		t.Fatalf("expected OSK from login row, page=%v", m.page)
 	}
-	if m.oskReq.masked {
+	if m.osk.req.masked {
 		t.Errorf("login prompt must not be masked")
 	}
-	m.kb.buf = []rune("myuser")
+	m.osk.kb.buf = []rune("myuser")
 	m.submitOSK()
 	if m.page != menuPageAccounts {
 		t.Fatalf("expected return to accounts page, got %v", m.page)
@@ -492,13 +492,13 @@ func TestMenuAccountsPage(t *testing.T) {
 
 	// Password row opens a masked OSK.
 	m.cur().cursor = 1
-	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.oskReq == nil {
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.osk == nil {
 		t.Fatalf("expected OSK from password row, page=%v", m.page)
 	}
-	if !m.oskReq.masked {
+	if !m.osk.req.masked {
 		t.Errorf("password prompt must be masked")
 	}
-	m.kb.buf = []rune("secret")
+	m.osk.kb.buf = []rune("secret")
 	m.submitOSK()
 	if got := settings.Snapshot().ScreenscraperPassword; got == nil || *got != "secret" {
 		t.Errorf("ScreenscraperPassword = %v, want secret", got)
@@ -506,11 +506,11 @@ func TestMenuAccountsPage(t *testing.T) {
 
 	// Reopening the login prefills the stored value; OK keeps it.
 	m.cur().cursor = 0
-	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.oskReq == nil {
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.osk == nil {
 		t.Fatalf("expected OSK from login row, page=%v", m.page)
 	}
-	if m.kb.text() != "myuser" {
-		t.Errorf("login prefill = %q, want myuser", m.kb.text())
+	if m.osk.kb.text() != "myuser" {
+		t.Errorf("login prefill = %q, want myuser", m.osk.kb.text())
 	}
 	m.submitOSK()
 	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
@@ -518,11 +518,11 @@ func TestMenuAccountsPage(t *testing.T) {
 	}
 
 	// B cancels the OSK overlay without saving; the page never changed.
-	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.oskReq == nil {
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.osk == nil {
 		t.Fatalf("expected OSK, page=%v", m.page)
 	}
-	m.kb.buf = []rune("changed")
-	if m.updateOSK(1<<DeviceIDJoypadB) != MenuResultNone || m.oskReq != nil || m.page != menuPageAccounts {
+	m.osk.kb.buf = []rune("changed")
+	if m.updateOSK(1<<DeviceIDJoypadB) != MenuResultNone || m.osk != nil || m.page != menuPageAccounts {
 		t.Errorf("B must cancel the OSK back to the accounts page, page=%v", m.page)
 	}
 	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
@@ -537,12 +537,12 @@ func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 	m.Open(false, "")
 	m.page = menuPageAccounts
 	m.cur().cursor = 0
-	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.oskReq == nil {
+	if m.updateAccounts(1<<DeviceIDJoypadA) != MenuResultNone || m.osk == nil {
 		t.Fatalf("expected OSK, page=%v", m.page)
 	}
-	m.kb.buf = nil
+	m.osk.kb.buf = nil
 	m.submitOSK()
-	if m.oskReq == nil {
+	if m.osk == nil {
 		t.Errorf("empty submit must keep the OSK open")
 	}
 	if m.getStatus() == "" {
@@ -555,14 +555,14 @@ func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
 	m.Open(false, "")
 	m.page = menuPageWiFi
 	m.openOSK(m.wifiOSK(WiFiNetwork{SSID: "CoffeeShop"}, ""))
-	if m.oskReq == nil || m.oskReq.heading != "Password: CoffeeShop" {
-		t.Fatalf("unexpected OSK state: page=%v req=%+v", m.page, m.oskReq)
+	if m.osk == nil || m.osk.req.heading != "Password: CoffeeShop" {
+		t.Fatalf("unexpected OSK state: page=%v req=%+v", m.page, m.osk.req)
 	}
-	if !m.oskReq.masked {
+	if !m.osk.req.masked {
 		t.Errorf("wifi passphrase prompt must be masked")
 	}
-	m.kb.buf = []rune("hunter2")
-	if m.updateOSK(1<<DeviceIDJoypadB) != MenuResultNone || m.oskReq != nil || m.page != menuPageWiFi {
+	m.osk.kb.buf = []rune("hunter2")
+	if m.updateOSK(1<<DeviceIDJoypadB) != MenuResultNone || m.osk != nil || m.page != menuPageWiFi {
 		t.Errorf("B must return to the wifi page, got %v", m.page)
 	}
 }
