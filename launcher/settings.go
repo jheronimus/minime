@@ -34,6 +34,17 @@ type Settings struct {
 	// means the account was never configured.
 	ScreenscraperUser     *string `json:"screenscraper_user,omitempty"`
 	ScreenscraperPassword *string `json:"screenscraper_password,omitempty"`
+
+	// LastGame is the most recently played game: the browser focuses it on
+	// boot, and the library cleanup clears it when the game is removed.
+	LastGame *LastGame `json:"last_game,omitempty"`
+}
+
+// LastGame identifies one game across cards for the launcher's boot focus.
+type LastGame struct {
+	Root   string `json:"root"`   // card the ROM lives on
+	System string `json:"system"` // roms/ folder name
+	Title  string `json:"title"`  // clean display title
 }
 
 // SoundsEnabled reports whether interface haptic sounds are enabled (default true).
@@ -104,6 +115,10 @@ func (s *SettingsStore) Snapshot() Settings {
 		coreOptions[core] = maps.Clone(overrides)
 	}
 	c.CoreOptions = coreOptions
+	if s.data.LastGame != nil {
+		g := *s.data.LastGame
+		c.LastGame = &g
+	}
 	return c
 }
 

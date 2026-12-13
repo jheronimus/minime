@@ -122,6 +122,47 @@ func TestBrowserFileWatch(t *testing.T) {
 	t.Fatalf("timed out waiting for fsnotify rescan")
 }
 
+// TestBrowserFocusesLastGame covers the boot focus contract: the cursor lands
+// on the persisted last-played game, and a game that only appears later (the
+// data card mounts after the first scan) still takes focus.
+func TestBrowserFocusesLastGame(t *testing.T) {
+	root := t.TempDir()
+	roms := filepath.Join(root, "roms")
+	cardRoot := filepath.Dir(roms)
+	mustWriteFile(t, filepath.Join(roms, "gb", "Alpha.gb"), "")
+	mustWriteFile(t, filepath.Join(roms, "gb", "Beta.gb"), "")
+
+	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	setLast := func(g *LastGame) {
+		_ = settings.Update(func(s *Settings) { s.LastGame = g })
+	}
+	b := NewBrowser(roms)
+	defer func() { _ = b.Close() }()
+	focusedTitle := func() string {
+		b.mu.RLock()
+		defer b.mu.RUnlock()
+		return b.games[b.grid.cursor].Title
+	}
+
+	setLast(&LastGame{Root: cardRoot, System: "gb", Title: "Beta"})
+	b.SetSettings(settings)
+	if got := focusedTitle(); got != "Beta" {
+		t.Fatalf("boot focus = %q, want Beta", got)
+	}
+
+	// A last game missing from the scan leaves the cursor where it is until the game appears.
+	setLast(&LastGame{Root: cardRoot, System: "sfc", Title: "Gamma"})
+	b.SetSettings(settings)
+	if got := focusedTitle(); got != "Beta" {
+		t.Fatalf("focus before Gamma appears = %q, want Beta", got)
+	}
+	mustWriteFile(t, filepath.Join(roms, "sfc", "Gamma.sfc"), "")
+	b.lib.rescan()
+	if got := focusedTitle(); got != "Gamma" {
+		t.Fatalf("late focus = %q, want Gamma", got)
+	}
+}
+
 // TestBrowserUpdatePressedInput covers the pressed-mask contract: the browser
 // consumes this frame's edge-detected buttons from the app's input arbiter —
 // each call's mask is already a press, so two A polls launch twice.

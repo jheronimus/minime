@@ -49,6 +49,13 @@ type Browser struct {
 	// scraper is kept for the game options flow's interactive search.
 	scraper *Scraper
 
+	// settings backs the persisted last-game focus and is forwarded to the
+	// library so reconcile can clear it when the game is removed.
+	settings *SettingsStore
+	// pendingFocus is the persisted last-played game the cursor moves to
+	// once it appears in the scan; the data card may mount after boot.
+	pendingFocus *LastGame
+
 	// dispatch hands results from background workers (rescrape search,
 	// preview, apply) to the Update goroutine, the only writer of UI state.
 	dispatch chan func()
@@ -87,6 +94,7 @@ func (b *Browser) refreshGames() {
 	b.mu.Lock()
 	b.games = games
 	b.grid.Clamp(len(games))
+	b.focusPendingLocked()
 	b.mu.Unlock()
 }
 
@@ -103,6 +111,48 @@ func (b *Browser) SetRoots(romsDirs []string) {
 // SetSounds attaches the interface sounds played while resolving the launch prompt.
 func (b *Browser) SetSounds(sfx *SoundEffects) {
 	b.sfx = sfx
+}
+
+// SetSettings attaches the settings store: its persisted last game seeds the
+// boot focus, and the library clears the pointer when that game is removed.
+func (b *Browser) SetSettings(s *SettingsStore) {
+	b.mu.Lock()
+	b.settings = s
+	b.pendingFocus = nil
+	if s != nil {
+		if g := s.Snapshot().LastGame; g != nil {
+			focus := *g
+			b.pendingFocus = &focus
+		}
+	}
+	b.mu.Unlock()
+	if b.lib != nil {
+		b.lib.SetSettings(s)
+	}
+	b.focusPending()
+	b.dirty.Store(true)
+}
+
+// focusPending moves the cursor onto the persisted last-played game once the
+// scan contains it; until then the first game keeps focus.
+func (b *Browser) focusPending() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.focusPendingLocked()
+}
+
+func (b *Browser) focusPendingLocked() {
+	f := b.pendingFocus
+	if f == nil {
+		return
+	}
+	for i, g := range b.games {
+		if g.Root == f.Root && g.System == f.System && strings.EqualFold(g.Title, f.Title) {
+			b.grid.cursor = i
+			b.pendingFocus = nil
+			return
+		}
+	}
 }
 
 // SetScraper attaches the background art scraper and enqueues the current library. Rescans made before this call skip scraping.
@@ -199,6 +249,8 @@ func (b *Browser) update(pressed uint32) *LaunchRequest {
 	prev, nav := b.grid.Update(pressed, len(b.games))
 	if nav {
 		b.status = ""
+		// The user took over steering; the boot focus no longer applies.
+		b.pendingFocus = nil
 		// Carousel only: slideFrom is nudged one card past the opposite end
 		// on a wrap so the strip still glides the right way.
 		if !b.hdmi && len(b.games) > 1 && prev != b.grid.cursor {
@@ -353,6 +405,7 @@ func (b *Browser) rescan() {
 	if err == nil {
 		b.games = games
 		b.grid.Clamp(len(games))
+		b.focusPendingLocked()
 	}
 	b.mu.Unlock()
 	b.dirty.Store(true)
@@ -1007,7 +1060,7 @@ func (ge *gameEdit) updateDelete(b *Browser, pressed uint32) {
 			ge.backToParent()
 			return
 		}
-		if err := ge.deleteGame(); err != nil {
+		if err := ge.deleteGame(b.settings); err != nil {
 			ge.status = err.Error()
 			ge.backToParent()
 			return
@@ -1098,7 +1151,7 @@ func (ge *gameEdit) startPreview(b *Browser, match ssMatch) {
 }
 
 // deleteGame removes every ROM file of the game (the scan's grouping key is the base title, so disc sets and hidden playlist tracks go with it), its scraped art and its library entry. Savestates are kept.
-func (ge *gameEdit) deleteGame() error {
+func (ge *gameEdit) deleteGame(settings *SettingsStore) error {
 	sysDir := filepath.Join(ge.romsDir, ge.game.System)
 	err := filepath.WalkDir(sysDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -1125,7 +1178,7 @@ func (ge *gameEdit) deleteGame() error {
 	if err != nil {
 		return fmt.Errorf("delete %s: %w", ge.game.Title, err)
 	}
-	removeGameMedia(ge.romsDir, ge.game.System, ge.game.Title)
+	removeGameMedia(settings, ge.romsDir, ge.game.System, ge.game.Title)
 	return libraryRemove(ge.romsDir, ge.game.System, ge.game.Title)
 }
 

@@ -19,10 +19,10 @@ func TestLibraryReconcilePreservesStatePerCard(t *testing.T) {
 		{Root: filepath.Dir(secondRoot), System: "sfc", Title: "Zelda"},
 	}
 
-	if err := libraryReconcile(firstRoot, games[:1]); err != nil {
+	if err := libraryReconcile(firstRoot, games[:1], nil); err != nil {
 		t.Fatalf("initial reconcile: %v", err)
 	}
-	if err := libraryReconcile(secondRoot, games[1:]); err != nil {
+	if err := libraryReconcile(secondRoot, games[1:], nil); err != nil {
 		t.Fatalf("initial reconcile: %v", err)
 	}
 	if err := librarySetVersion(firstRoot, "gb", "Zelda", filepath.Join("hacks", "Zelda DX.gb")); err != nil {
@@ -32,10 +32,10 @@ func TestLibraryReconcilePreservesStatePerCard(t *testing.T) {
 		t.Fatalf("set scrape status: %v", err)
 	}
 
-	if err := libraryReconcile(firstRoot, games[:1]); err != nil {
+	if err := libraryReconcile(firstRoot, games[:1], nil); err != nil {
 		t.Fatalf("reconcile existing library: %v", err)
 	}
-	if err := libraryReconcile(secondRoot, games[1:]); err != nil {
+	if err := libraryReconcile(secondRoot, games[1:], nil); err != nil {
 		t.Fatalf("reconcile existing library: %v", err)
 	}
 	first := libraryRecord(firstRoot, "gb", "Zelda")
@@ -54,7 +54,7 @@ func TestLibraryReconcilePreservesStatePerCard(t *testing.T) {
 	}
 
 	// A fresh process reloads the files from disk.
-	if err := libraryReconcile(firstRoot, games[:1]); err != nil {
+	if err := libraryReconcile(firstRoot, games[:1], nil); err != nil {
 		t.Fatalf("reload library files: %v", err)
 	}
 	if got := libraryRecord(firstRoot, "gb", "Zelda"); got.Version != first.Version {
@@ -67,10 +67,10 @@ func TestLibraryReconcilePreservesStatePerCard(t *testing.T) {
 
 func TestLibraryReconcileRemovesMissingGames(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "roms")
-	if err := libraryReconcile(root, []GameEntry{{Root: filepath.Dir(root), System: "gb", Title: "Zelda"}}); err != nil {
+	if err := libraryReconcile(root, []GameEntry{{Root: filepath.Dir(root), System: "gb", Title: "Zelda"}}, nil); err != nil {
 		t.Fatalf("initial reconcile: %v", err)
 	}
-	if err := libraryReconcile(root, nil); err != nil {
+	if err := libraryReconcile(root, nil, nil); err != nil {
 		t.Fatalf("empty reconcile: %v", err)
 	}
 
@@ -91,7 +91,7 @@ func TestLibraryReconcileRemovesMissingGames(t *testing.T) {
 func TestLibraryReconcileCleansRemovedGameMedia(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "roms")
 	game := GameEntry{Root: filepath.Dir(root), System: "gb", Title: "Zelda"}
-	if err := libraryReconcile(root, []GameEntry{game}); err != nil {
+	if err := libraryReconcile(root, []GameEntry{game}, nil); err != nil {
 		t.Fatalf("initial reconcile: %v", err)
 	}
 	mediaDir := ssMediaDir(root, "gb")
@@ -104,7 +104,7 @@ func TestLibraryReconcileCleansRemovedGameMedia(t *testing.T) {
 		}
 	}
 
-	if err := libraryReconcile(root, nil); err != nil {
+	if err := libraryReconcile(root, nil, nil); err != nil {
 		t.Fatalf("reconcile without game: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(mediaDir, "Zelda.png")); !os.IsNotExist(err) {
@@ -112,6 +112,35 @@ func TestLibraryReconcileCleansRemovedGameMedia(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(mediaDir, "Zelda_wheel.png")); !os.IsNotExist(err) {
 		t.Fatalf("wheel survived removal: %v", err)
+	}
+}
+
+// TestLibraryReconcileClearsLastGame pins the removed-game contract: the persisted last-game focus survives while its game stays on the card and is cleared when the game is removed.
+func TestLibraryReconcileClearsLastGame(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "roms")
+	cardRoot := filepath.Dir(root)
+	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	_ = settings.Update(func(s *Settings) {
+		s.LastGame = &LastGame{Root: cardRoot, System: "gb", Title: "Zelda"}
+	})
+
+	zelda := GameEntry{Root: cardRoot, System: "gb", Title: "Zelda"}
+	metroid := GameEntry{Root: cardRoot, System: "gb", Title: "Metroid"}
+	if err := libraryReconcile(root, []GameEntry{zelda, metroid}, settings); err != nil {
+		t.Fatalf("initial reconcile: %v", err)
+	}
+	// Removing a different game keeps the focus.
+	if err := libraryReconcile(root, []GameEntry{zelda}, settings); err != nil {
+		t.Fatalf("reconcile without Metroid: %v", err)
+	}
+	if settings.Snapshot().LastGame == nil {
+		t.Fatal("last game cleared while its game remained")
+	}
+	if err := libraryReconcile(root, nil, settings); err != nil {
+		t.Fatalf("reconcile without Zelda: %v", err)
+	}
+	if got := settings.Snapshot().LastGame; got != nil {
+		t.Fatalf("last game = %+v, want nil", got)
 	}
 }
 
@@ -125,7 +154,7 @@ func TestLibraryDoesNotOverwriteCorruptFile(t *testing.T) {
 		t.Fatalf("write corrupt library: %v", err)
 	}
 
-	err := libraryReconcile(root, nil)
+	err := libraryReconcile(root, nil, nil)
 	if err == nil {
 		t.Fatal("expected corrupt library error")
 	}
@@ -166,7 +195,7 @@ func TestLibrarySetCorePersists(t *testing.T) {
 func TestLibraryCoreOptionsPersistAcrossReconcile(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "roms")
 	game := GameEntry{Root: filepath.Dir(root), System: "gba", Title: "Metroid Fusion"}
-	if err := libraryReconcile(root, []GameEntry{game}); err != nil {
+	if err := libraryReconcile(root, []GameEntry{game}, nil); err != nil {
 		t.Fatalf("initial reconcile: %v", err)
 	}
 	if err := libraryUpdate(root, "gba", "Metroid Fusion", func(record *LibraryGame) {
@@ -179,7 +208,7 @@ func TestLibraryCoreOptionsPersistAcrossReconcile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat library: %v", err)
 	}
-	if err := libraryReconcile(root, []GameEntry{game}); err != nil {
+	if err := libraryReconcile(root, []GameEntry{game}, nil); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	after, err := os.Stat(libraryPath(root))

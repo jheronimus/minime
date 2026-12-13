@@ -904,8 +904,8 @@ func writeArtCandidates(dir string, candidates []string, name string, data []byt
 	return writeFileAtomic(target, data, 0644)
 }
 
-// removeGameMedia deletes a game's scraped art from its card and empties the .info directory when nothing is left in it. Called by the game removal flow and by library reconcile when the watcher finds a game's ROM gone.
-func removeGameMedia(romsDir, system, title string) {
+// removeGameMedia deletes a game's scraped art from its card and empties the .info directory when nothing is left in it, and clears the persisted last-game focus when it pointed at the removed game. Called by the game removal flow and by library reconcile when the watcher finds a game's ROM gone.
+func removeGameMedia(settings *SettingsStore, romsDir, system, title string) {
 	for _, p := range append(
 		artBgPaths(romsDir, system, title),
 		artLogoPaths(romsDir, system, title)...,
@@ -915,4 +915,13 @@ func removeGameMedia(romsDir, system, title string) {
 	mediaDir := ssMediaDir(romsDir, system)
 	_ = os.Remove(mediaDir)
 	_ = os.Remove(filepath.Dir(mediaDir)) // .info, when now empty
+	if settings == nil {
+		return
+	}
+	root := filepath.Dir(filepath.Clean(romsDir))
+	_ = settings.Update(func(s *Settings) {
+		if g := s.LastGame; g != nil && g.Root == root && g.System == system && strings.EqualFold(g.Title, title) {
+			s.LastGame = nil
+		}
+	})
 }
