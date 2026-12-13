@@ -86,15 +86,15 @@ func TestEffectsOptionsRows(t *testing.T) {
 	}
 
 	e := NewEffects(nil, "gba", 640, 480, true)
-	if got, want := keys(e.Options()), []string{"scaling", "effect", "smooth", "bezel"}; !equal(got, want) {
+	if got, want := keys(e.Options()), []string{"scaling", "effect", "sharpness", "bezel"}; !equal(got, want) {
 		t.Fatalf("aspect rows = %v, want %v", got, want)
 	}
 	e.SetOption("scaling", "native")
-	if got, want := keys(e.Options()), []string{"scaling", "scale", "effect", "smooth", "bezel"}; !equal(got, want) {
+	if got, want := keys(e.Options()), []string{"scaling", "scale", "effect", "sharpness", "bezel"}; !equal(got, want) {
 		t.Fatalf("native rows = %v, want %v", got, want)
 	}
 	e.SetOption("scaling", "stretch")
-	if got, want := keys(e.Options()), []string{"scaling", "effect", "smooth", "bezel"}; !equal(got, want) {
+	if got, want := keys(e.Options()), []string{"scaling", "effect", "sharpness", "bezel"}; !equal(got, want) {
 		t.Fatalf("stretch rows = %v, want %v", got, want)
 	}
 

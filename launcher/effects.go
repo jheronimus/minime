@@ -47,7 +47,7 @@ type EffectsConfig struct {
 	Scaling string `json:"scaling,omitempty"` // "" aspect, "native", "stretch"
 	Scale   int    `json:"scale,omitempty"`   // 0 = auto, else forced integer factor
 	Effect  string `json:"effect,omitempty"`  // "", "grid", "scanlines"
-	Smooth  *bool  `json:"smooth,omitempty"`  // nil = nearest (sharp)
+	Filter  string `json:"filter,omitempty"`  // "" sharp, "soft", "smooth", "crisp"
 	Bezel   *bool  `json:"bezel,omitempty"`   // nil = off
 }
 
@@ -102,6 +102,9 @@ type Effects struct {
 	overlayKey  effectOverlayKey
 	overlay     *ebiten.Image
 	overlayRect image.Rectangle
+
+	// crisp holds the integer-scaled intermediate picture used by Crisp.
+	crisp *ebiten.Image
 }
 
 // effectOverlayKey identifies a rasterized overlay so it is rebuilt only when
@@ -134,6 +137,11 @@ func normalizeEffects(c EffectsConfig) EffectsConfig {
 	default:
 		c.Effect = ""
 	}
+	switch c.Filter {
+	case "soft", "smooth", "crisp":
+	default:
+		c.Filter = ""
+	}
 	c.Scale = max(0, min(4, c.Scale))
 	return c
 }
@@ -158,8 +166,8 @@ func (e *Effects) effect() ScreenEffect {
 	return EffectNone
 }
 
-func (e *Effects) sharp() bool {
-	return e.cfg.Smooth == nil || !*e.cfg.Smooth
+func (e *Effects) filter() string {
+	return e.cfg.Filter
 }
 
 func (e *Effects) bezelOn() bool {
@@ -236,10 +244,6 @@ func (e *Effects) Options() []CoreOption {
 		})
 	}
 
-	smooth := ""
-	if !e.sharp() {
-		smooth = "soft"
-	}
 	opts = append(opts,
 		CoreOption{
 			Key:         "effect",
@@ -254,14 +258,16 @@ func (e *Effects) Options() []CoreOption {
 			},
 		},
 		CoreOption{
-			Key:         "smooth",
+			Key:         "sharpness",
 			Label:       "Sharpness",
-			Value:       smooth,
+			Value:       e.cfg.Filter,
 			Default:     "",
-			Description: "Sharp uses nearest-neighbour sampling.\nSoft smooths the scaled picture.",
+			Description: "Soft smooths the whole picture.\nSmooth keeps pixels sharp and stops shimmer while the screen moves.\nCrisp upscales by a whole number, then smooths into the screen.\nSharp uses nearest-neighbour sampling.",
 			Choices: []CoreOptionChoice{
-				{Value: "", Label: "Sharp"},
 				{Value: "soft", Label: "Soft"},
+				{Value: "smooth", Label: "Smooth"},
+				{Value: "crisp", Label: "Crisp"},
+				{Value: "", Label: "Sharp"},
 			},
 		},
 	)
@@ -309,9 +315,13 @@ func (e *Effects) SetOption(key, value string) {
 		default:
 			e.cfg.Effect = ""
 		}
-	case "smooth":
-		smooth := value == "soft"
-		e.cfg.Smooth = &smooth
+	case "sharpness":
+		switch value {
+		case "soft", "smooth", "crisp":
+			e.cfg.Filter = value
+		default:
+			e.cfg.Filter = ""
+		}
 	case "bezel":
 		on := value == "on"
 		e.cfg.Bezel = &on
@@ -368,13 +378,22 @@ func (e *Effects) Draw(screen, frame *ebiten.Image, aspectRatio float64) {
 		oy += float64(e.bezelAt.Y - (sb.Min.Y + sb.Dy()/2))
 	}
 
-	opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
-	if !e.sharp() {
-		opts.Filter = ebiten.FilterLinear
+	switch e.filter() {
+	case "soft":
+		opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+		opts.GeoM.Scale(fw/cw, fh/ch)
+		opts.GeoM.Translate(ox, oy)
+		screen.DrawImage(frame, opts)
+	case "smooth":
+		drawSmooth(screen, frame, fw, fh, ox, oy)
+	case "crisp":
+		e.drawCrisp(screen, frame, fw, fh, ox, oy)
+	default:
+		opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
+		opts.GeoM.Scale(fw/cw, fh/ch)
+		opts.GeoM.Translate(ox, oy)
+		screen.DrawImage(frame, opts)
 	}
-	opts.GeoM.Scale(fw/cw, fh/ch)
-	opts.GeoM.Translate(ox, oy)
-	screen.DrawImage(frame, opts)
 
 	r := image.Rect(
 		int(math.Round(ox)), int(math.Round(oy)),
@@ -382,6 +401,56 @@ func (e *Effects) Draw(screen, frame *ebiten.Image, aspectRatio float64) {
 	)
 	e.drawEffect(screen, r, fw/cw, fh/ch)
 	e.drawBezel(screen, sb)
+}
+
+// crispFactor mirrors MinUI's Crisp mode: two times for pictures 160 or more
+// pixels tall, four times for shorter ones, and never more than the panel fits.
+// One means the picture is already larger than the screen and stays linear.
+func crispFactor(cw, ch, sw, sh float64) int {
+	n := 2
+	if ch < 160 {
+		n = 4
+	}
+	for n > 1 && (cw*float64(n) > sw || ch*float64(n) > sh) {
+		n--
+	}
+	return n
+}
+
+// drawCrisp draws frame into the rect at (ox, oy) with size (fw, fh) by first
+// scaling it by a whole number with nearest sampling, then resampling that
+// picture with linear filtering. The whole-number step keeps the pixels square
+// and even; the linear step fits the panel without hard uneven borders.
+func (e *Effects) drawCrisp(screen, frame *ebiten.Image, fw, fh, ox, oy float64) {
+	fb := frame.Bounds()
+	cw, ch := float64(fb.Dx()), float64(fb.Dy())
+	sb := screen.Bounds()
+	if cw <= 0 || ch <= 0 {
+		return
+	}
+	n := crispFactor(cw, ch, float64(sb.Dx()), float64(sb.Dy()))
+	if n < 2 {
+		opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+		opts.GeoM.Scale(fw/cw, fh/ch)
+		opts.GeoM.Translate(ox, oy)
+		screen.DrawImage(frame, opts)
+		return
+	}
+	iw, ih := int(cw)*n, int(ch)*n
+	if e.crisp == nil || e.crisp.Bounds().Dx() != iw || e.crisp.Bounds().Dy() != ih {
+		if e.crisp != nil {
+			e.crisp.Deallocate()
+		}
+		e.crisp = ebiten.NewImage(iw, ih)
+	}
+	up := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
+	up.GeoM.Scale(float64(n), float64(n))
+	e.crisp.DrawImage(frame, up)
+
+	opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+	opts.GeoM.Scale(fw/float64(iw), fh/float64(ih))
+	opts.GeoM.Translate(ox, oy)
+	screen.DrawImage(e.crisp, opts)
 }
 
 // bezelApplies reports whether the active artwork can be drawn on this output: the embedded art is 640x480, matching the handheld panel only. HDMI outputs and other panel modes skip both the art and its window offset.
@@ -455,6 +524,10 @@ func (e *Effects) Close() {
 	if e.overlay != nil {
 		e.overlay.Deallocate()
 		e.overlay = nil
+	}
+	if e.crisp != nil {
+		e.crisp.Deallocate()
+		e.crisp = nil
 	}
 	e.overlayKey = effectOverlayKey{}
 	e.bezelKey = ""
