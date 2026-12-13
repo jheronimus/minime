@@ -57,6 +57,9 @@ type SettingsStore struct {
 	mu   sync.Mutex
 	path string
 	data Settings
+	// OnSaved, when set, runs after every successful Update while the store
+	// lock is still held; it must not block or call back into the store.
+	OnSaved func()
 }
 
 // DefaultSettingsPath returns the persistent config file path.
@@ -132,70 +135,106 @@ func (s *SettingsStore) Update(fn func(*Settings)) error {
 	if err != nil {
 		return fmt.Errorf("marshal settings: %w", err)
 	}
-	if s.path == "" {
-		return nil
+	if s.path != "" {
+		dir := filepath.Dir(s.path)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("create settings dir: %w", err)
+		}
+		if err := writeFileAtomic(s.path, append(data, '\n'), 0644); err != nil {
+			return fmt.Errorf("write settings: %w", err)
+		}
 	}
+	if s.OnSaved != nil {
+		s.OnSaved()
+	}
+	return nil
+}
 
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("create settings dir: %w", err)
+// Reload replaces the in-memory settings with the file's current contents, so
+// a config adopted from the TF2 card is not clobbered by a stale store on the
+// next save before the reboot that applies it.
+func (s *SettingsStore) Reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		return fmt.Errorf("read settings: %w", err)
 	}
-	if err := writeFileAtomic(s.path, append(data, '\n'), 0644); err != nil {
-		return fmt.Errorf("write settings: %w", err)
+	var data Settings
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return fmt.Errorf("decode settings: %w", err)
 	}
+	s.data = data
 	return nil
 }
 
 // --- Card settings replica ---
 //
-// The boot card's .minime/config is the live copy, and the data card keeps a
-// mirror of it, so reflashing the boot card can restore Wi-Fi, Bluetooth, the
-// ScreenScraper account and interface preferences from the data card.
+// The TF1 card's .minime/config is the live copy, and the TF2 card keeps a
+// mirror of it, so reflashing TF1 can restore Wi-Fi, Bluetooth, the
+// ScreenScraper account and interface preferences from TF2.
 
 const (
 	configSyncedMarker = ".synced"
-	// replicaMarker marks the data card's config as this device's mirror. A card
+	// replicaMarker marks the TF2 card's config as this device's mirror. A card
 	// from another system can also carry a .minime/config, and its settings must
 	// never be applied here.
-	replicaMarker     = ".minime-data"
-	bluetoothStateRel = "bluetooth/state.fs"
+	replicaMarker = ".minime-data"
+	// bluetoothStateRel is the live BlueZ state image loop-mounted at
+	// bluetoothMount. It is machine-local — a mounted ext2 filesystem cannot
+	// be copied while BlueZ runs — so it never travels with the config tree.
+	// bluetoothTarRel is its portable snapshot of the same tree, refreshed
+	// before every push and imported back into the image at boot.
+	bluetoothStateRel  = "bluetooth/state.fs"
+	bluetoothTarRel    = "bluetooth/storage.tar"
+	bluetoothImportRel = "bluetooth/.state-imported"
 )
 
 // bluetoothMount is where the boot card's BlueZ state image is mounted live:
 // BlueZ address-named paths cannot be represented in FAT32.
 const bluetoothMount = "/var/lib/bluetooth"
 
-// mountBluetoothState mounts the boot card's BlueZ state image at its live system path.
-func mountBluetoothState(configDir string) error {
-	img := filepath.Join(configDir, "bluetooth", "state.fs")
-	if _, err := os.Stat(img); err != nil {
-		return nil
+// configLocalRel reports whether rel is card-local state that never travels
+// with the config tree: the per-card sync markers, the live BlueZ image and
+// its import stamp.
+func configLocalRel(rel string) bool {
+	switch rel {
+	case configSyncedMarker, replicaMarker,
+		bluetoothStateRel, bluetoothImportRel:
+		return true
 	}
-	_ = os.MkdirAll(bluetoothMount, 0755)
-	return exec.Command("mount", "-o", "loop,noatime", img, bluetoothMount).Run()
+	return false
 }
+
+// settingsSyncMu serializes every SyncSettings run: the mount-time check, the
+// format path and the on-save mirror all reconcile the same two trees.
+var settingsSyncMu sync.Mutex
 
 // SyncDecision describes the two config trees, carrying the wording for the
 // adoption prompt.
 type SyncDecision struct {
-	// Fresh reports that the boot card has never synced with a data card: it
+	// Fresh reports that the TF1 card has never synced with a TF2 card: it
 	// was just flashed, and its settings are recreated defaults.
 	Fresh bool
-	// Age is the data card's copy relative to the boot card's copy.
+	// Age is the TF2 card's copy relative to the TF1 card's copy.
 	Age   time.Duration
 	Title string
 	Body  string
 }
 
-// SyncPrompt asks the user whether to adopt the data card's newer settings.
+// SyncPrompt asks the user whether to adopt the TF2 card's newer settings.
 // It may block until the user has answered, so SyncSettings callers run it off
 // the main goroutine. A nil prompt declines adoption.
 type SyncPrompt func(SyncDecision) bool
 
-// SyncSettings reconciles the boot card's live settings with the data card's mirror: a data card without settings receives the boot card's copy, a stale replica is refreshed from the boot card, and a newer replica is offered to the user for adoption. adopted reports that the data card's copy was applied and the device should reboot for it to take effect; it is false when the cards were merely mirrored or left alone.
+// SyncSettings reconciles the TF1 card's live settings with the TF2 card's mirror: a TF2 card without settings receives the TF1 copy, a stale replica is refreshed from TF1, and a newer replica is offered to the user for adoption. adopted reports that the TF2 copy was applied and the device should reboot for it to take effect; it is false when the cards were merely mirrored or left alone.
 func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
+	settingsSyncMu.Lock()
+	defer settingsSyncMu.Unlock()
+
 	if _, files, has := newestFileTime(data.ConfigDir()); !has || files == 0 {
-		// An empty data card receives this card's settings regardless of
+		// An empty TF2 card receives this card's settings regardless of
 		// replica state: there is nothing on it to lose.
 		return false, pushConfig(sys, data)
 	}
@@ -217,14 +256,14 @@ func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 		return false, pushConfig(sys, data)
 	}
 
-	// The data card carries newer settings. Adopting them is not reversible
+	// The TF2 card carries newer settings. Adopting them is not reversible
 	// and only takes effect after a reboot.
 	if prompt == nil {
 		return false, nil
 	}
-	title := "Newer Settings on Data Card"
+	title := "Newer Settings on TF2"
 	if fresh {
-		title = "Settings Found on Data Card"
+		title = "Settings Found on TF2"
 	}
 	dir, delta := "newer", age
 	if delta < 0 {
@@ -234,11 +273,14 @@ func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 		Fresh: fresh,
 		Age:   age,
 		Title: title,
-		Body: fmt.Sprintf("The data card's copy is %s %s.\nApply it? This is not reversible.",
+		Body: fmt.Sprintf("The TF2 card's copy is %s %s.\nApply it? This is not reversible.",
 			describeAge(delta), dir),
 	}
 	if !prompt(d) {
-		return false, nil
+		// "Keep TF1's": the replica exists to mirror this card, so a declined
+		// adoption resolves the divergence by mirroring TF1→TF2 instead of
+		// re-asking on every boot.
+		return false, pushConfig(sys, data)
 	}
 	if err := pullConfig(sys, data); err != nil {
 		return false, err
@@ -246,12 +288,18 @@ func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 	return true, nil
 }
 
-// newestFileTime returns the newest modification time and file count of a tree.
+// newestFileTime returns the newest modification time and file count of a
+// tree's synced files; card-local state (markers, the live BlueZ image) does
+// not count, so BlueZ activity can never mask newer settings on the other card.
 func newestFileTime(root string) (time.Time, int, bool) {
 	var newest time.Time
 	count := 0
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil || configLocalRel(rel) {
 			return nil
 		}
 		info, statErr := d.Info()
@@ -270,47 +318,51 @@ func newestFileTime(root string) (time.Time, int, bool) {
 	return newest, count, true
 }
 
-// unmountBluetoothState detaches the live bluetooth state mount so a config tree copy can replace it on disk. restore remounts it; live reports whether the state file was detached (and may therefore be copied).
-func unmountBluetoothState(sys Card) (restore func(), live bool) {
-	if !isMountpoint(bluetoothMount) {
-		return func() {}, false
-	}
-	_ = exec.Command("umount", bluetoothMount).Run()
-	if isMountpoint(bluetoothMount) {
-		return func() {}, false
-	}
-	return func() { _ = mountBluetoothState(sys.ConfigDir()) }, true
-}
-
-// copyConfigTree mirrors src's config tree into dst. While the bluetooth state filesystem is still mounted, its live state file is skipped.
-func copyConfigTree(src, dst Card, skipBluetooth bool) error {
-	if err := os.MkdirAll(dst.ConfigDir(), 0755); err != nil {
+// copyConfigTree mirrors srcDir's config tree into dstDir: card-local files
+// never travel, and dst files the source no longer has are pruned so the
+// replica cannot accumulate stale settings.
+func copyConfigTree(srcDir, dstDir string) error {
+	if err := os.MkdirAll(dstDir, 0755); err != nil {
 		return err
 	}
-	return filepath.WalkDir(src.ConfigDir(), func(path string, d fs.DirEntry, walkErr error) error {
+	srcFiles := make(map[string]bool)
+	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
-		rel, relErr := filepath.Rel(src.ConfigDir(), path)
-		if relErr != nil || rel == "." {
+		rel, relErr := filepath.Rel(srcDir, path)
+		if relErr != nil || rel == "." || configLocalRel(rel) {
 			return nil
 		}
-		if skipBluetooth && rel == filepath.FromSlash(bluetoothStateRel) {
-			return nil
-		}
-		target := filepath.Join(dst.ConfigDir(), rel)
+		target := filepath.Join(dstDir, rel)
 		if d.IsDir() {
 			return os.MkdirAll(target, 0755)
 		}
+		srcFiles[rel] = true
 		return copyFile(path, target)
+	})
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(dstDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(dstDir, path)
+		if relErr != nil {
+			return nil
+		}
+		if !srcFiles[rel] && !configLocalRel(rel) {
+			_ = os.Remove(path)
+		}
+		return nil
 	})
 }
 
-// pushConfig mirrors the boot card's settings onto the data card.
+// pushConfig mirrors the boot card's settings onto the TF2 card.
 func pushConfig(sys, data Card) error {
-	restore, live := unmountBluetoothState(sys)
-	defer restore()
-	if err := copyConfigTree(sys, data, !live); err != nil {
+	refreshBluetoothTar(sys.ConfigDir())
+	if err := copyConfigTree(sys.ConfigDir(), data.ConfigDir()); err != nil {
 		return err
 	}
 	if err := writeMarker(data, replicaMarker); err != nil {
@@ -319,17 +371,109 @@ func pushConfig(sys, data Card) error {
 	return writeMarker(sys, configSyncedMarker)
 }
 
-// pullConfig replaces the boot card's settings with the data card's copy.
+// pullConfig replaces the boot card's settings with the TF2 card's copy. The
+// new tree is staged and swapped in whole, so a failed copy cannot leave a
+// half-overwritten config behind.
 func pullConfig(sys, data Card) error {
-	restore, live := unmountBluetoothState(sys)
-	defer restore()
-	if err := copyConfigTree(data, sys, !live); err != nil {
+	configDir := sys.ConfigDir()
+	stage := configDir + ".incoming"
+	old := configDir + ".old"
+	if err := os.RemoveAll(stage); err != nil {
 		return err
 	}
+	if err := copyConfigTree(data.ConfigDir(), stage); err != nil {
+		return err
+	}
+	_ = os.RemoveAll(old)
+	if fileExists(configDir) {
+		if err := os.Rename(configDir, old); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(stage, configDir); err != nil {
+		_ = os.Rename(old, configDir) // best-effort rollback
+		return err
+	}
+	_ = os.RemoveAll(old)
 	return writeMarker(sys, configSyncedMarker)
 }
 
-// isReplica reports whether the data card's config is this device's mirror.
+// refreshBluetoothTar snapshots the live BlueZ state tree into the config's
+// storage.tar so config syncs carry pairings as a plain file. The ext2 state
+// image itself is machine-local and never leaves the card. Best-effort: any
+// failure leaves the previous snapshot in place, and an unchanged tree skips
+// the write entirely.
+func refreshBluetoothTar(configDir string) {
+	tarPath := filepath.Join(configDir, bluetoothTarRel)
+	restore := func() {}
+	if !isMountpoint(bluetoothMount) {
+		// BlueZ is not running: snapshot the inert image instead, mounted
+		// read-only just for the read.
+		img := filepath.Join(configDir, bluetoothStateRel)
+		if _, err := os.Stat(img); err != nil {
+			return
+		}
+		_ = os.MkdirAll(bluetoothMount, 0755)
+		if err := exec.Command("mount", "-o", "loop,ro", img, bluetoothMount).Run(); err != nil {
+			return
+		}
+		restore = func() { _ = exec.Command("umount", bluetoothMount).Run() }
+	}
+	defer restore()
+	if !bluetoothTreeDirty(bluetoothMount, tarPath) {
+		return
+	}
+	tmp := tarPath + ".tmp"
+	if err := exec.Command("tar", "-cf", tmp, "-C", bluetoothMount, ".").Run(); err != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	_ = os.Rename(tmp, tarPath)
+}
+
+// bluetoothTreeDirty reports whether the BlueZ tree has content newer than
+// the snapshot at tarPath. A tree holding only lost+found is an empty image
+// and never overwrites a good snapshot.
+func bluetoothTreeDirty(tree, tarPath string) bool {
+	entries, err := os.ReadDir(tree)
+	if err != nil {
+		return false
+	}
+	nonEmpty := false
+	var newest time.Time
+	for _, e := range entries {
+		if e.Name() == "lost+found" {
+			continue
+		}
+		nonEmpty = true
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.IsDir() {
+			_ = filepath.WalkDir(filepath.Join(tree, e.Name()), func(path string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return nil
+				}
+				if i, err := d.Info(); err == nil && i.ModTime().After(newest) {
+					newest = i.ModTime()
+				}
+				return nil
+			})
+			continue
+		}
+		if info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+	}
+	if !nonEmpty {
+		return false
+	}
+	info, err := os.Stat(tarPath)
+	return err != nil || newest.After(info.ModTime())
+}
+
+// isReplica reports whether the TF2 card's config is this device's mirror.
 func isReplica(card Card) bool {
 	return fileExists(filepath.Join(card.ConfigDir(), replicaMarker))
 }
