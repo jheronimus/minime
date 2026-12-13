@@ -1,0 +1,49 @@
+//kage:unit pixels
+package main
+
+// Sharp-Shimmerless, ported from zadpos' GLSL (public domain).
+// https://github.com/Woohyun-Kang/Sharp-Shimmerless-Shader
+//
+// Each destination pixel picks the sample point where bilinear filtering
+// reproduces an exact area-weighted average of the source pixels it covers.
+// A pixel that sits inside one source texel is copied unchanged, and only the
+// pixels that cross a texel border blend. So the picture stays sharp and does
+// not shimmer while it moves.
+
+// Scale is the ratio of destination pixels to source texels on each axis
+// (fw/cw, fh/ch). The shader uses it to find the area-weighted sample point.
+var Scale vec2
+
+// tap samples one texel with clamp-to-edge addressing. pos is image-local;
+// the atlas origin is added only here, at the sampling call.
+func tap(pos vec2) vec4 {
+	lo := vec2(0.5)
+	hi := imageSrc0Size() - vec2(0.5)
+	return imageSrc0UnsafeAt(clamp(pos, lo, hi) + imageSrc0Origin())
+}
+
+// bilinearAt samples the source at pos with clamp-to-edge bilinear filtering.
+func bilinearAt(pos vec2) vec4 {
+	p := pos - vec2(0.5)
+	f := fract(p)
+	base := floor(p) + vec2(0.5)
+	tl := tap(base)
+	tr := tap(base + vec2(1, 0))
+	bl := tap(base + vec2(0, 1))
+	br := tap(base + vec2(1, 1))
+	return mix(mix(tl, tr, f.x), mix(bl, br, f.x), f.y)
+}
+
+func Fragment(dstPos vec4, src0Pos vec2, color vec4) vec4 {
+	// Work in image-local pixels so the atlas origin cannot leak in.
+	pixel := (src0Pos - imageSrc0Origin()) * Scale
+	pixelTL := floor(pixel)
+	pixelBR := ceil(pixel)
+	texelTL := floor(pixelTL / Scale)
+	texelBR := floor(pixelBR / Scale)
+	// cross is 1 on an axis where this pixel spans two source texels.
+	cross := vec2(1) - step(texelBR, texelTL)
+	samplePos := texelBR + vec2(0.5) - cross*(Scale*texelBR-pixelTL)
+	c := bilinearAt(samplePos)
+	return vec4(c.rgb, 1)
+}
