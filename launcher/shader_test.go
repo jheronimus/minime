@@ -6,10 +6,18 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-// TestSmoothShaderCompiles checks the embedded Kage source without a GPU.
-func TestSmoothShaderCompiles(t *testing.T) {
-	if _, err := ebiten.NewShader(smoothShaderSource); err != nil {
-		t.Fatalf("sharp-shimmerless: %v", err)
+// TestFilterShadersCompile checks the embedded Kage sources without a GPU.
+func TestFilterShadersCompile(t *testing.T) {
+	sources := map[string][]byte{
+		"nearest":           sharpShaderSource,
+		"bilinear":          softShaderSource,
+		"crisp":             crispShaderSource,
+		"sharp-shimmerless": smoothShaderSource,
+	}
+	for name, src := range sources {
+		if _, err := ebiten.NewShader(src); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

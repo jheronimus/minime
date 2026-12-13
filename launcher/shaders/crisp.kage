@@ -1,0 +1,39 @@
+//kage:unit pixels
+package main
+
+// Crisp: copies the source with whole-number pixels, then blends between them
+// at the screen size, like MinUI's Crisp mode.
+
+// Step is the whole-number factor applied before the blend.
+var Step float
+
+// tap samples one texel with clamp-to-edge addressing. pos is image-local;
+// the atlas origin is added only here, at the sampling call.
+func tap(pos vec2) vec4 {
+	lo := vec2(0.5)
+	hi := imageSrc0Size() - vec2(0.5)
+	return imageSrc0UnsafeAt(clamp(pos, lo, hi) + imageSrc0Origin())
+}
+
+// tapStep reads one whole-number pixel at t, measured in whole-number pixel
+// units. It picks the source texel under the point, which is the pixel copy.
+func tapStep(t vec2) vec4 {
+	return tap(floor(t/Step) + vec2(0.5))
+}
+
+// bilinearStep blends the four surrounding whole-number pixels at t.
+func bilinearStep(t vec2) vec4 {
+	p := t - vec2(0.5)
+	f := fract(p)
+	base := floor(p) + vec2(0.5)
+	tl := tapStep(base)
+	tr := tapStep(base + vec2(1, 0))
+	bl := tapStep(base + vec2(0, 1))
+	br := tapStep(base + vec2(1, 1))
+	return mix(mix(tl, tr, f.x), mix(bl, br, f.x), f.y)
+}
+
+func Fragment(dstPos vec4, src0Pos vec2, color vec4) vec4 {
+	// Work in image-local pixels, then move to whole-number pixel units.
+	return bilinearStep((src0Pos - imageSrc0Origin()) * Step)
+}
