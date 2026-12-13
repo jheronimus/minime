@@ -274,6 +274,7 @@ func (a *app) initServices() {
 	browser := NewBrowser(a.cards.RomDirs()[0])
 	browser.SetRoots(a.cards.RomDirs())
 	browser.SetSounds(sfx)
+	browser.SetSettings(a.settings)
 	scraper := NewScraper(a.settings, wifi, a.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
 	browser.SetScraper(scraper)
 
@@ -475,6 +476,17 @@ func (a *app) closeSession() {
 	a.menu.SetEffects(nil)
 	_ = a.session.Close()
 	a.session = nil
+	// The quit game becomes the launcher's boot focus for next time.
+	if req := a.currentLaunch; req != nil && req.Title != "" {
+		root := req.Root
+		if root == "" {
+			root = appRoot()
+		}
+		last := LastGame{Root: root, System: req.System, Title: req.Title}
+		if err := a.settings.Update(func(s *Settings) { s.LastGame = &last }); err == nil && a.browser != nil {
+			a.browser.SetSettings(a.settings)
+		}
+	}
 	a.currentLaunch = nil
 	a.paused = false
 	// The browser's retained screen still shows the last game frame; the

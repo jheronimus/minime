@@ -230,8 +230,8 @@ func libraryRemove(romsDir, system, title string) error {
 	return saveLibraryLocked(romsDir, lib)
 }
 
-// libraryReconcile makes the card's library contain exactly the games currently found on it, preserving per-game state and dropping versions that no longer exist.
-func libraryReconcile(romsDir string, games []GameEntry) error {
+// libraryReconcile makes the card's library contain exactly the games currently found on it, preserving per-game state and dropping versions that no longer exist. settings lets the removed-game cleanup clear the persisted last-game focus.
+func libraryReconcile(romsDir string, games []GameEntry, settings *SettingsStore) error {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
 
@@ -267,7 +267,7 @@ func libraryReconcile(romsDir string, games []GameEntry) error {
 	// Records left over in byKey are games deleted from the card: drop their
 	// entries and the scraped art they left behind.
 	for _, record := range byKey {
-		removeGameMedia(romsDir, record.System, record.Title)
+		removeGameMedia(settings, romsDir, record.System, record.Title)
 	}
 	slices.SortFunc(current, func(a, b LibraryGame) int {
 		if c := strings.Compare(a.System, b.System); c != 0 {
@@ -295,9 +295,12 @@ type GameLibrary struct {
 	roots   []string
 	games   []GameEntry
 	scraper *Scraper
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
-	notify  func() // called after games or art change; the view marks itself dirty
+	// settings lets reconcile clear the persisted last-game focus when its
+	// game disappears from the card.
+	settings *SettingsStore
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
+	notify   func() // called after games or art change; the view marks itself dirty
 
 	artMu    sync.Mutex
 	art      map[string]*artSlot
@@ -377,6 +380,13 @@ func (l *GameLibrary) SetScraper(s *Scraper) {
 	if s != nil && libraryErr == nil {
 		s.Enqueue(games)
 	}
+}
+
+// SetSettings attaches the settings store reconcile consults when a game's removal clears the persisted last-game focus.
+func (l *GameLibrary) SetSettings(s *SettingsStore) {
+	l.mu.Lock()
+	l.settings = s
+	l.mu.Unlock()
 }
 
 // SetArtLimit caps the artwork cache; the grid view raises it for the TV page size.
@@ -506,7 +516,7 @@ func (l *GameLibrary) rescan() {
 				onCard = append(onCard, g)
 			}
 		}
-		if err := libraryReconcile(root, onCard); err != nil {
+		if err := libraryReconcile(root, onCard, l.settings); err != nil {
 			libraryErr = err
 			break
 		}
