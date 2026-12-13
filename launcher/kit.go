@@ -184,7 +184,7 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 		}
 		content.DrawImage(src, opts)
 		if scrim {
-			// Fade the lower part of card artwork so logos and titles stay legible.
+			// Fade the lower part of card artwork so title and badge text stays legible.
 			sprite := scrimSprite()
 			sb := sprite.Bounds()
 			opts = &ebiten.DrawImageOptions{}
@@ -202,7 +202,7 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 	dst.DrawImage(content, opts)
 }
 
-// scrimSprite fades the lower part of card artwork enough to keep titles readable without dimming the screenshot at the top.
+// scrimSprite fades the lower part of card artwork enough to keep text overlays readable without dimming the screenshot at the top. Cards with a wheel logo skip it: the logo sits on the bright art instead.
 func scrimSprite() *ebiten.Image {
 	return gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 232})
 }
@@ -235,7 +235,7 @@ type ThumbnailOptions struct {
 	WheelTitle bool          // render the title in the randomized wheel style
 	StyleSeed  string        // stable per-game seed for the font and color
 	Badge      string        // bottom-left scrim pill ("Saved 2h ago · Slot 1")
-	Scrim      bool          // bottom gradient fade; gates Logo/Title/Badge overlays
+	Scrim      bool          // bottom gradient fade for text overlays; a Logo draws on the bright art instead
 	Focused    bool          // accent focus ring
 	Fit        imageFit      // default fitCover (crop to fill, aspect kept)
 	Filter     ebiten.Filter // default FilterLinear
@@ -304,7 +304,10 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 			}
 		}
 	} else {
-		drawImageRounded(dst, o.Image, r, o.Fit, filter, radius, o.Scrim)
+		// A wheel logo sits on the art itself, like Elementerial's grid: the
+		// screenshot stays bright under it, so dark art keeps contrast. Text
+		// overlays still need the scrim.
+		drawImageRounded(dst, o.Image, r, o.Fit, filter, radius, o.Scrim && o.Logo == nil)
 	}
 
 	// Overlaid logo / title / badge sit on the scrim for contrast.
@@ -313,19 +316,18 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 		case o.Logo != nil:
 			box := r.Inset(16)
 			if o.Image != nil {
-				box.Min.Y = r.Min.Y + r.Dy()*55/100
-				box.Max.Y = r.Max.Y - 16
+				// Center the logo over the art at 65% of the card, 80% when
+				// focused, the same scale Elementerial uses for its grid.
+				frac := 65
+				if o.Focused {
+					frac = 80
+				}
+				w, h := r.Dx()*frac/100, r.Dy()*frac/100
+				box = image.Rect(r.Min.X+(r.Dx()-w)/2, r.Min.Y+(r.Dy()-h)/2,
+					r.Min.X+(r.Dx()+w)/2, r.Min.Y+(r.Dy()+h)/2)
 			}
 			b := o.Logo.Bounds()
 			scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), fitContain)
-			// A short black offset copy under the logo gives pale and dark
-			// wheel art alike a readable edge over a busy screenshot.
-			shadow := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
-			shadow.GeoM.Scale(scale, scale)
-			shadow.GeoM.Translate(float64(box.Min.X+ox)+2, float64(box.Min.Y+oy)+3)
-			shadow.ColorScale.Scale(0, 0, 0, 1)
-			dst.DrawImage(o.Logo, shadow)
-
 			opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
 			opts.GeoM.Scale(scale, scale)
 			opts.GeoM.Translate(float64(box.Min.X+ox), float64(box.Min.Y+oy))
