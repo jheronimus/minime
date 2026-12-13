@@ -48,19 +48,18 @@ start() {
     # Prefer the loop-mounted ext2 state image on the FAT card (works without
     # reflashing). Falls back to tmpfs + storage.tar if the image cannot be
     # mounted (e.g. no loop devices available).
-    BT_STATE_MOUNTED=0
     if mount_state_file; then
-        BT_STATE_MOUNTED=1
-    fi
-
-    if [ "${BT_STATE_MOUNTED}" -ne 1 ]; then
+        # The image is persistent, so a synced storage.tar snapshot may carry
+        # newer pairing state (e.g. adopted from the TF2 config replica).
+        import_state_tar
+    else
         if ! touch /var/lib/bluetooth/.test 2>/dev/null; then
             mount -t tmpfs tmpfs /var/lib/bluetooth 2>/dev/null || true
         else
             rm -f /var/lib/bluetooth/.test
         fi
-        if [ -f /mnt/sdcard/.minime/config/bluetooth/storage.tar ]; then
-            tar -xf /mnt/sdcard/.minime/config/bluetooth/storage.tar -C /var/lib/bluetooth 2>/dev/null || true
+        if [ -f "${STATE_TAR}" ]; then
+            tar -xf "${STATE_TAR}" -C /var/lib/bluetooth 2>/dev/null || true
         fi
     fi
     chmod 700 /var/lib/bluetooth 2>/dev/null || true
@@ -86,22 +85,32 @@ start() {
 stop() {
     ebegin "Stopping Bluetooth stack"
 
-    bt_fstype="$(awk '$2 == "/var/lib/bluetooth" {print $3; exit}' /proc/mounts 2>/dev/null || true)"
-    if [ "${bt_fstype}" = "tmpfs" ]; then
-        # Legacy fallback: snapshot the volatile tree to the FAT card.
-        mkdir -p /mnt/sdcard/.minime/config/bluetooth 2>/dev/null || true
-        tmp_storage="/tmp/bluetooth-storage.tar"
-        rm -f "${tmp_storage}"
-        tar -cf "${tmp_storage}" -C /var/lib/bluetooth . 2>/dev/null || true
-        if [ -f "${tmp_storage}" ]; then
-            cp -f "${tmp_storage}" /mnt/sdcard/.minime/config/bluetooth/storage.tar 2>/dev/null || true
-            rm -f "${tmp_storage}"
-        fi
-    fi
-
     start-stop-daemon -K -q -p /run/bluetoothd.pid 2>/dev/null || true
     rm -f /run/bluetoothd.pid
 
+    # Snapshot pairing state to the FAT card while the tree is quiesced.
+    # storage.tar is the portable copy the launcher syncs between cards; an
+    # image holding only lost+found is empty and must not clobber it.
+    has_bt_state=0
+    if [ -d /var/lib/bluetooth ]; then
+        for entry in /var/lib/bluetooth/* /var/lib/bluetooth/.[!.]* /var/lib/bluetooth/..?*; do
+            [ -e "${entry}" ] || continue
+            [ "${entry##*/}" = "lost+found" ] && continue
+            has_bt_state=1
+            break
+        done
+    fi
+    if [ "${has_bt_state}" -eq 1 ]; then
+        mkdir -p /mnt/sdcard/.minime/config/bluetooth 2>/dev/null || true
+        tmp_storage="/tmp/bluetooth-storage.tar"
+        rm -f "${tmp_storage}"
+        if tar -cf "${tmp_storage}" -C /var/lib/bluetooth . 2>/dev/null; then
+            cp -f "${tmp_storage}" "${STATE_TAR}" 2>/dev/null || true
+        fi
+        rm -f "${tmp_storage}"
+    fi
+
+    bt_fstype="$(awk '$2 == "/var/lib/bluetooth" {print $3; exit}' /proc/mounts 2>/dev/null || true)"
     if [ -n "${bt_fstype}" ]; then
         sync
         umount /var/lib/bluetooth 2>/dev/null || true
@@ -117,6 +126,29 @@ stop() {
 # the image is rebuilt, so pairing is re-creatable but FAT is never at risk.
 STATE_FILE="/mnt/sdcard/.minime/config/bluetooth/state.fs"
 STATE_SIZE_MB=2
+STATE_TAR="/mnt/sdcard/.minime/config/bluetooth/storage.tar"
+# The stamp lives on the card, outside the image, so it survives image
+# rebuilds and never travels inside storage.tar itself.
+STATE_STAMP="/mnt/sdcard/.minime/config/bluetooth/.state-imported"
+
+# import_state_tar restores pairing state from the synced storage.tar snapshot
+# when it is newer than what this card last imported.
+import_state_tar() {
+    [ -f "${STATE_TAR}" ] || return 0
+    tar_mtime="$(stat -c %Y "${STATE_TAR}" 2>/dev/null || true)"
+    [ -n "${tar_mtime}" ] || return 0
+    have=0
+    if [ -f "${STATE_STAMP}" ]; then
+        have="$(cat "${STATE_STAMP}" 2>/dev/null || echo 0)"
+    fi
+    case "${have}" in
+        '' | *[!0-9]*) have=0 ;;
+    esac
+    [ "${tar_mtime}" -gt "${have}" ] || return 0
+    if tar -xf "${STATE_TAR}" -C /var/lib/bluetooth 2>/dev/null; then
+        echo "${tar_mtime}" >"${STATE_STAMP}" 2>/dev/null || true
+    fi
+}
 
 mount_state_file() {
     local attempt

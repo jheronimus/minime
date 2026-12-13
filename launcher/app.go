@@ -54,10 +54,14 @@ type app struct {
 
 	// Second-card handling: the slot is polled while the launcher is idle and
 	// any prompt waits until no game is running.
-	cards                   *CardManager
-	dialog                  *dialog
-	cardPrompted            bool
+	cards        *CardManager
+	dialog       *dialog
+	cardPrompted bool
+	// settingsChecked gates the once-per-insertion replica reconcile;
+	// settingsSyncActive/settingsSyncAgain coalesce on-save mirror pushes.
 	settingsChecked         bool
+	settingsSyncActive      atomic.Bool
+	settingsSyncAgain       atomic.Bool
 	firstFrameLogged        bool
 	launcherFirstDrawLogged bool
 
@@ -221,6 +225,8 @@ func (a *app) drawSurfaces(dst *ebiten.Image) {
 
 // initServices builds every launcher service and publishes it to the app. It runs off the main goroutine, so the splash owns the screen while this work and Ebiten's own initialization proceed in parallel.
 func (a *app) initServices() {
+	a.settings.OnSaved = a.requestSettingsMirror
+
 	audioSvc, sfx, err := a.audioBoot.wait()
 	if err != nil {
 		fatal(err)
@@ -1014,8 +1020,8 @@ func (a *app) Layout(w, h int) (int, int) {
 func (a *app) raiseFormatPrompt() {
 	a.cardPrompted = true
 	a.dialog = &dialog{
-		Title:   "Card in Slot 2 Is Not FAT32",
-		Body:    "Format it as a Minime data card?\nEverything on it will be erased.",
+		Title:   "TF2 Is Not FAT32",
+		Body:    "Format it as a Minime TF2 card?\nEverything on it will be erased.",
 		Actions: []string{"Format", "Cancel"},
 		onAnswer: func(choice int) {
 			if choice != 0 {
@@ -1032,12 +1038,34 @@ func (a *app) raiseFormatPrompt() {
 				}
 			}
 			a.settingsChecked = true
-			a.browser.SetStatus("Data card ready")
+			a.browser.SetStatus("TF2 ready")
 		},
 	}
 }
 
-// checkSettingsReplica reconciles the boot card's live settings with the data card's mirror. It runs once per card change, on its own goroutine: the adoption prompt blocks until the user has answered.
+// requestSettingsMirror pushes the live config to a mounted TF2 replica after
+// a settings save. SyncSettings with a nil prompt only mirrors when the
+// replica is not newer, so it can never clobber settings awaiting a decision.
+// Saves are coalesced: at most one sync runs at a time, and saves landing
+// during it mark one more pass.
+func (a *app) requestSettingsMirror() {
+	a.settingsSyncAgain.Store(true)
+	if !a.settingsSyncActive.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer a.settingsSyncActive.Store(false)
+		for a.settingsSyncAgain.CompareAndSwap(true, false) {
+			if data, ok := a.cards.DataCard(); ok {
+				if _, err := SyncSettings(a.cards.System(), data, nil); err != nil && a.browser != nil {
+					a.onMain(func() { a.browser.SetStatus("Settings sync: " + err.Error()) })
+				}
+			}
+		}
+	}()
+}
+
+// checkSettingsReplica reconciles the TF1 card's live settings with the TF2 card's mirror. It runs once per card change, on its own goroutine: the adoption prompt blocks until the user has answered.
 func (a *app) checkSettingsReplica() {
 	if a.settingsChecked {
 		return
@@ -1067,15 +1095,16 @@ func (a *app) promptSettingsSync(d SyncDecision) bool {
 		a.dialog = &dialog{
 			Title:    d.Title,
 			Body:     d.Body,
-			Actions:  []string{"Apply", "Keep This Card's"},
+			Actions:  []string{"Apply TF2's", "Keep TF1's"},
 			onAnswer: func(choice int) { answer <- choice },
 		}
 	})
 	return <-answer == 0
 }
 
-// confirmSettingsAdoption offers a reboot after the data card's settings were applied: they only take effect on a fresh boot.
+// confirmSettingsAdoption offers a reboot after the TF2 card's settings were applied: they only take effect on a fresh boot, and the store reloads the adopted file so a pre-reboot save cannot write the stale copy back.
 func (a *app) confirmSettingsAdoption() {
+	_ = a.settings.Reload()
 	a.dialog = &dialog{
 		Title:   "Settings Applied",
 		Body:    "Reboot the device to take effect?",

@@ -171,7 +171,9 @@ func TestSyncSettingsCardReplica(t *testing.T) {
 		t.Fatalf("foreign card overwrote the boot card: %q", raw)
 	}
 
-	// A newer replica on a marked card is offered. Declining changes nothing.
+	// A newer replica on a marked card is offered. Declining mirrors the boot
+	// card onto the replica: "Keep TF1's" resolves the divergence instead of
+	// re-asking on every boot.
 	if err := writeMarker(dc, replicaMarker); err != nil {
 		t.Fatalf("writeMarker replica: %v", err)
 	}
@@ -191,39 +193,35 @@ func TestSyncSettingsCardReplica(t *testing.T) {
 	if raw, _ := os.ReadFile(bootSettings); string(raw) != "{}\n" {
 		t.Fatalf("declined replica changed the boot card: %q", raw)
 	}
+	bootRaw, _ := os.ReadFile(bootSettings)
+	if dataRaw, _ := os.ReadFile(dataSettings); string(dataRaw) != string(bootRaw) {
+		t.Fatalf("declined replica not mirrored from the boot card: data %q != boot %q", dataRaw, bootRaw)
+	}
 
-	// A nil prompt declines adoption.
+	// With the replica mirrored, a nil prompt stays a silent push.
 	if adopted, err := SyncSettings(sys, dc, nil); adopted || err != nil {
 		t.Fatalf("nil prompt = adopted=%v err=%v, want no adoption", adopted, err)
 	}
 
-	// Accepting applies the data card's copy and stamps the boot card synced.
+	// Accepting applies the data card's newer copy and stamps the boot card synced.
+	mustWriteFile(t, dataSettings, "{\"volume\":40}\n")
+	backdate(dataConfig, time.Hour)
+	backdate(bootConfig, 2*time.Hour)
 	if adopted, err := SyncSettings(sys, dc, func(SyncDecision) bool { return true }); !adopted || err != nil {
 		t.Fatalf("accepted replica = adopted=%v err=%v, want adoption", adopted, err)
 	}
-	if raw, _ := os.ReadFile(bootSettings); string(raw) != "{\"wifi_enabled\":false}\n" {
+	if raw, _ := os.ReadFile(bootSettings); string(raw) != "{\"volume\":40}\n" {
 		t.Fatalf("accepted replica not applied: %q", raw)
 	}
 
-	// With the boot card synced, a stale replica is refreshed from it without
-	// prompting.
-	backdate(bootConfig, time.Hour)
-	backdate(dataConfig, 2*time.Hour)
-	if adopted, err := SyncSettings(sys, dc, noPrompt); adopted || err != nil {
-		t.Fatalf("stale replica = adopted=%v err=%v, want a silent push", adopted, err)
-	}
-	bootRaw, _ := os.ReadFile(bootSettings)
-	dataRaw, _ := os.ReadFile(dataSettings)
-	if string(dataRaw) != string(bootRaw) {
-		t.Fatalf("stale replica not refreshed from the boot card: data %q != boot %q", dataRaw, bootRaw)
-	}
-
 	// A freshly flashed boot card has no .synced marker: its replica is
-	// offered even though its own defaults were just written.
+	// offered even though its own defaults were just written. Declining
+	// mirrors the boot card over the replica, resolving the fresh state too.
 	if err := os.Remove(filepath.Join(bootConfig, configSyncedMarker)); err != nil {
 		t.Fatalf("remove synced marker: %v", err)
 	}
-	mustWriteFile(t, dataSettings, "{\"volume\":40}\n")
+	mustWriteFile(t, dataSettings, "{\"volume\":20}\n")
+	backdate(dataConfig, time.Hour)
 	sawFresh := false
 	if adopted, err := SyncSettings(sys, dc, func(d SyncDecision) bool {
 		sawFresh = d.Fresh
@@ -231,7 +229,159 @@ func TestSyncSettingsCardReplica(t *testing.T) {
 	}); adopted || err != nil || !sawFresh {
 		t.Fatalf("fresh boot card offer = adopted=%v err=%v fresh=%v, want a declined fresh offer", adopted, err, sawFresh)
 	}
-	if raw, _ := os.ReadFile(bootSettings); string(raw) != "{\"wifi_enabled\":false}\n" {
+	if raw, _ := os.ReadFile(bootSettings); string(raw) != "{\"volume\":40}\n" {
 		t.Fatalf("declined fresh offer changed the boot card: %q", raw)
+	}
+	if _, err := os.Stat(filepath.Join(bootConfig, configSyncedMarker)); err != nil {
+		t.Fatalf("declined fresh offer left the boot card unsynced: %v", err)
+	}
+}
+
+// TestSyncSettingsTreeHygiene pins what travels with the config tree: markers
+// and the live BlueZ image stay card-local, stale replica files are pruned,
+// and pullConfig swaps the whole tree instead of overwriting in place.
+func TestSyncSettingsTreeHygiene(t *testing.T) {
+	boot := t.TempDir()
+	data := t.TempDir()
+	sys := Card{Root: boot}
+	dc := Card{Root: data, Data: true}
+	bootConfig := filepath.Join(boot, ".minime", "config")
+	dataConfig := filepath.Join(data, ".minime", "config")
+
+	mustWriteFile(t, filepath.Join(bootConfig, "settings.json"), "{}\n")
+	mustWriteFile(t, filepath.Join(bootConfig, configSyncedMarker), "synced\n")
+	mustWriteFile(t, filepath.Join(bootConfig, bluetoothStateRel), "image")
+	mustWriteFile(t, filepath.Join(bootConfig, bluetoothImportRel), "stamp\n")
+	mustWriteFile(t, filepath.Join(bootConfig, bluetoothTarRel), "tar")
+	mustWriteFile(t, filepath.Join(dataConfig, "settings.json"), "{\"old\":true}\n")
+	mustWriteFile(t, filepath.Join(dataConfig, "stale.txt"), "gone")
+	if err := writeMarker(dc, replicaMarker); err != nil {
+		t.Fatalf("writeMarker replica: %v", err)
+	}
+
+	if _, err := SyncSettings(sys, dc, nil); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+
+	// The replica got the synced files and lost the stale one.
+	if raw, _ := os.ReadFile(filepath.Join(dataConfig, "settings.json")); string(raw) != "{}\n" {
+		t.Fatalf("replica settings = %q, want boot copy", raw)
+	}
+	if fileExists(filepath.Join(dataConfig, "stale.txt")) {
+		t.Fatal("stale replica file survived the mirror")
+	}
+	for _, local := range []string{configSyncedMarker, bluetoothStateRel, bluetoothImportRel} {
+		if fileExists(filepath.Join(dataConfig, local)) {
+			t.Fatalf("card-local %s traveled to the replica", local)
+		}
+	}
+	if !fileExists(filepath.Join(dataConfig, bluetoothTarRel)) {
+		t.Fatal("storage.tar did not reach the replica")
+	}
+	if !isReplica(dc) {
+		t.Fatal("replica marker missing after push")
+	}
+
+	// Adopting swaps the whole tree: a file only on TF1 disappears, and the
+	// live BlueZ image is not copied over the adopted config.
+	mustWriteFile(t, filepath.Join(dataConfig, "settings.json"), "{\"volume\":40}\n")
+	mustWriteFile(t, filepath.Join(bootConfig, "local-only.txt"), "keep?")
+	// Make the TF2 copy decisively newer so the sync offers adoption.
+	future := time.Now().Add(time.Hour)
+	_ = os.Chtimes(filepath.Join(dataConfig, "settings.json"), future, future)
+	if adopted, err := SyncSettings(sys, dc, func(SyncDecision) bool { return true }); !adopted || err != nil {
+		t.Fatalf("adopt = %v err=%v, want adoption", adopted, err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(bootConfig, "settings.json")); string(raw) != "{\"volume\":40}\n" {
+		t.Fatalf("adopted settings = %q, want TF2 copy", raw)
+	}
+	if fileExists(filepath.Join(bootConfig, "local-only.txt")) {
+		t.Fatal("TF1-only file survived the pull")
+	}
+	if fileExists(filepath.Join(bootConfig, bluetoothStateRel)) {
+		t.Fatal("live BlueZ image was copied by the pull")
+	}
+	for _, stage := range []string{".incoming", ".old"} {
+		if fileExists(filepath.Join(boot, ".minime", "config"+stage)) {
+			t.Fatalf("staging dir %s left behind", stage)
+		}
+	}
+}
+
+// TestNewestFileTimeIgnoresLocalState pins that BlueZ image churn cannot mask
+// newer settings on the other card: a fresh state.fs mtime on TF1 must not
+// make the TF2 copy look stale.
+func TestNewestFileTimeIgnoresLocalState(t *testing.T) {
+	boot := t.TempDir()
+	data := t.TempDir()
+	sys := Card{Root: boot}
+	dc := Card{Root: data, Data: true}
+	bootConfig := filepath.Join(boot, ".minime", "config")
+	dataConfig := filepath.Join(data, ".minime", "config")
+
+	mustWriteFile(t, filepath.Join(bootConfig, "settings.json"), "{}\n")
+	mustWriteFile(t, filepath.Join(bootConfig, configSyncedMarker), "synced\n")
+	mustWriteFile(t, filepath.Join(bootConfig, bluetoothStateRel), "image")
+	mustWriteFile(t, filepath.Join(dataConfig, "settings.json"), "{\"newer\":true}\n")
+	if err := writeMarker(dc, replicaMarker); err != nil {
+		t.Fatalf("writeMarker replica: %v", err)
+	}
+	// Age the TF1 synced files well past the TF2 copy, then make only the
+	// local BlueZ image fresh: it must not pull TF1's timestamp forward.
+	old := time.Now().Add(-3 * time.Hour)
+	for _, dir := range []string{bootConfig} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Name() == bluetoothStateRel {
+				continue
+			}
+			_ = os.Chtimes(filepath.Join(dir, e.Name()), old, old)
+		}
+	}
+	dataOld := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(filepath.Join(dataConfig, "settings.json"), dataOld, dataOld)
+	_ = os.Chtimes(filepath.Join(dataConfig, replicaMarker), dataOld, dataOld)
+	if err := os.Chtimes(filepath.Join(bootConfig, bluetoothStateRel), time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	prompted := false
+	if adopted, err := SyncSettings(sys, dc, func(SyncDecision) bool {
+		prompted = true
+		return false
+	}); adopted || err != nil || !prompted {
+		t.Fatalf("adopted=%v err=%v prompted=%v, want the TF2 copy offered despite fresh state.fs", adopted, err, prompted)
+	}
+}
+
+// TestBluetoothTreeDirty covers the snapshot gate: only a non-empty tree newer
+// than the last tar justifies a rewrite.
+func TestBluetoothTreeDirty(t *testing.T) {
+	tree := t.TempDir()
+	tarPath := filepath.Join(t.TempDir(), "storage.tar")
+
+	// An empty image (lost+found only) never snapshots.
+	mustWriteFile(t, filepath.Join(tree, "lost+found", "keep"), "")
+	if bluetoothTreeDirty(tree, tarPath) {
+		t.Fatal("empty tree reported dirty")
+	}
+
+	adapter := filepath.Join(tree, "AA:BB:CC:DD:EE:FF")
+	mustWriteFile(t, filepath.Join(adapter, "settings"), "{}")
+	if !bluetoothTreeDirty(tree, tarPath) {
+		t.Fatal("populated tree without snapshot not dirty")
+	}
+
+	// A snapshot newer than every tree file settles the gate.
+	if err := os.WriteFile(tarPath, []byte("tar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	_ = os.Chtimes(tarPath, future, future)
+	if bluetoothTreeDirty(tree, tarPath) {
+		t.Fatal("fresh snapshot still reported dirty")
 	}
 }
