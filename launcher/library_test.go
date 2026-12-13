@@ -381,8 +381,8 @@ func TestGameEditRescrapeFlow(t *testing.T) {
 	// Editor → Rescrape row (third): the keyboard opens prefilled.
 	ge.pages[geScreenEdit].cursor = 2
 	ge.update(b, 1<<DeviceIDJoypadA)
-	if !ge.kbOpen || ge.kb.text() != ge.game.Title {
-		t.Fatalf("kbOpen = %v text = %q", ge.kbOpen, ge.kb.text())
+	if ge.kb == nil || ge.kb.text() != ge.game.Title {
+		t.Fatalf("kb = %v, want prefilled with %q", ge.kb, ge.game.Title)
 	}
 
 	// START submits the search.
@@ -442,7 +442,7 @@ func TestGameEditRescrapeBackToMenu(t *testing.T) {
 
 	ge.pages[geScreenEdit].cursor = 2 // Rescrape row
 	ge.update(b, 1<<DeviceIDJoypadA)
-	ge.kb.open("Custom query")
+	ge.kb.open(oskRequest{initial: "Custom query"})
 	ge.update(b, 1<<DeviceIDJoypadStart)
 	waitFor(t, 5*time.Second, func() bool {
 		drainDispatch(b)
@@ -450,13 +450,13 @@ func TestGameEditRescrapeBackToMenu(t *testing.T) {
 	})
 
 	ge.update(b, 1<<DeviceIDJoypadB)
-	if !ge.kbOpen || ge.kb.text() != "Custom query" {
-		t.Fatalf("kbOpen = %v text = %q, want keyboard with text kept", ge.kbOpen, ge.kb.text())
+	if ge.kb == nil || ge.kb.text() != "Custom query" {
+		t.Fatalf("kb = %v, want keyboard with text kept", ge.kb)
 	}
 	ge.update(b, 0)
 	ge.update(b, 1<<DeviceIDJoypadB)
-	if ge.page != geScreenEdit || ge.kbOpen {
-		t.Fatalf("page = %v kbOpen = %v, want the editor", ge.page, ge.kbOpen)
+	if ge.page != geScreenEdit || ge.kb != nil {
+		t.Fatalf("page = %v kb = %v, want the editor", ge.page, ge.kb)
 	}
 }
 

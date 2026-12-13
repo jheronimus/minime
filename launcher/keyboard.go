@@ -4,6 +4,7 @@ package main
 
 import (
 	"image"
+	"image/color"
 	"strings"
 	"time"
 
@@ -58,6 +59,82 @@ var oskKeyGlyphs = map[string]IconName{
 	"123": IconSymbols, "abc": IconLetters,
 	"BS": IconBackspace, "OK": IconCheck,
 }
+
+// oskRequest describes one prompt shown on the on-screen keyboard overlay.
+type oskRequest struct {
+	heading string // shown in the header bar
+	hint    string // optional line above the entry field explaining the prompt
+	initial string // prefilled text; OK without edits keeps it
+	masked  bool   // hide typed characters (passwords)
+	status  string // status message shown on entry
+	submit  func(value string)
+}
+
+// oskPrompt is an open keyboard request: the shared osk widget plus the
+// prompt metadata its host draws and submits. The menu and the game editor
+// both host one; only the panel chrome around it differs.
+type oskPrompt struct {
+	req oskRequest
+	kb  osk
+}
+
+// open starts the prompt, prefilling the keyboard with the request's initial text.
+func (p *oskPrompt) open(req oskRequest) {
+	p.req = req
+	p.kb.open(req.initial)
+}
+
+// update polls the keyboard for one frame.
+func (p *oskPrompt) update(pressed uint32) oskEvent { return p.kb.update(pressed) }
+
+// text returns the current entry.
+func (p *oskPrompt) text() string { return p.kb.text() }
+
+// draw renders the field and keycap grid into r.
+func (p *oskPrompt) draw(screen *ebiten.Image, r image.Rectangle) {
+	p.kb.draw(screen, r, p.req.masked)
+}
+
+// drawPage renders the prompt as a full-screen page over bg: the heading, the
+// optional hint line and the key grid centered in the content column. The
+// host adds its own chrome — status tray, footer hints — on top.
+func (p *oskPrompt) drawPage(dst *ebiten.Image, bg color.RGBA) {
+	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	dst.Fill(bg)
+
+	const titleSize, titleWeight = textTitle + 6, weightBold
+	title := ellipsizeText(p.req.heading, float64(w-menuMarginX-menuTrayReserve), titleSize, titleWeight)
+	drawText(dst, title, float64(menuMarginX), 20,
+		TextOptions{Size: titleSize, Weight: titleWeight, Color: theme.text})
+
+	content := image.Rect(menuMarginX, 64, w-menuMarginX, h-64)
+	kbW := min(content.Dx(), 560)
+	hintH := 0
+	if p.req.hint != "" {
+		hintH = int(textHeight("Ay", textSmall, weightRegular)) + 10
+	}
+	top := content.Min.Y + max(0, (content.Dy()-(hintH+oskHeight))/2)
+	cx := (content.Min.X + content.Max.X) / 2
+	if hintH > 0 {
+		drawText(dst, p.req.hint, float64(cx), float64(top+hintH/2-int(textHeight("Ay", textSmall, weightRegular))/2),
+			TextOptions{Size: textSmall, Color: theme.textMuted, Align: alignCenter})
+	}
+	r := image.Rect(
+		(content.Min.X+content.Max.X-kbW)/2, top+hintH,
+		(content.Min.X+content.Max.X+kbW)/2, top+hintH+oskHeight)
+	p.draw(dst, r)
+}
+
+// Keycap grid metrics, shared by osk.draw and the hosts that size its panel.
+const (
+	oskFieldH = 40
+	oskKeyH   = 42
+	oskKeyGap = 8
+)
+
+// oskHeight is the pixel height osk.draw occupies: the input field, the gap
+// and the four keycap rows.
+const oskHeight = oskFieldH + 14 + 4*oskKeyH + 3*oskKeyGap
 
 // osk is the on-screen keyboard widget: a 3-layer QWERTY with a 2D cursor
 // and a text buffer. The host owns what happens to submitted text.
@@ -162,11 +239,7 @@ func (k *osk) update(pressed uint32) oskEvent {
 
 // draw renders the input field and keycap grid inside r — the content rect of the keyboard's modal card. masked prompts hide characters, revealing only the last typed one for 700ms.
 func (k *osk) draw(screen *ebiten.Image, r image.Rectangle, masked bool) {
-	const (
-		fieldH = 40
-		keyH   = 42
-		keyGap = 8
-	)
+	fieldH, keyH, keyGap := oskFieldH, oskKeyH, oskKeyGap
 
 	// Focused text field with accent border and blinking cursor.
 	field := image.Rect(r.Min.X, r.Min.Y, r.Max.X, r.Min.Y+fieldH)

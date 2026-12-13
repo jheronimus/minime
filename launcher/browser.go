@@ -435,7 +435,7 @@ func (b *Browser) render(dst *ebiten.Image, w, h int) {
 			r := []rune(s)
 			s = string(r[:max(1, len(r)*int(w-32)/int(tw))])
 		}
-		drawText(dst, s, 16, float64(h-26), TextOptions{Size: textSmall, Color: theme.textMuted})
+		drawStatusLine(dst, h, s)
 	} else {
 		drawKeyHints(dst, 16, h-32, []barItem{
 			{Badge: "A", Text: "Play"},
@@ -474,6 +474,24 @@ const (
 	gridColumns = 3
 	gridRows    = 3
 )
+
+// cardOptions builds the ThumbnailOptions every library card shares: the
+// scraped art with its wheel logo once decoded, the wheel-titled placeholder
+// until then.
+func cardOptions(g GameEntry, slot *artSlot, focused bool) ThumbnailOptions {
+	opts := ThumbnailOptions{
+		Scrim:     true,
+		Title:     g.Title,
+		Focused:   focused,
+		StyleSeed: g.System + "\x00" + g.Title,
+	}
+	if slot != nil && slot.state == artReady {
+		opts.Image = slot.img
+		opts.Logo = slot.logo
+	}
+	opts.WheelTitle = opts.Logo == nil
+	return opts
+}
 
 // drawGrid renders the HDMI launcher page: a 3×3 card grid with the focused card ringed in the accent color. The cursor selects the page implicitly.
 func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
@@ -516,22 +534,7 @@ func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
 		y := margin + row*(cardH+gap)
 		g := b.games[i]
 		slot := b.ensureArt(g, near, cardW, cardH)
-		opts := ThumbnailOptions{
-			Scrim:     true,
-			Title:     g.Title,
-			Focused:   i == b.grid.cursor,
-			StyleSeed: g.System + "\x00" + g.Title,
-		}
-		if slot != nil && slot.state == artReady {
-			if slot.img != nil {
-				opts.Image = slot.img
-			}
-			opts.Logo = slot.logo
-			opts.WheelTitle = slot.logo == nil
-		} else {
-			opts.WheelTitle = true
-		}
-		drawThumbnail(screen, image.Rect(x, y, x+cardW, y+cardH), opts)
+		drawThumbnail(screen, image.Rect(x, y, x+cardW, y+cardH), cardOptions(g, slot, i == b.grid.cursor))
 	}
 
 	for _, pageStart := range []int{start - perPage, start + perPage} {
@@ -580,23 +583,7 @@ func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
 		g := b.games[i]
 		slot := b.ensureArt(g, near, cardW, cardH)
 		x := cx + off*unit - int(slideUnits*float64(unit))
-		r := image.Rect(x, cardY, x+cardW, cardY+cardH)
-		opts := ThumbnailOptions{
-			Scrim:     true,
-			Title:     g.Title,
-			Focused:   off == 0,
-			StyleSeed: g.System + "\x00" + g.Title,
-		}
-		if slot != nil && slot.state == artReady {
-			if slot.img != nil {
-				opts.Image = slot.img
-			}
-			opts.Logo = slot.logo
-			opts.WheelTitle = slot.logo == nil
-		} else {
-			opts.WheelTitle = true
-		}
-		drawThumbnail(screen, r, opts)
+		drawThumbnail(screen, image.Rect(x, cardY, x+cardW, cardY+cardH), cardOptions(g, slot, off == 0))
 	}
 
 	// Preload the next art in the scroll direction.
@@ -638,13 +625,13 @@ func artKey(g GameEntry) string {
 //
 // gameEdit is the per-game library editor opened by Select in the browser:
 // version and core pickers, a ScreenScraper rescrape flow and game deletion.
-// It is a small page stack over the shared widgets — gePage wraps the same
-// uiList MenuPage uses, the delete confirm is the shared dialog, and the
+// It is a small page stack over the shared widgets — uiPage wraps the same
+// uiList the menu pages use, the delete confirm is the shared dialog, and the
 // rescrape name entry is the shared osk — so the flow carries no machinery
 // of its own beyond navigation and domain calls.
 
 // geScreen identifies one screen of the game editor flow.
-type geScreen uint8
+type geScreen int
 
 const (
 	geScreenEdit geScreen = iota
@@ -656,13 +643,6 @@ const (
 	geScreenCount
 )
 
-// gePage is one screen of the game editor: its heading plus the row list
-// that owns its cursor, scrolling and layout.
-type gePage struct {
-	title string
-	uiList
-}
-
 // gameEdit owns the editor's state for one game. All of it lives on the
 // Ebiten loop goroutine; scraper calls run on goroutines that post results
 // through Browser.onMain.
@@ -673,15 +653,13 @@ type gameEdit struct {
 	romsDir string
 	scraper *Scraper
 
-	page    geScreen   // the screen on screen
-	pages   []gePage   // one per geScreen
-	parents []geScreen // screens Back unwinds through
+	pageNav[geScreen]
+	pages []uiPage // one per geScreen: heading, rows, cursor, layout, scroll
 
 	status string // transient message shown in place of the key hints
 
-	kbOpen   bool // the rescrape keyboard covers the screen
-	kbReturn bool // B on the results walks back to the keyboard, text kept
-	kb       osk
+	kb       *oskPrompt  // the rescrape keyboard covers the screen while open
+	kbReopen *oskRequest // B on the results reopens the keyboard with this request
 
 	searching      bool
 	matches        []ssMatch
@@ -703,7 +681,7 @@ func newGameEdit(g GameEntry, scraper *Scraper) *gameEdit {
 		cores:   AvailableCores(g.System),
 		romsDir: g.RomsDir(),
 		scraper: scraper,
-		pages:   make([]gePage, geScreenCount),
+		pages:   make([]uiPage, geScreenCount),
 	}
 	ge.pages[geScreenEdit].title = g.Title
 	ge.pages[geScreenVersion].title = "Version"
@@ -719,23 +697,17 @@ func newGameEdit(g GameEntry, scraper *Scraper) *gameEdit {
 }
 
 // cur returns the screen on screen; its embedded list owns that screen's rows.
-func (ge *gameEdit) cur() *gePage { return &ge.pages[ge.page] }
+func (ge *gameEdit) cur() *uiPage { return &ge.pages[ge.page] }
 
 // enterPage pushes the current screen for B to unwind to.
 func (ge *gameEdit) enterPage(p geScreen) {
-	ge.parents = append(ge.parents, ge.page)
-	ge.page = p
+	ge.enter(p)
 	ge.status = ""
 }
 
 // backToParent pops to the screen that opened the current one (the editor at the top level).
 func (ge *gameEdit) backToParent() {
-	if n := len(ge.parents); n > 0 {
-		ge.page = ge.parents[n-1]
-		ge.parents = ge.parents[:n-1]
-	} else {
-		ge.page = geScreenEdit
-	}
+	ge.back(geScreenEdit)
 	ge.status = ""
 }
 
@@ -843,15 +815,17 @@ func (ge *gameEdit) currentCoreIndex() int {
 // owns input while it is up. pressed is this frame's edge-detected buttons
 // from the app's input arbiter.
 func (ge *gameEdit) update(b *Browser, pressed uint32) {
-	if ge.kbOpen {
+	if ge.kb != nil {
 		switch ge.kb.update(pressed) {
 		case oskCancel:
-			ge.kbOpen = false
+			ge.kb = nil
 			b.sfx.PlayBack()
 		case oskSubmit:
-			ge.kbOpen = false
-			ge.kbReturn = true
-			ge.startSearch(b, ge.kb.text())
+			text := ge.kb.text()
+			ge.kb = nil
+			req := ge.scrapeOSK(text)
+			ge.kbReopen = &req
+			ge.startSearch(b, text)
 		}
 		return
 	}
@@ -896,9 +870,9 @@ func (ge *gameEdit) updateEdit(b *Browser, pressed uint32) {
 		ge.enterPage(geScreenCore)
 		ge.pages[geScreenCore].cursor = ge.currentCoreIndex()
 	case geRowRescrape:
-		ge.kb.open(ge.game.Title)
-		ge.kbReturn = false
-		ge.kbOpen = true
+		ge.kb = &oskPrompt{}
+		ge.kb.open(ge.scrapeOSK(ge.game.Title))
+		ge.kbReopen = nil
 	case geRowDelete:
 		ge.confirm = &dialog{
 			Title:    "Delete game",
@@ -907,6 +881,16 @@ func (ge *gameEdit) updateEdit(b *Browser, pressed uint32) {
 			Selected: 0,
 		}
 		ge.enterPage(geScreenDelete)
+	}
+}
+
+// scrapeOSK builds the rescrape keyboard request; the B-reopen path reuses it
+// so the heading and hint survive.
+func (ge *gameEdit) scrapeOSK(initial string) oskRequest {
+	return oskRequest{
+		heading: "Rescrape",
+		hint:    ge.game.Title + " · " + ge.game.System,
+		initial: initial,
 	}
 }
 
@@ -961,9 +945,10 @@ func (ge *gameEdit) updateMatches(b *Browser, pressed uint32) {
 	}
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		b.sfx.PlayBack()
-		if ge.kbReturn {
-			ge.kbReturn = false
-			ge.kbOpen = true
+		if ge.kbReopen != nil {
+			ge.kb = &oskPrompt{}
+			ge.kb.open(*ge.kbReopen)
+			ge.kbReopen = nil
 		}
 		ge.backToParent()
 		return
@@ -1148,8 +1133,8 @@ func (ge *gameEdit) deleteGame() error {
 
 // draw renders the open screen over the browser.
 func (ge *gameEdit) draw(screen *ebiten.Image, w, h int, thumb *artSlot) {
-	if ge.kbOpen {
-		ge.drawScrape(screen, w, h)
+	if ge.kb != nil {
+		ge.kb.drawPage(screen, theme.bg)
 	} else {
 		switch ge.page {
 		case geScreenEdit:
@@ -1219,21 +1204,6 @@ func (ge *gameEdit) drawCore(screen *ebiten.Image, w, h int, thumb *artSlot) {
 	ge.drawRows(screen, w, h, rowH, visible, ge.game.System+" · Core", thumb, ge.coreItems())
 }
 
-func (ge *gameEdit) drawScrape(screen *ebiten.Image, w, h int) {
-	const kbH = 40 + 14 + 4*42 + 3*8 // field + gap + keycap grid
-	panelW := min(600, w-32)
-	panelH := 64 + 8 + kbH + 12
-	x := (w - panelW) / 2
-	y := (h - panelH) / 2
-	drawModal(screen, image.Rect(x, y, x+panelW, y+panelH))
-
-	drawText(screen, "Rescrape", float64(x+20), float64(y+20), TextOptions{Size: textTitle, Weight: weightSemiBold})
-	drawText(screen, ge.game.Title+" · "+ge.game.System, float64(x+20), float64(y+24+int(textHeight("Ay", textTitle, weightSemiBold))),
-		TextOptions{Size: textSmall, Color: theme.textMuted})
-	kbW := min(560, panelW-40)
-	ge.kb.draw(screen, image.Rect(x+(panelW-kbW)/2, y+64, x+(panelW+kbW)/2, y+64+kbH), false)
-}
-
 func (ge *gameEdit) drawMatches(screen *ebiten.Image, w, h int, thumb *artSlot) {
 	const rowH = 44
 	if ge.searching {
@@ -1285,7 +1255,7 @@ func (ge *gameEdit) drawDelete(screen *ebiten.Image) {
 // drawFooter paints the screen's key hints, or the pending status message.
 func (ge *gameEdit) drawFooter(screen *ebiten.Image, w, h int) {
 	if ge.status != "" {
-		drawText(screen, ge.status, 16, float64(h-26), TextOptions{Size: textSmall, Color: theme.textMuted})
+		drawStatusLine(screen, h, ge.status)
 		return
 	}
 	var hints []barItem
@@ -1297,8 +1267,8 @@ func (ge *gameEdit) drawFooter(screen *ebiten.Image, w, h int) {
 	case geScreenDelete:
 		hints = []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Cancel"}}
 	}
-	if ge.kbOpen {
-		hints = []barItem{{Badge: "A", Text: "Type"}, {Badge: "B", Text: "Back"}}
+	if ge.kb != nil {
+		hints = []barItem{{Badge: "A", Text: "Type"}, {Badge: "B", Text: "Cancel"}}
 	}
 	drawKeyHints(screen, 16, h-32, hints, false)
 }
