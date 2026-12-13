@@ -1,0 +1,30 @@
+//kage:unit pixels
+package main
+
+// Soft: blends the four nearest source pixels at every point, like MinUI's
+// Soft mode. Kage sampling is always nearest, so the blend is done by hand.
+
+// tap samples one texel with clamp-to-edge addressing. pos is image-local;
+// the atlas origin is added only here, at the sampling call.
+func tap(pos vec2) vec4 {
+	lo := vec2(0.5)
+	hi := imageSrc0Size() - vec2(0.5)
+	return imageSrc0UnsafeAt(clamp(pos, lo, hi) + imageSrc0Origin())
+}
+
+// bilinearAt samples the source at pos with clamp-to-edge bilinear filtering.
+func bilinearAt(pos vec2) vec4 {
+	p := pos - vec2(0.5)
+	f := fract(p)
+	base := floor(p) + vec2(0.5)
+	tl := tap(base)
+	tr := tap(base + vec2(1, 0))
+	bl := tap(base + vec2(0, 1))
+	br := tap(base + vec2(1, 1))
+	return mix(mix(tl, tr, f.x), mix(bl, br, f.x), f.y)
+}
+
+func Fragment(dstPos vec4, src0Pos vec2, color vec4) vec4 {
+	// Work in image-local pixels so the atlas origin cannot leak in.
+	return bilinearAt(src0Pos - imageSrc0Origin())
+}

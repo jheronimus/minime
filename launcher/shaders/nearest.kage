@@ -1,0 +1,9 @@
+//kage:unit pixels
+package main
+
+// Sharp: copies the nearest source pixel, like MinUI's Sharp mode. Kage
+// sampling is nearest, so no filter code is needed.
+
+func Fragment(dstPos vec4, src0Pos vec2, color vec4) vec4 {
+	return imageSrc0At(src0Pos)
+}
