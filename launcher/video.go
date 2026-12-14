@@ -216,17 +216,6 @@ func (q *frameQueue) Take() (Frame, bool) {
 	return q.slots[q.held], true
 }
 
-// Bytes reports the total RGBA capacity held by the queue's slots, for the perf report.
-func (q *frameQueue) Bytes() int {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	n := 0
-	for i := range q.slots {
-		n += cap(q.slots[i].RGBA)
-	}
-	return n
-}
-
 // Capture returns a private copy of the frame the presenter is showing. Used by the screenshot action, which must not race the producer reusing a slot.
 func (q *frameQueue) Capture() (Frame, bool) {
 	q.mu.Lock()
@@ -246,7 +235,6 @@ func (q *frameQueue) Capture() (Frame, bool) {
 // session attaches its Effects, which own the scaling mode, overlays and bezel.
 type FrameRenderer struct {
 	cachedImage *ebiten.Image
-	prof        *frameProfiler
 	effects     *Effects
 }
 
@@ -258,9 +246,7 @@ func (r *FrameRenderer) Upload(frame Frame) {
 	if r.cachedImage == nil || r.cachedImage.Bounds().Dx() != frame.Width || r.cachedImage.Bounds().Dy() != frame.Height {
 		r.cachedImage = ebiten.NewImage(frame.Width, frame.Height)
 	}
-	start := r.prof.now()
 	r.cachedImage.WritePixels(frame.RGBA)
-	r.prof.record(&r.prof.upload, start)
 }
 
 // Present draws the uploaded frame through the session's effects. A renderer without effects falls back to plain aspect-fit scaling.
@@ -269,10 +255,8 @@ func (r *FrameRenderer) Present(screen *ebiten.Image, aspectRatio float64) {
 		return
 	}
 
-	start := r.prof.now()
 	if r.effects != nil {
 		r.effects.Draw(screen, r.cachedImage, aspectRatio)
-		r.prof.record(&r.prof.present, start)
 		return
 	}
 
@@ -295,20 +279,10 @@ func (r *FrameRenderer) Present(screen *ebiten.Image, aspectRatio float64) {
 	opts.GeoM.Translate(float64(sb.Min.X)+float64(ox), float64(sb.Min.Y)+float64(oy))
 
 	screen.DrawImage(r.cachedImage, opts)
-	r.prof.record(&r.prof.present, start)
 }
 
 // HasFrame reports whether an upload has happened.
 func (r *FrameRenderer) HasFrame() bool { return r.cachedImage != nil }
-
-// Bytes reports the cached GPU image's pixel storage in bytes, for the perf report.
-func (r *FrameRenderer) Bytes() int {
-	if r.cachedImage == nil {
-		return 0
-	}
-	b := r.cachedImage.Bounds()
-	return b.Dx() * b.Dy() * 4
-}
 
 // Close releases the GPU texture backing the cached frame.
 func (r *FrameRenderer) Close() {
