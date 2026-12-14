@@ -131,8 +131,8 @@ func TestMenuEffectsPage(t *testing.T) {
 	if act := m.updateOptions(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageEffects {
 		t.Fatalf("expected Effects page, page=%v act=%v", m.page, act)
 	}
-	if len(m.fxItems) != 4 { // scaling, effect, sharpness, bezel
-		t.Fatalf("expected 4 rows in Aspect, got %d", len(m.fxItems))
+	if len(m.fx.items) != 4 { // scaling, effect, sharpness, bezel
+		t.Fatalf("expected 4 rows in Aspect, got %d", len(m.fx.items))
 	}
 
 	// Aspect -> Native adds the Scale Factor row.
@@ -141,12 +141,12 @@ func TestMenuEffectsPage(t *testing.T) {
 	if e.cfg.Scaling != "native" {
 		t.Fatalf("scaling = %q, want native", e.cfg.Scaling)
 	}
-	if len(m.fxItems) != 5 {
-		t.Fatalf("expected 5 rows in Native, got %d", len(m.fxItems))
+	if len(m.fx.items) != 5 {
+		t.Fatalf("expected 5 rows in Native, got %d", len(m.fx.items))
 	}
 
 	// The Bezel row is last and enables the artwork for the session.
-	m.cur().cursor = len(m.fxItems) - 1
+	m.cur().cursor = len(m.fx.items) - 1
 	m.updateEffects(1 << DeviceIDJoypadRight)
 	if !e.bezelOn() {
 		t.Fatal("expected the bezel to be enabled")
