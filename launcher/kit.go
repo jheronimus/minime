@@ -112,13 +112,37 @@ func drawShadow(dst *ebiten.Image, r image.Rectangle, radius float32) {
 	layer(3, 1, 0.65)
 }
 
+// cache is a memo table for render assets. A max of 0 leaves the table
+// unbounded — fine for keys drawn from a fixed set (fonts, masks, icons). A
+// positive max bounds growth from dynamic keys (clock, battery percent): at
+// the cap the whole table is cleared, which is cheaper than eviction
+// bookkeeping for caches that refill quickly.
+type cache[K comparable, V any] struct {
+	max int
+	m   map[K]V
+}
+
+func newCache[K comparable, V any](max int) *cache[K, V] {
+	return &cache[K, V]{max: max, m: make(map[K]V)}
+}
+
+func (c *cache[K, V]) get(k K) (V, bool) { v, ok := c.m[k]; return v, ok }
+
+// put stores v, clearing the table first when it is at the cap.
+func (c *cache[K, V]) put(k K, v V) {
+	if c.max > 0 && len(c.m) >= c.max {
+		clear(c.m)
+	}
+	c.m[k] = v
+}
+
 // roundedMask caches the white rounded-rect alpha mask used to clip images to
 // their card corners (BlendDestinationIn).
-var roundedMasks = map[[3]int]*ebiten.Image{}
+var roundedMasks = newCache[[3]int, *ebiten.Image](0)
 
 func roundedMask(w, h int, radius float32) *ebiten.Image {
 	key := [3]int{w, h, int(radius * 4)}
-	if m, ok := roundedMasks[key]; ok {
+	if m, ok := roundedMasks.get(key); ok {
 		return m
 	}
 	m := ebiten.NewImage(w, h)
@@ -126,20 +150,20 @@ func roundedMask(w, h int, radius float32) *ebiten.Image {
 	cs.ScaleWithColor(color.RGBA{255, 255, 255, 255})
 	vector.FillPath(m, roundedPath(0, 0, float32(w), float32(h), radius),
 		&vector.FillOptions{}, &vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
-	roundedMasks[key] = m
+	roundedMasks.put(key, m)
 	return m
 }
 
 // gradientSprite caches a 1px-wide vertical gradient, stretched over the
 // target box at draw time.
-var gradientSprites = map[[2]uint32]*ebiten.Image{}
+var gradientSprites = newCache[[2]uint32, *ebiten.Image](0)
 
 func gradientSprite(top, bottom color.RGBA) *ebiten.Image {
 	pack := func(c color.RGBA) uint32 {
 		return uint32(c.R)<<24 | uint32(c.G)<<16 | uint32(c.B)<<8 | uint32(c.A)
 	}
 	key := [2]uint32{pack(top), pack(bottom)}
-	if g, ok := gradientSprites[key]; ok {
+	if g, ok := gradientSprites.get(key); ok {
 		return g
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, 1, 256))
@@ -150,7 +174,7 @@ func gradientSprite(top, bottom color.RGBA) *ebiten.Image {
 		img.SetNRGBA(0, y, color.NRGBA{lerp(top.R, bottom.R), lerp(top.G, bottom.G), lerp(top.B, bottom.B), lerp(top.A, bottom.A)})
 	}
 	sprite := ebiten.NewImageFromImage(img)
-	gradientSprites[key] = sprite
+	gradientSprites.put(key, sprite)
 	return sprite
 }
 
@@ -166,11 +190,11 @@ type roundedKey struct {
 	scrim  bool
 }
 
-var roundedImages = map[roundedKey]*ebiten.Image{}
+var roundedImages = newCache[roundedKey, *ebiten.Image](64)
 
 func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit imageFit, filter ebiten.Filter, radius float32, scrim bool) {
 	key := roundedKey{src, r.Dx(), r.Dy(), radius, fit, filter, scrim}
-	content, ok := roundedImages[key]
+	content, ok := roundedImages.get(key)
 	if !ok {
 		content = ebiten.NewImage(r.Dx(), r.Dy())
 		b := src.Bounds()
@@ -192,10 +216,7 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 			content.DrawImage(sprite, opts)
 		}
 		content.DrawImage(roundedMask(r.Dx(), r.Dy(), radius), &ebiten.DrawImageOptions{Blend: ebiten.BlendDestinationIn})
-		roundedImages[key] = content
-		if len(roundedImages) > 64 {
-			clear(roundedImages)
-		}
+		roundedImages.put(key, content)
 	}
 	opts := &ebiten.DrawImageOptions{}
 	opts.GeoM.Translate(float64(r.Min.X), float64(r.Min.Y))
@@ -377,21 +398,19 @@ type wheelFitKey struct {
 	style wheelTitleStyle
 }
 
-var wheelFitCache = map[wheelFitKey]wheelFitResult{}
+var wheelFitCache = newCache[wheelFitKey, wheelFitResult](256)
 
 type wheelFitResult struct {
 	lines []string
 	size  float64
 }
 
-const wheelFitCacheMax = 256
-
 func fitWheelTitle(title string, box image.Rectangle, style wheelTitleStyle) ([]string, float64, *textv2.GoTextFace) {
 	if title == "" || box.Dx() <= 0 || box.Dy() <= 0 {
 		return nil, 0, nil
 	}
 	key := wheelFitKey{title, box.Dx(), box.Dy(), style}
-	if res, ok := wheelFitCache[key]; ok {
+	if res, ok := wheelFitCache.get(key); ok {
 		return res.lines, res.size, wheelTextFace(style.font, res.size)
 	}
 	maxWidth := float64(box.Dx())
@@ -405,10 +424,7 @@ func fitWheelTitle(title string, box image.Rectangle, style wheelTitleStyle) ([]
 		_, lineHeight := textv2.Measure("Ay", face, 0)
 		totalHeight := float64(len(lines)-1)*size*1.18 + lineHeight
 		if totalHeight <= float64(box.Dy()) {
-			if len(wheelFitCache) >= wheelFitCacheMax {
-				clear(wheelFitCache)
-			}
-			wheelFitCache[key] = wheelFitResult{lines, size}
+			wheelFitCache.put(key, wheelFitResult{lines, size})
 			return lines, size, face
 		}
 	}
@@ -713,7 +729,7 @@ func wheelStyle(seed string) wheelTitleStyle {
 
 // wheelFaceCache holds one face per wheel font+size for the same reason as
 // faceCache: stable face identity keeps the shaper and glyph atlas warm.
-var wheelFaceCache = map[wheelFaceKey]*textv2.GoTextFace{}
+var wheelFaceCache = newCache[wheelFaceKey, *textv2.GoTextFace](0)
 
 type wheelFaceKey struct {
 	font int
@@ -722,11 +738,11 @@ type wheelFaceKey struct {
 
 func wheelTextFace(font int, size float64) *textv2.GoTextFace {
 	key := wheelFaceKey{font, size}
-	if face, ok := wheelFaceCache[key]; ok {
+	if face, ok := wheelFaceCache.get(key); ok {
 		return face
 	}
 	face := &textv2.GoTextFace{Source: wheelFontSources[font](), Size: size}
-	wheelFaceCache[key] = face
+	wheelFaceCache.put(key, face)
 	return face
 }
 
@@ -768,43 +784,41 @@ type TextOptions struct {
 // faceCache holds one face per size+weight. Ebiten's shaper and glyph atlas
 // key their caches on face identity, so a fresh face per call defeated both;
 // a stable face per style makes glyph rasterization a one-time cost.
-var faceCache = map[[2]float64]*textv2.GoTextFace{}
+var faceCache = newCache[[2]float64, *textv2.GoTextFace](0)
 
 func textFace(size, weight float64) *textv2.GoTextFace {
 	key := [2]float64{size, weight}
-	if face, ok := faceCache[key]; ok {
+	if face, ok := faceCache.get(key); ok {
 		return face
 	}
 	face := &textv2.GoTextFace{Source: fontSource(), Size: size}
 	face.SetVariation(tagWght, float32(weight))
-	faceCache[key] = face
+	faceCache.put(key, face)
 	return face
+}
+
+// textKey keys the measure and label caches on everything that changes the
+// rendered glyphs; measure leaves color zero.
+type textKey struct {
+	s      string
+	size   float64
+	weight float64
+	color  color.RGBA
 }
 
 // measureCache memoizes textv2.Measure results; measuring runs the shaper,
 // which is too costly to repeat per frame for every visible string. The
 // clear-at-cap bounds growth from dynamic values (clock, battery percent).
-type measureKey struct {
-	s      string
-	size   float64
-	weight float64
-}
-
-var measureCache = map[measureKey][2]float64{}
-
-const measureCacheMax = 4096
+var measureCache = newCache[textKey, [2]float64](4096)
 
 // textSize returns the rendered width and height of s.
 func textSize(s string, size, weight float64) (float64, float64) {
-	key := measureKey{s, size, weight}
-	if wh, ok := measureCache[key]; ok {
+	key := textKey{s, size, weight, color.RGBA{}}
+	if wh, ok := measureCache.get(key); ok {
 		return wh[0], wh[1]
 	}
 	w, h := textv2.Measure(s, textFace(size, weight), 0)
-	if len(measureCache) >= measureCacheMax {
-		clear(measureCache)
-	}
-	measureCache[key] = [2]float64{w, h}
+	measureCache.put(key, [2]float64{w, h})
 	return w, h
 }
 
@@ -824,25 +838,17 @@ func textHeight(s string, size, weight float64) float64 {
 // DrawImage per frame instead of shaping and rasterizing text every frame.
 // Dynamic values (clock, battery percent) mint a key per change, so the
 // cache is cleared at a cap rather than evicting individually.
-type labelKey struct {
-	s      string
-	size   float64
-	weight float64
-	color  color.RGBA
-}
-
-var labelCache = map[labelKey]*ebiten.Image{}
+var labelCache = newCache[textKey, *ebiten.Image](256)
 
 const (
-	labelCacheMax = 256
 	// labelPad keeps anti-aliased glyph edges inside the cached image;
 	// drawText compensates when positioning it.
 	labelPad = 4
 )
 
 func cachedLabel(s string, size, weight float64, clr color.RGBA) *ebiten.Image {
-	key := labelKey{s, size, weight, clr}
-	if img, ok := labelCache[key]; ok {
+	key := textKey{s, size, weight, clr}
+	if img, ok := labelCache.get(key); ok {
 		return img
 	}
 	w, h := textSize(s, size, weight)
@@ -852,10 +858,7 @@ func cachedLabel(s string, size, weight float64, clr color.RGBA) *ebiten.Image {
 	opts.ColorScale.ScaleWithColor(clr)
 	opts.LineSpacing = size * 1.25
 	textv2.Draw(img, s, textFace(size, weight), opts)
-	if len(labelCache) >= labelCacheMax {
-		clear(labelCache)
-	}
-	labelCache[key] = img
+	labelCache.put(key, img)
 	return img
 }
 
@@ -1157,11 +1160,11 @@ type iconKey struct {
 	size int
 }
 
-var iconSprites = map[iconKey]*ebiten.Image{}
+var iconSprites = newCache[iconKey, *ebiten.Image](0)
 
 // iconSprite rasterizes one Lucide SVG at size×size as white-on-transparent glyphs, tinted at draw time so themes never re-rasterize.
 func iconSprite(name IconName, size int) *ebiten.Image {
-	if img, ok := iconSprites[iconKey{name, size}]; ok {
+	if img, ok := iconSprites.get(iconKey{name, size}); ok {
 		return img
 	}
 	data, err := iconFS.ReadFile("icons/" + string(name) + ".svg")
@@ -1177,7 +1180,7 @@ func iconSprite(name IconName, size int) *ebiten.Image {
 	sc := rasterx.NewScannerGV(size, size, img, img.Bounds())
 	icon.Draw(rasterx.NewDasher(size, size, sc), 1)
 	sprite := ebiten.NewImageFromImage(img)
-	iconSprites[iconKey{name, size}] = sprite
+	iconSprites.put(iconKey{name, size}, sprite)
 	return sprite
 }
 

@@ -58,7 +58,7 @@ func captureInto(rw *RewindBuffer, state []byte) {
 
 func TestRewindBufferRoundTrip(t *testing.T) {
 	core := &stubCore{state: make([]byte, 4096)}
-	rw := NewRewindBuffer(core)
+	rw := NewRewindBuffer(core, rewindBudgetBytes)
 	defer rw.Close()
 
 	for i := range 25 {
@@ -92,7 +92,7 @@ func TestRewindBufferRoundTrip(t *testing.T) {
 
 func TestRewindBufferEviction(t *testing.T) {
 	core := &stubCore{}
-	rw := newRewindBuffer(core, 4096)
+	rw := NewRewindBuffer(core, 4096)
 	defer rw.Close()
 
 	for i := range 100 {
@@ -130,7 +130,7 @@ func fillIncompressible(s []byte, seed uint64) {
 
 func TestRewindBufferCommitWrapsRing(t *testing.T) {
 	core := &stubCore{state: make([]byte, 512)}
-	rw := newRewindBuffer(core, 2048)
+	rw := NewRewindBuffer(core, 2048)
 	defer rw.Close()
 
 	// compress returns plain as an LZ4 block ready for commitLocked.
@@ -203,7 +203,7 @@ func TestRewindBufferCommitWrapsRing(t *testing.T) {
 
 func TestRewindBufferWalkAcrossWrap(t *testing.T) {
 	core := &stubCore{state: make([]byte, 1024)}
-	rw := newRewindBuffer(core, 4096)
+	rw := NewRewindBuffer(core, 4096)
 	defer rw.Close()
 
 	tag := byte(0)
@@ -274,7 +274,7 @@ func TestRewindBufferWalkAcrossWrap(t *testing.T) {
 
 func TestRewindBufferResumeAfterWalk(t *testing.T) {
 	core := &stubCore{state: make([]byte, 4096)}
-	rw := NewRewindBuffer(core)
+	rw := NewRewindBuffer(core, rewindBudgetBytes)
 	defer rw.Close()
 
 	for i := range 10 {
@@ -325,7 +325,7 @@ func TestRewindBufferResumeAfterWalk(t *testing.T) {
 
 func TestRewindBufferResetInvalidatesQueued(t *testing.T) {
 	core := &stubCore{state: make([]byte, 4096)}
-	rw := NewRewindBuffer(core)
+	rw := NewRewindBuffer(core, rewindBudgetBytes)
 	defer rw.Close()
 
 	old := make([]byte, 4096)
@@ -882,7 +882,7 @@ func TestFrameControllerFastForward(t *testing.T) {
 
 func TestRewindBufferZeroSizeState(t *testing.T) {
 	core := &stubCore{}
-	rw := NewRewindBuffer(core)
+	rw := NewRewindBuffer(core, rewindBudgetBytes)
 	defer rw.Close()
 
 	rw.Capture(rw.stateSize)
@@ -909,7 +909,7 @@ func TestReadStateFileRejectsHugeSize(t *testing.T) {
 
 func TestRewindBufferAfterClose(t *testing.T) {
 	core := &stubCore{state: make([]byte, 4096)}
-	rw := NewRewindBuffer(core)
+	rw := NewRewindBuffer(core, rewindBudgetBytes)
 	rw.Close()
 
 	// A Capture racing Close must return instead of panicking or blocking
