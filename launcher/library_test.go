@@ -291,7 +291,7 @@ func gameEditFixture(t *testing.T) (*Browser, *gameEdit, string) {
 		t.Fatalf("games = %+v", games)
 	}
 
-	b := &Browser{roots: []string{root}, dispatch: make(chan func(), 16)}
+	b := &Browser{roots: []string{root}, dispatch: newDispatcher()}
 	ge := newGameEdit(games[0], nil)
 	b.edit = ge
 	return b, ge, filepath.Join(root, "roms")
@@ -299,14 +299,7 @@ func gameEditFixture(t *testing.T) (*Browser, *gameEdit, string) {
 
 // drainDispatch drains the browser's posted results; cond-style helpers call it before checking their condition.
 func drainDispatch(b *Browser) {
-	for {
-		select {
-		case fn := <-b.dispatch:
-			fn()
-		default:
-			return
-		}
-	}
+	b.dispatch.drain()
 }
 
 func TestGameEditVersionAndCore(t *testing.T) {
@@ -508,7 +501,7 @@ func TestGameOptionsDelete(t *testing.T) {
 		t.Fatalf("games = %+v", games)
 	}
 
-	b := &Browser{roots: []string{root}, dispatch: make(chan func(), 16)}
+	b := &Browser{roots: []string{root}, dispatch: newDispatcher()}
 	ge := newGameEdit(games[0], nil)
 	b.edit = ge
 

@@ -261,19 +261,15 @@ func drawThumbnail(dst *ebiten.Image, r image.Rectangle, o ThumbnailOptions) {
 
 	if o.Image == nil {
 		switch {
-		case o.Logo != nil:
+		case o.Logo != nil || o.WheelTitle:
 			style := wheelStyle(o.StyleSeed)
 			drawSurface(dst, r, SurfaceOptions{Radius: radius, Fill: style.color})
 			drawImageRounded(dst,
 				gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 72}),
 				r, fitStretch, ebiten.FilterLinear, radius, false)
-		case o.WheelTitle:
-			style := wheelStyle(o.StyleSeed)
-			drawSurface(dst, r, SurfaceOptions{Radius: radius, Fill: style.color})
-			drawImageRounded(dst,
-				gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 72}),
-				r, fitStretch, ebiten.FilterLinear, radius, false)
-			drawWheelTitle(dst, o.Title, r.Inset(20), style)
+			if o.WheelTitle && o.Logo == nil {
+				drawWheelTitle(dst, o.Title, r.Inset(20), style)
+			}
 		case o.Emblem:
 			drawImageRounded(dst, pearlSprite(), r, fitStretch, ebiten.FilterLinear, radius, false)
 			center := image.Point{r.Min.X + r.Dx()/2, r.Min.Y + r.Dy()/2}
@@ -668,28 +664,21 @@ var fontSource = sync.OnceValue(func() *textv2.GoTextFaceSource {
 	return src
 })
 
+// embeddedWheelFont lazily parses one embedded wheel font.
+func embeddedWheelFont(ttf []byte, name string) func() *textv2.GoTextFaceSource {
+	return sync.OnceValue(func() *textv2.GoTextFaceSource {
+		src, err := textv2.NewGoTextFaceSource(bytes.NewReader(ttf))
+		if err != nil {
+			panic("ui: parsing embedded " + name + " font: " + err.Error())
+		}
+		return src
+	})
+}
+
 var wheelFontSources = [...]func() *textv2.GoTextFaceSource{
-	sync.OnceValue(func() *textv2.GoTextFaceSource {
-		src, err := textv2.NewGoTextFaceSource(bytes.NewReader(oswaldTTF))
-		if err != nil {
-			panic("ui: parsing embedded Oswald font: " + err.Error())
-		}
-		return src
-	}),
-	sync.OnceValue(func() *textv2.GoTextFaceSource {
-		src, err := textv2.NewGoTextFaceSource(bytes.NewReader(cormorantGaramondTTF))
-		if err != nil {
-			panic("ui: parsing embedded Cormorant Garamond font: " + err.Error())
-		}
-		return src
-	}),
-	sync.OnceValue(func() *textv2.GoTextFaceSource {
-		src, err := textv2.NewGoTextFaceSource(bytes.NewReader(russoOneTTF))
-		if err != nil {
-			panic("ui: parsing embedded Russo One font: " + err.Error())
-		}
-		return src
-	}),
+	embeddedWheelFont(oswaldTTF, "Oswald"),
+	embeddedWheelFont(cormorantGaramondTTF, "Cormorant Garamond"),
+	embeddedWheelFont(russoOneTTF, "Russo One"),
 }
 
 var wheelTitleColors = [...]color.RGBA{

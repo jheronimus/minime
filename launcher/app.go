@@ -89,7 +89,7 @@ type app struct {
 
 	// dispatch carries functions posted by background workers (settings sync,
 	// update download) onto the main goroutine, drained once per Update.
-	dispatch chan func()
+	dispatch dispatcher
 
 	// audioBoot and ready let Ebiten start while the services are still being
 	// wired behind the splash; ready closes once initServices finishes.
@@ -126,7 +126,7 @@ func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, a
 		cards:     cards,
 		audioBoot: audio,
 		ready:     make(chan struct{}),
-		dispatch:  make(chan func(), 16),
+		dispatch:  newDispatcher(),
 		prof:      newFrameProfiler(),
 	}
 	// The video domain probes the panel and HDMI and applies the boot-time
@@ -145,7 +145,7 @@ func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, a
 		// A closed lid means sleep only when the handheld screen is still the
 		// display; on HDMI the device keeps running on the TV.
 		HDMIActive:      a.video.HDMI,
-		OnMain:          a.onMain,
+		OnMain:          a.dispatch.post,
 		FrozenPlayback:  a.withFrozenPlayback,
 		BankState:       a.bankStateForPowerOff,
 		Notify:          a.notify,
@@ -261,7 +261,7 @@ func (a *app) initServices() {
 	})
 	a.cards.SetNotify(a.notify)
 	a.cards.SetOnChange(func(state dataCardState, device string) {
-		a.onMain(func() {
+		a.dispatch.post(func() {
 			a.applyCardChange()
 			switch state {
 			case dataCardMounted:
@@ -664,7 +664,7 @@ func (a *app) pollGlobalHotkeys() {
 
 // notify shows an OSD notice; safe from domain goroutines, which must not touch UI state the frame loop reads.
 func (a *app) notify(o NoticeOptions) {
-	a.onMain(func() { a.osd.show(o) })
+	a.dispatch.post(func() { a.osd.show(o) })
 }
 
 // withFrozenPlayback pauses session audio around fn, used by the power domain around hardware suspend so the DAC does not hold the codec awake.
@@ -693,23 +693,6 @@ func (a *app) bankStateForPowerOff() string {
 		}
 	}
 	return subtitle
-}
-
-// onMain schedules fn to run on the next Update. Background workers post results this way instead of mutating UI state the frame loop reads.
-func (a *app) onMain(fn func()) {
-	a.dispatch <- fn
-}
-
-// runDispatched applies the functions posted by background workers.
-func (a *app) runDispatched() {
-	for {
-		select {
-		case fn := <-a.dispatch:
-			fn()
-		default:
-			return
-		}
-	}
 }
 
 // gameplayActive reports whether in-game shortcuts should act: a session is running and the menu is not covering it.
@@ -778,7 +761,7 @@ func (a *app) update() error {
 	}
 
 	start := prof.now()
-	a.runDispatched()
+	a.dispatch.drain()
 	prof.record(&prof.dispatch, start)
 
 	if a.splash != nil {
@@ -1058,7 +1041,7 @@ func (a *app) requestSettingsMirror() {
 		for a.settingsSyncAgain.CompareAndSwap(true, false) {
 			if data, ok := a.cards.DataCard(); ok {
 				if _, err := SyncSettings(a.cards.System(), data, nil); err != nil && a.browser != nil {
-					a.onMain(func() { a.browser.SetStatus("Settings sync: " + err.Error()) })
+					a.dispatch.post(func() { a.browser.SetStatus("Settings sync: " + err.Error()) })
 				}
 			}
 		}
@@ -1078,11 +1061,11 @@ func (a *app) checkSettingsReplica() {
 	go func() {
 		adopted, err := SyncSettings(a.cards.System(), data, a.promptSettingsSync)
 		if err != nil {
-			a.onMain(func() { a.browser.SetStatus("Settings: " + err.Error()) })
+			a.dispatch.post(func() { a.browser.SetStatus("Settings: " + err.Error()) })
 			return
 		}
 		if adopted {
-			a.onMain(a.confirmSettingsAdoption)
+			a.dispatch.post(a.confirmSettingsAdoption)
 		}
 	}()
 }
@@ -1090,7 +1073,7 @@ func (a *app) checkSettingsReplica() {
 // promptSettingsSync asks whether to adopt the data card's settings. It blocks until the user has answered, so it runs on the sync goroutine.
 func (a *app) promptSettingsSync(d SyncDecision) bool {
 	answer := make(chan int, 1)
-	a.onMain(func() {
+	a.dispatch.post(func() {
 		a.cardPrompted = true
 		a.dialog = &dialog{
 			Title:    d.Title,
