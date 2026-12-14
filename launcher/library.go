@@ -758,22 +758,24 @@ type LaunchRequest struct {
 	Slot     int
 }
 
+// cardDirFor returns name inside the card the request's ROM lives on, or
+// inside the working directory when there is no per-card root.
+func cardDirFor(req *LaunchRequest, name string) string {
+	if req != nil && req.Root != "" {
+		return filepath.Join(req.Root, name)
+	}
+	dir, _ := filepath.Abs(name)
+	return dir
+}
+
 // saveDirFor returns the savestate directory of the card the ROM lives on.
 func saveDirFor(req *LaunchRequest) string {
-	if req != nil && req.Root != "" {
-		return filepath.Join(req.Root, "saves")
-	}
-	saveDir, _ := filepath.Abs("saves")
-	return saveDir
+	return cardDirFor(req, "saves")
 }
 
 // romsDirFor returns the ROM root of the card the game lives on, whose library.json holds the game-scoped core settings.
 func romsDirFor(req *LaunchRequest) string {
-	if req != nil && req.Root != "" {
-		return filepath.Join(req.Root, "roms")
-	}
-	romsDir, _ := filepath.Abs("roms")
-	return romsDir
+	return cardDirFor(req, "roms")
 }
 
 // launchPrompt is the resume / start-over prompt shown when launching a game

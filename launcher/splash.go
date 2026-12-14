@@ -362,19 +362,13 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 
 	mapReq := drmModeMapDumb{handle: create.handle}
 	if err := drmIoctl(fd, drmIoctlModeMapDumb, unsafe.Pointer(&mapReq)); err != nil {
-		_ = drmIoctl(fd, drmIoctlModeRmFB, unsafe.Pointer(&fb.fbID))
-		dest := drmModeDestroyDumb{handle: create.handle}
-		_ = drmIoctl(fd, drmIoctlModeDestroyDumb, unsafe.Pointer(&dest))
-		_ = f.Close()
+		dropDRMBuffer(fd, fb.fbID, create.handle, f)
 		return nil, fmt.Errorf("map DRM dumb buffer: %w", err)
 	}
 
 	mmapBuf, err := unix.Mmap(int(fd), int64(mapReq.offset), int(create.size), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
-		_ = drmIoctl(fd, drmIoctlModeRmFB, unsafe.Pointer(&fb.fbID))
-		dest := drmModeDestroyDumb{handle: create.handle}
-		_ = drmIoctl(fd, drmIoctlModeDestroyDumb, unsafe.Pointer(&dest))
-		_ = f.Close()
+		dropDRMBuffer(fd, fb.fbID, create.handle, f)
 		return nil, fmt.Errorf("mmap DRM dumb buffer: %w", err)
 	}
 
@@ -398,10 +392,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 	}
 	if err := drmIoctl(fd, drmIoctlModeSetCrtc, unsafe.Pointer(&crtc)); err != nil {
 		_ = unix.Munmap(mmapBuf)
-		_ = drmIoctl(fd, drmIoctlModeRmFB, unsafe.Pointer(&fb.fbID))
-		dest := drmModeDestroyDumb{handle: create.handle}
-		_ = drmIoctl(fd, drmIoctlModeDestroyDumb, unsafe.Pointer(&dest))
-		_ = f.Close()
+		dropDRMBuffer(fd, fb.fbID, create.handle, f)
 		return nil, fmt.Errorf("set DRM display mode: %w", err)
 	}
 	runtime.KeepAlive(connPtr)
@@ -416,6 +407,15 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 		fbID:    fb.fbID,
 		mmapBuf: mmapBuf,
 	}, nil
+}
+
+// dropDRMBuffer unwinds a partially set-up dumb buffer on the error paths:
+// removes the framebuffer, destroys the dumb object and closes the DRM fd.
+func dropDRMBuffer(fd uintptr, fbID, handle uint32, f *os.File) {
+	_ = drmIoctl(fd, drmIoctlModeRmFB, unsafe.Pointer(&fbID))
+	dest := drmModeDestroyDumb{handle: handle}
+	_ = drmIoctl(fd, drmIoctlModeDestroyDumb, unsafe.Pointer(&dest))
+	_ = f.Close()
 }
 
 func (d *drmDumbDisplay) present(src *image.RGBA) {
@@ -804,8 +804,9 @@ type dotStop struct {
 }
 
 // prim is one element of a scene: a dot, a word, the macron bar or the
-// charging dot-hop. Its animation is described declaratively; drawE and
-// drawC are the Ebiten and CPU renderers for the same description.
+// charging dot-hop. Its animation is described declaratively; draw
+// rasterizes it through a primCanvas, the Ebiten and CPU backends being the
+// two implementations.
 type prim struct {
 	kind primKind
 
@@ -895,67 +896,56 @@ func (p *prim) hop(t float64) (x, hop, alpha float64, ok bool) {
 	return x, hop, alpha, true
 }
 
-func (p *prim) drawE(dst *ebiten.Image, t, at, sFade float64) {
-	switch p.kind {
-	case primDot:
-		if t < at || (p.until > 0 && t >= p.until) {
-			return
-		}
-		dp := p.prog(t, at)
-		if p.outAt > 0 && t >= p.outAt {
-			oe := p.outEase
-			if oe == nil {
-				oe = easeInCubic
-			}
-			dp *= max(0, 1-oe((t-p.outAt)/p.outDur))
-		}
-		a := 1.0
-		if p.alphaFollows {
-			a = dp
-		}
-		if p.fade > 0 {
-			a *= min(1, (t-at)/p.fade)
-		}
-		if p.sceneFade {
-			a *= sFade
-		}
-		vector.FillCircle(dst, float32(p.cx), float32(p.cy), float32(max(1, p.r*dp)), withAlpha(p.color, a), true)
-	case primHopDot:
-		x, hop, a, ok := p.hop(t)
-		if !ok {
-			return
-		}
-		if p.sceneFade {
-			a *= sFade
-		}
-		vector.FillCircle(dst, float32(x), float32(p.cy+hop), float32(p.r), withAlpha(p.color, a), true)
-	case primWord:
-		alpha, off, ok := p.state(t, at)
-		if !ok {
-			return
-		}
-		if p.sceneFade {
-			alpha *= sFade
-		}
-		drawText(dst, p.text, p.x, p.y+off, TextOptions{Size: p.size, Weight: p.weight, Color: withAlpha(p.color, alpha)})
-	case primBar:
-		ha, hoff, ok := p.host.state(t, at)
-		if !ok {
-			return
-		}
-		if p.sceneFade {
-			ha *= sFade
-		}
-		w := max(6, (p.x1-p.x)*p.prog(t, at))
-		by := int(p.y + hoff)
-		drawSurface(dst, image.Rect(int(p.x), by, int(p.x+w), by+int(p.h)), SurfaceOptions{
-			Radius: float32(p.rad),
-			Fill:   withAlpha(p.color, ha),
-		})
+// primCanvas is the rasterization target for prims: ebitenCanvas draws
+// through Ebiten's vector and text pipeline, cpuCanvas through the CPU
+// scanline renderer used on the direct-DRM path.
+type primCanvas interface {
+	circle(x, y, r float64, c color.RGBA)
+	word(text string, x, y, size, weight float64, c color.RGBA)
+	bar(x, y, w, h, rad float64, c color.RGBA)
+}
+
+type ebitenCanvas struct{ dst *ebiten.Image }
+
+func (c ebitenCanvas) circle(x, y, r float64, col color.RGBA) {
+	vector.FillCircle(c.dst, float32(x), float32(y), float32(r), col, true)
+}
+
+func (c ebitenCanvas) word(text string, x, y, size, weight float64, col color.RGBA) {
+	drawText(c.dst, text, x, y, TextOptions{Size: size, Weight: weight, Color: col})
+}
+
+func (c ebitenCanvas) bar(x, y, w, h, rad float64, col color.RGBA) {
+	by := int(y)
+	drawSurface(c.dst, image.Rect(int(x), by, int(x+w), by+int(h)), SurfaceOptions{
+		Radius: float32(rad),
+		Fill:   col,
+	})
+}
+
+type cpuCanvas struct {
+	dst   *image.RGBA
+	fonts *cpuFonts
+}
+
+func (c cpuCanvas) circle(x, y, r float64, col color.RGBA) {
+	fillCircleRGBA(c.dst, x, y, r, col)
+}
+
+func (c cpuCanvas) word(text string, x, y, size, weight float64, col color.RGBA) {
+	if face := c.fonts.get(size, weight); face != nil {
+		face.draw(c.dst, text, x, y, col)
 	}
 }
 
-func (p *prim) drawC(dst *image.RGBA, fonts *cpuFonts, t, at, sFade float64) {
+func (c cpuCanvas) bar(x, y, w, h, rad float64, col color.RGBA) {
+	by := int(y)
+	fillRoundedRectRGBA(c.dst, int(x), by, int(x+w), by+int(h), int(rad), col)
+}
+
+// draw resolves the prim's geometry and alpha at time t and rasterizes it
+// through c. sFade is the scene's global fade-out multiplier.
+func (p *prim) draw(c primCanvas, t, at, sFade float64) {
 	switch p.kind {
 	case primDot:
 		if t < at || (p.until > 0 && t >= p.until) {
@@ -979,7 +969,7 @@ func (p *prim) drawC(dst *image.RGBA, fonts *cpuFonts, t, at, sFade float64) {
 		if p.sceneFade {
 			a *= sFade
 		}
-		fillCircleRGBA(dst, p.cx, p.cy, max(1, p.r*dp), withAlpha(p.color, a))
+		c.circle(p.cx, p.cy, max(1, p.r*dp), withAlpha(p.color, a))
 	case primHopDot:
 		x, hop, a, ok := p.hop(t)
 		if !ok {
@@ -988,7 +978,7 @@ func (p *prim) drawC(dst *image.RGBA, fonts *cpuFonts, t, at, sFade float64) {
 		if p.sceneFade {
 			a *= sFade
 		}
-		fillCircleRGBA(dst, x, p.cy+hop, p.r, withAlpha(p.color, a))
+		c.circle(x, p.cy+hop, p.r, withAlpha(p.color, a))
 	case primWord:
 		alpha, off, ok := p.state(t, at)
 		if !ok {
@@ -997,9 +987,7 @@ func (p *prim) drawC(dst *image.RGBA, fonts *cpuFonts, t, at, sFade float64) {
 		if p.sceneFade {
 			alpha *= sFade
 		}
-		if face := fonts.get(p.size, p.weight); face != nil {
-			face.draw(dst, p.text, p.x, p.y+off, withAlpha(p.color, alpha))
-		}
+		c.word(p.text, p.x, p.y+off, p.size, p.weight, withAlpha(p.color, alpha))
 	case primBar:
 		ha, hoff, ok := p.host.state(t, at)
 		if !ok {
@@ -1009,8 +997,7 @@ func (p *prim) drawC(dst *image.RGBA, fonts *cpuFonts, t, at, sFade float64) {
 			ha *= sFade
 		}
 		w := max(6, (p.x1-p.x)*p.prog(t, at))
-		by := int(p.y + hoff)
-		fillRoundedRectRGBA(dst, int(p.x), by, int(p.x+w), by+int(p.h), int(p.rad), withAlpha(p.color, ha))
+		c.bar(p.x, p.y+hoff, w, p.h, p.rad, withAlpha(p.color, ha))
 	}
 }
 
@@ -1052,26 +1039,14 @@ func (s *scene) sound() sound {
 	return out
 }
 
-func (s *scene) drawE(dst *ebiten.Image, t float64) {
+func (s *scene) draw(c primCanvas, t float64) {
 	sf := s.fade(t)
 	for _, st := range s.steps {
 		if t < st.at {
 			continue
 		}
 		for _, p := range st.prims {
-			p.drawE(dst, t, st.at, sf)
-		}
-	}
-}
-
-func (s *scene) drawC(dst *image.RGBA, fonts *cpuFonts, t float64) {
-	sf := s.fade(t)
-	for _, st := range s.steps {
-		if t < st.at {
-			continue
-		}
-		for _, p := range st.prims {
-			p.drawC(dst, fonts, t, st.at, sf)
+			p.draw(c, t, st.at, sf)
 		}
 	}
 }
@@ -1407,7 +1382,7 @@ func (s *splashState) Draw(screen *ebiten.Image) {
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
 	screen.Fill(theme.bg)
 	t, _ := s.Elapsed()
-	s.scene(w, h).drawE(screen, t)
+	s.scene(w, h).draw(ebitenCanvas{dst: screen}, t)
 	s.drawPillE(screen, w, h)
 }
 
@@ -1415,7 +1390,7 @@ func (s *splashState) Draw(screen *ebiten.Image) {
 func (s *splashState) drawCPU(dst *image.RGBA, fonts *cpuFonts) {
 	b := dst.Bounds()
 	t, _ := s.Elapsed()
-	s.scene(b.Dx(), b.Dy()).drawC(dst, fonts, t)
+	s.scene(b.Dx(), b.Dy()).draw(cpuCanvas{dst: dst, fonts: fonts}, t)
 	s.drawPillC(dst, b.Dx(), b.Dy(), fonts)
 }
 
@@ -1537,9 +1512,15 @@ func runFramebufferSplash(s *splashState, stop <-chan struct{}) {
 	}
 	frame := image.NewRGBA(image.Rect(0, 0, w, h))
 
-	wasStarted := false
-	firstFrame := true
-	runSceneDisplay(fb, frame, stop, func() bool {
+	runSceneDisplay(fb, frame, stop, scenePainter(s, fonts, frame))
+}
+
+// scenePainter returns the per-tick callback runSceneDisplay invokes: tick
+// the splash, fill the frame with the theme background, draw the scene
+// through the CPU rasterizer and record the one-time boot-profile marks.
+func scenePainter(s *splashState, fonts *cpuFonts, frame *image.RGBA) func() bool {
+	wasStarted, firstFrame := false, true
+	return func() bool {
 		done := s.Update()
 		_, started := s.Elapsed()
 		if started && !wasStarted {
@@ -1553,7 +1534,7 @@ func runFramebufferSplash(s *splashState, stop <-chan struct{}) {
 			firstFrame = false
 		}
 		return done
-	})
+	}
 }
 
 // runPreEbitenSplash renders the boot or shutdown splash directly to a DRM
@@ -1595,23 +1576,7 @@ func runPreEbitenSplash(shutdown bool, audioReady func() (*SoundEffects, bool), 
 	defer splash.Close()
 
 	frame := image.NewRGBA(image.Rect(0, 0, disp.w, disp.h))
-	wasStarted := false
-	firstFrame := true
-	runSceneDisplay(disp, frame, nil, func() bool {
-		done := splash.Update()
-		_, started := splash.Elapsed()
-		if started && !wasStarted {
-			wasStarted = true
-			bootProfile("splash.animation-started")
-		}
-		draw.Draw(frame, frame.Bounds(), image.NewUniform(theme.bg), image.Point{}, draw.Src)
-		splash.drawCPU(frame, fonts)
-		if firstFrame {
-			bootProfile("splash.first-frame")
-			firstFrame = false
-		}
-		return done
-	})
+	runSceneDisplay(disp, frame, nil, scenePainter(splash, fonts, frame))
 
 	if bgDone != nil {
 		<-bgDone

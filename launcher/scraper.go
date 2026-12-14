@@ -182,10 +182,6 @@ func ssLookup(ctx context.Context, user, pass, system string, h ssROMHash, byHas
 		return nil, fmt.Errorf("screenscraper: no system id for %q", system)
 	}
 
-	u, err := url.Parse(ssBaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("screenscraper: parsing base url: %w", err)
-	}
 	q := ssAPIQuery(user, pass)
 	q.Set("romtype", "rom")
 	q.Set("romnom", h.Name)
@@ -196,22 +192,7 @@ func ssLookup(ctx context.Context, user, pass, system string, h ssROMHash, byHas
 		q.Set("md5", h.MD5)
 		q.Set("crc", h.CRC)
 	}
-	u.RawQuery = q.Encode()
-
-	body, err := ssGet(ctx, u.String())
-	if err != nil {
-		return nil, err
-	}
-
-	var parsed ssGameResp
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		// ScreenScraper answers some lookup misses as plain text.
-		if strings.Contains(string(body), "non trouv") {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("screenscraper: parsing response: %w", err)
-	}
-	return parsed.Response.Game.Medias, nil
+	return ssFetchMedias(ctx, q)
 }
 
 // ssMatch is one game found by a ScreenScraper name search: a rescrape
@@ -286,21 +267,27 @@ func ssSearch(ctx context.Context, user, pass, query string) ([]ssMatch, error) 
 
 // ssGameMedias fetches the media list of one ScreenScraper game by its id.
 func ssGameMedias(ctx context.Context, user, pass, id string) ([]ssMedia, error) {
+	q := ssAPIQuery(user, pass)
+	q.Set("jeuid", id)
+	return ssFetchMedias(ctx, q)
+}
+
+// ssFetchMedias runs one jeuInfos query and decodes the game's media list.
+// ScreenScraper answers some lookup misses as plain text.
+func ssFetchMedias(ctx context.Context, q url.Values) ([]ssMedia, error) {
 	u, err := url.Parse(ssBaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("screenscraper: parsing base url: %w", err)
 	}
-	q := ssAPIQuery(user, pass)
-	q.Set("jeuid", id)
 	u.RawQuery = q.Encode()
 
 	body, err := ssGet(ctx, u.String())
 	if err != nil {
 		return nil, err
 	}
+
 	var parsed ssGameResp
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		// ScreenScraper answers some lookup misses as plain text.
 		if strings.Contains(string(body), "non trouv") {
 			return nil, ErrNotFound
 		}
@@ -421,24 +408,25 @@ func ssMediaDir(romsDir, system string) string {
 	return filepath.Join(romsDir, system, ".info", "media")
 }
 
-// artBgPaths lists the screenshot candidates for a game: the dimmed background layer of the game card. This function owns the on-disk art naming contract for the whole package: the scraper writes to these paths and the browser reads from them, so neither side may guess a layout the other doesn't know.
-func artBgPaths(romsDir, system, title string) []string {
+// artPaths lists the art-file candidates for a game under the media
+// directory: stem plus each supported image extension.
+func artPaths(romsDir, system, stem string) []string {
 	dir := ssMediaDir(romsDir, system)
 	return []string{
-		filepath.Join(dir, title+".png"),
-		filepath.Join(dir, title+".jpg"),
-		filepath.Join(dir, title+".jpeg"),
+		filepath.Join(dir, stem+".png"),
+		filepath.Join(dir, stem+".jpg"),
+		filepath.Join(dir, stem+".jpeg"),
 	}
+}
+
+// artBgPaths lists the screenshot candidates for a game: the dimmed background layer of the game card. This function owns the on-disk art naming contract for the whole package: the scraper writes to these paths and the browser reads from them, so neither side may guess a layout the other doesn't know.
+func artBgPaths(romsDir, system, title string) []string {
+	return artPaths(romsDir, system, title)
 }
 
 // artLogoPaths lists the wheel-logo candidates drawn over the screenshot.
 func artLogoPaths(romsDir, system, title string) []string {
-	dir := ssMediaDir(romsDir, system)
-	return []string{
-		filepath.Join(dir, title+"_wheel.png"),
-		filepath.Join(dir, title+"_wheel.jpg"),
-		filepath.Join(dir, title+"_wheel.jpeg"),
-	}
+	return artPaths(romsDir, system, title+"_wheel")
 }
 
 // ssArtName builds an art filename with an extension matching the source media format (defaulting to png).
@@ -525,19 +513,13 @@ func (s *Scraper) Enqueue(games []GameEntry) {
 	s.mu.Unlock()
 
 	if added {
-		select {
-		case s.queued <- struct{}{}:
-		default:
-		}
+		kick(s.queued)
 	}
 }
 
 // Nudge re-kicks the worker, e.g. right after credentials were configured.
 func (s *Scraper) Nudge() {
-	select {
-	case s.queued <- struct{}{}:
-	default:
-	}
+	kick(s.queued)
 }
 
 // ssJobKey identifies a game within the queue. The card is part of the key: the same title can exist on both cards.
