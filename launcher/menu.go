@@ -893,6 +893,11 @@ func (m *Menu) restoreState(slot int) bool {
 // refreshSavestates re-snapshots the slots and clears cached thumbnails.
 func (m *Menu) refreshSavestates() {
 	m.ssSlots = m.savestates.Slots()
+	for _, img := range m.ssImgs {
+		if img != nil {
+			img.Deallocate()
+		}
+	}
 	m.ssImgs = make(map[int]*ebiten.Image)
 	if m.ssSlot > len(m.ssSlots) {
 		m.ssSlot = len(m.ssSlots)
