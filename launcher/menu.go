@@ -214,22 +214,28 @@ type Menu struct {
 	updOverlay updOverlay
 	updDlg     dialog // the install confirmation's actions and cursor
 
-	// Game settings page snapshot and its unsaved edits
-	gsItems      []CoreOption
-	gsShownAt    time.Time         // when the focused option's help text appeared
-	gsDraft      map[string]string // staged option changes, key → value
-	gsSavePrompt bool              // the save-scope dialog is up
-	gsSave       dialog            // the save-scope dialog itself
-
-	// Effects page snapshot, refreshed on entry and after each edit
-	fxItems   []CoreOption
-	fxShownAt time.Time
+	// Emulation and Effects pages: CoreOption snapshots. The Emulation
+	// page's optionList also carries the staged draft and save dialog.
+	gs optionList
+	fx optionList
 
 	// discs exposes the running core's disc tray; a no-op backend while no game runs.
 	discs DiscsBackend
 
 	// discSwapped is the zero-based tray index inserted by the last swap.
 	discSwapped int
+}
+
+// optionList is one CoreOption page's state: the snapshot, the help-scroll
+// clock, and — on the Emulation page — the staged draft and its save-scope
+// dialog. The Effects page leaves the draft fields zero: edits apply live.
+type optionList struct {
+	items   []CoreOption
+	shownAt time.Time
+
+	draft   map[string]string // staged option changes, key → value
+	saveAsk bool              // the save-scope dialog is up
+	save    dialog            // the save-scope dialog itself
 }
 
 // CoreOptionsBackend exposes the running core's options to the menu. It is
@@ -410,8 +416,8 @@ func (m *Menu) Close() {
 	m.ssCompact = false
 	// Leaving the menu drops staged option edits: the running core only ever
 	// receives values the user explicitly saved.
-	m.gsDraft = nil
-	m.gsSavePrompt = false
+	m.gs.draft = nil
+	m.gs.saveAsk = false
 	m.open = false
 }
 
@@ -1430,22 +1436,27 @@ func (m *Menu) drawBT(screen *ebiten.Image, w, h int) {
 	m.drawListPage(screen, w, h, m.btItems(m.bt.State()), "")
 }
 
-// --- Emulation page ---
-// The running core's options, edited as a draft that only reaches the core
-// when the user saves it from the scope prompt.
+// --- CoreOption pages ---
+// The Emulation page (the running core's options, edited as a draft saved
+// through the scope prompt) and the Effects page (the session's video
+// effects, applied live) share the optionList mechanics: snapshot on enter,
+// ◀▶/A cycle values, help text scrolls below the list.
 
-// enterGameSettings snapshots the running core's options for the settings page.
-func (m *Menu) enterGameSettings() {
-	items := m.coreOpts.Options()
+// enterOptionList snapshots items into l and opens page, or reports the empty
+// state through the page's status line. Entering always starts a fresh list:
+// staged drafts and dialogs do not survive re-entry.
+func (m *Menu) enterOptionList(p menuPage, l *optionList, items []CoreOption, empty string) {
 	if len(items) == 0 {
-		m.setStatus("No core options")
+		m.setStatus(empty)
 		return
 	}
-	m.gsItems = items
-	m.gsDraft = nil
-	m.gsSavePrompt = false
-	m.enterPage(menuPageGameSettings)
-	m.gsShownAt = time.Now()
+	*l = optionList{items: items, shownAt: time.Now()}
+	m.enterPage(p)
+}
+
+// enterGameSettings snapshots the running core's options for the Emulation page.
+func (m *Menu) enterGameSettings() {
+	m.enterOptionList(menuPageGameSettings, &m.gs, m.coreOpts.Options(), "No core options")
 }
 
 // coreOptionItems converts core-option snapshots into list rows; a value that
@@ -1462,14 +1473,28 @@ func coreOptionItems(items []CoreOption) []MenuItem {
 	return out
 }
 
+// pollOptionList polls a CoreOption page's rebuilt rows. It reports ok=false
+// when B backed out to the parent page — pagePoll already navigated, so the
+// caller must not dispatch. A cursor move restarts the help scroll.
+func (m *Menu) pollOptionList(pressed uint32, l *optionList) (page *uiPage, ok bool) {
+	page, _, moved := m.pagePoll(pressed, coreOptionItems(l.items))
+	if pressed&(1<<DeviceIDJoypadB) != 0 {
+		return nil, false
+	}
+	if moved {
+		l.shownAt = time.Now()
+	}
+	return page, true
+}
+
 // updateGameSettings edits a local draft. Values only reach the running core when the user saves them from the scope prompt.
 func (m *Menu) updateGameSettings(pressed uint32) MenuResult {
-	if m.gsSavePrompt {
+	if m.gs.saveAsk {
 		return m.updateSaveScope(pressed)
 	}
-	if len(m.gsDraft) > 0 && pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.gsSavePrompt = true
-		m.gsSave = dialog{
+	if len(m.gs.draft) > 0 && pressed&(1<<DeviceIDJoypadB) != 0 {
+		m.gs.saveAsk = true
+		m.gs.save = dialog{
 			Title:   "Save Settings",
 			Body:    "Apply these settings to this game only, or always for this core?\nAlways applies to every game and system using this emulator.",
 			Actions: []string{"This Game", "Always"},
@@ -1477,19 +1502,13 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuResult {
 		m.sfx.PlayEnter()
 		return MenuResultNone
 	}
-	page, _, moved := m.pagePoll(pressed, coreOptionItems(m.gsItems))
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		return MenuResultNone // pagePoll already backed out
-	}
-	if len(m.gsItems) == 0 {
+	page, ok := m.pollOptionList(pressed, &m.gs)
+	if !ok || len(m.gs.items) == 0 {
 		return MenuResultNone
-	}
-	if moved {
-		m.gsShownAt = time.Now() // restart the help scroll for the new option
 	}
 
 	cur := page.Cursor()
-	opt := m.gsItems[cur]
+	opt := m.gs.items[cur]
 	if pressed&(1<<DeviceIDJoypadX) != 0 {
 		if opt.Value != opt.Default {
 			m.setDraftOption(cur, opt.Default)
@@ -1505,46 +1524,46 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuResult {
 
 // setDraftOption stages one value without touching the running core.
 func (m *Menu) setDraftOption(index int, value string) {
-	if index < 0 || index >= len(m.gsItems) {
+	if index < 0 || index >= len(m.gs.items) {
 		return
 	}
-	if m.gsDraft == nil {
-		m.gsDraft = make(map[string]string)
+	if m.gs.draft == nil {
+		m.gs.draft = make(map[string]string)
 	}
-	m.gsDraft[m.gsItems[index].Key] = value
-	m.gsItems[index].Value = value
+	m.gs.draft[m.gs.items[index].Key] = value
+	m.gs.items[index].Value = value
 }
 
 // updateSaveScope routes the save-scope dialog: the shared dialog owns
 // navigation and A/B; X discards the staged changes.
 func (m *Menu) updateSaveScope(pressed uint32) MenuResult {
-	switch m.gsSave.update(pressed) {
+	switch m.gs.save.update(pressed) {
 	case dialogMoved:
 		m.sfx.PlayNav()
 	case dialogCancelled:
-		m.gsSavePrompt = false
+		m.gs.saveAsk = false
 		m.sfx.PlayBack()
 	case dialogConfirmed:
 		scope := CoreOptionsForGame
 		status := "Saved for this game"
-		if m.gsSave.Selected == 1 {
+		if m.gs.save.Selected == 1 {
 			scope = CoreOptionsForCore
 			status = "Saved for this core"
 		}
-		if err := m.coreOpts.ApplyOptions(m.gsDraft, scope); err != nil {
+		if err := m.coreOpts.ApplyOptions(m.gs.draft, scope); err != nil {
 			m.setStatus("Save failed: " + err.Error())
 			return MenuResultNone
 		}
-		m.gsDraft = nil
-		m.gsSavePrompt = false
+		m.gs.draft = nil
+		m.gs.saveAsk = false
 		m.sfx.PlayEnter()
 		m.backToParent()
 		m.setStatus(status)
 		return MenuResultNone
 	}
 	if pressed&(1<<DeviceIDJoypadX) != 0 {
-		m.gsDraft = nil
-		m.gsSavePrompt = false
+		m.gs.draft = nil
+		m.gs.saveAsk = false
 		m.sfx.PlayBack()
 		m.backToParent()
 		m.setStatus("Changes discarded")
@@ -1553,13 +1572,8 @@ func (m *Menu) updateSaveScope(pressed uint32) MenuResult {
 }
 
 func (m *Menu) drawGameSettings(screen *ebiten.Image, w, h int) {
-	m.drawChoicePage(screen, w, h, m.gsItems, m.gsShownAt, "No core options")
-	if m.gsSavePrompt {
-		m.gsSave.draw(screen)
-	}
+	m.drawChoicePage(screen, w, h, &m.gs, "No core options")
 }
-
-// --- Effects page ---
 
 // enterEffects snapshots the running session's video effects page.
 func (m *Menu) enterEffects() {
@@ -1567,42 +1581,29 @@ func (m *Menu) enterEffects() {
 		m.setStatus("No effects available")
 		return
 	}
-	items := m.effects.Options()
-	if len(items) == 0 {
-		m.setStatus("No effects available")
-		return
-	}
-	m.fxItems = items
-	m.enterPage(menuPageEffects)
-	m.fxShownAt = time.Now()
+	m.enterOptionList(menuPageEffects, &m.fx, m.effects.Options(), "No effects available")
 }
 
 func (m *Menu) updateEffects(pressed uint32) MenuResult {
-	page, _, moved := m.pagePoll(pressed, coreOptionItems(m.fxItems))
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		return MenuResultNone // pagePoll already backed out
-	}
-	if len(m.fxItems) == 0 || m.effects == nil {
+	page, ok := m.pollOptionList(pressed, &m.fx)
+	if !ok || len(m.fx.items) == 0 || m.effects == nil {
 		return MenuResultNone
-	}
-	if moved {
-		m.fxShownAt = time.Now() // restart the help scroll for the new option
 	}
 
 	cur := page.Cursor()
-	opt := m.fxItems[cur]
+	opt := m.fx.items[cur]
 	if next, ok := nextOptionValue(opt, pressed); ok {
 		m.effects.SetOption(opt.Key, next)
 		// The row set changes with the mode (Scale Factor only exists for
 		// Native, Bezel only when art exists), so rebuild the snapshot.
-		m.fxItems = m.effects.Options()
-		page.SetItems(coreOptionItems(m.fxItems))
+		m.fx.items = m.effects.Options()
+		page.SetItems(coreOptionItems(m.fx.items))
 	}
 	return MenuResultNone
 }
 
 func (m *Menu) drawEffects(screen *ebiten.Image, w, h int) {
-	m.drawChoicePage(screen, w, h, m.fxItems, m.fxShownAt, "No effects available")
+	m.drawChoicePage(screen, w, h, &m.fx, "No effects available")
 }
 
 // --- System update overlay ---
@@ -1928,7 +1929,7 @@ func (m *Menu) footerHints() []barItem {
 	if m.ssConfirmSlot >= 0 {
 		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Cancel"}}
 	}
-	if m.gsSavePrompt {
+	if m.gs.saveAsk {
 		return []barItem{{Badge: "A", Text: "Save"}, {Badge: "B", Text: "Back"}, {Badge: "X", Text: "Discard"}}
 	}
 	if m.osk != nil {
@@ -2037,32 +2038,35 @@ func (m *Menu) drawListPage(screen *ebiten.Image, w, h int, items []MenuItem, em
 	return content
 }
 
-// drawChoicePage renders a scrolling option list with the focused option's help text in the bottom band. Emulation options and Effects share the shape.
-func (m *Menu) drawChoicePage(screen *ebiten.Image, w, h int, items []CoreOption, shownAt time.Time, empty string) {
+// drawChoicePage renders a scrolling option list with the focused option's help text in the bottom band, plus the page's modal dialog when one is up. Emulation options and Effects share the shape.
+func (m *Menu) drawChoicePage(screen *ebiten.Image, w, h int, l *optionList, empty string) {
 	content := m.drawScreen(screen, w, h)
-	if len(items) == 0 {
+	if len(l.items) == 0 {
 		drawEmpty(screen, content, empty)
 		return
 	}
 	help := image.Rect(content.Min.X, content.Max.Y-46, content.Max.X, content.Max.Y)
 	list := image.Rect(content.Min.X, content.Min.Y, content.Max.X, help.Min.Y-8)
 	page := m.cur()
-	page.SetItems(coreOptionItems(items))
+	page.SetItems(coreOptionItems(l.items))
 	page.Draw(screen, list)
-	m.drawOptionHelp(screen, help, items, shownAt)
+	m.drawOptionHelp(screen, help, l)
+	if l.saveAsk {
+		l.save.draw(screen)
+	}
 }
 
 // drawOptionHelp shows the focused option's description in the band below the list, scrolling a line at a time so long help strings can be read without leaving the page.
-func (m *Menu) drawOptionHelp(screen *ebiten.Image, r image.Rectangle, items []CoreOption, shownAt time.Time) {
+func (m *Menu) drawOptionHelp(screen *ebiten.Image, r image.Rectangle, l *optionList) {
 	cursor := m.cur().Cursor()
-	if cursor < 0 || cursor >= len(items) {
+	if cursor < 0 || cursor >= len(l.items) {
 		return
 	}
-	desc := items[cursor].Description
+	desc := l.items[cursor].Description
 	if desc == "" || r.Dy() < 16 {
 		return
 	}
-	drawAutoScrollText(screen, r, desc, time.Since(shownAt), AutoScrollOptions{Color: theme.menuTextMuted})
+	drawAutoScrollText(screen, r, desc, time.Since(l.shownAt), AutoScrollOptions{Color: theme.menuTextMuted})
 }
 
 // nextOptionValue returns the choice ◀/▶/A steps opt to; ok is false when the

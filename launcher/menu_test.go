@@ -196,8 +196,8 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	if act := m.updateOptions(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageGameSettings {
 		t.Fatalf("expected core options page, page=%v act=%v", m.page, act)
 	}
-	if len(m.gsItems) != 2 {
-		t.Fatalf("expected 2 options, got %d", len(m.gsItems))
+	if len(m.gs.items) != 2 {
+		t.Fatalf("expected 2 options, got %d", len(m.gs.items))
 	}
 
 	// Right stages a change; the backend is untouched until a save.
@@ -205,14 +205,14 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	if len(backend.applied) != 0 {
 		t.Fatalf("editing reached the core: %+v", backend.applied)
 	}
-	if m.gsDraft["region"] != "ntsc-u" || m.gsItems[0].Value != "ntsc-u" {
-		t.Fatalf("draft = %v value = %q", m.gsDraft, m.gsItems[0].Value)
+	if m.gs.draft["region"] != "ntsc-u" || m.gs.items[0].Value != "ntsc-u" {
+		t.Fatalf("draft = %v value = %q", m.gs.draft, m.gs.items[0].Value)
 	}
 
 	// Left stages the previous choice.
 	m.updateGameSettings(1 << DeviceIDJoypadLeft)
-	if m.gsDraft["region"] != "auto" || m.gsItems[0].Value != "auto" {
-		t.Fatalf("draft = %v value = %q", m.gsDraft, m.gsItems[0].Value)
+	if m.gs.draft["region"] != "auto" || m.gs.items[0].Value != "auto" {
+		t.Fatalf("draft = %v value = %q", m.gs.draft, m.gs.items[0].Value)
 	}
 
 	// Down to the choice-less option; Left/Right must not add a draft entry.
@@ -221,33 +221,33 @@ func TestMenuGameSettingsPage(t *testing.T) {
 		t.Fatalf("expected cursor 1, got %d", m.cur().cursor)
 	}
 	m.updateGameSettings(1<<DeviceIDJoypadLeft | 1<<DeviceIDJoypadRight)
-	if _, ok := m.gsDraft["locked"]; ok {
-		t.Fatalf("choice-less option was staged: %v", m.gsDraft)
+	if _, ok := m.gs.draft["locked"]; ok {
+		t.Fatalf("choice-less option was staged: %v", m.gs.draft)
 	}
 
 	// X resets the focused option to its default in the draft.
 	m.updateGameSettings(1 << DeviceIDJoypadUp)
 	m.updateGameSettings(1 << DeviceIDJoypadRight)
 	m.updateGameSettings(1 << DeviceIDJoypadX)
-	if m.gsDraft["region"] != "auto" || m.gsItems[0].Value != "auto" {
-		t.Fatalf("X did not reset the draft: %v", m.gsDraft)
+	if m.gs.draft["region"] != "auto" || m.gs.items[0].Value != "auto" {
+		t.Fatalf("X did not reset the draft: %v", m.gs.draft)
 	}
 
 	// B opens the save-scope prompt; B again returns to the list.
 	m.updateGameSettings(1 << DeviceIDJoypadB)
-	if !m.gsSavePrompt || m.page != menuPageGameSettings {
-		t.Fatalf("expected save prompt, prompt=%v page=%v", m.gsSavePrompt, m.page)
+	if !m.gs.saveAsk || m.page != menuPageGameSettings {
+		t.Fatalf("expected save prompt, prompt=%v page=%v", m.gs.saveAsk, m.page)
 	}
 	m.updateGameSettings(1 << DeviceIDJoypadB)
-	if m.gsSavePrompt || m.page != menuPageGameSettings {
-		t.Fatalf("B should return to the list, prompt=%v page=%v", m.gsSavePrompt, m.page)
+	if m.gs.saveAsk || m.page != menuPageGameSettings {
+		t.Fatalf("B should return to the list, prompt=%v page=%v", m.gs.saveAsk, m.page)
 	}
 
 	// X in the prompt discards the draft and leaves; nothing was saved.
 	m.updateGameSettings(1 << DeviceIDJoypadB)
 	m.updateGameSettings(1 << DeviceIDJoypadX)
-	if m.gsSavePrompt || m.page != menuPageOptions || len(backend.applied) != 0 {
-		t.Fatalf("discard: prompt=%v page=%v applied=%v", m.gsSavePrompt, m.page, backend.applied)
+	if m.gs.saveAsk || m.page != menuPageOptions || len(backend.applied) != 0 {
+		t.Fatalf("discard: prompt=%v page=%v applied=%v", m.gs.saveAsk, m.page, backend.applied)
 	}
 
 	// Re-enter, stage a change and save it for this game.
@@ -281,8 +281,8 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	m.updateGameSettings(1 << DeviceIDJoypadRight)
 	m.updateGameSettings(1 << DeviceIDJoypadB)
 	m.updateGameSettings(1 << DeviceIDJoypadA)
-	if !m.gsSavePrompt || m.page != menuPageGameSettings {
-		t.Fatalf("failed save closed the prompt, prompt=%v page=%v", m.gsSavePrompt, m.page)
+	if !m.gs.saveAsk || m.page != menuPageGameSettings {
+		t.Fatalf("failed save closed the prompt, prompt=%v page=%v", m.gs.saveAsk, m.page)
 	}
 	if m.getStatus() == "" {
 		t.Fatal("failed save did not report an error")
@@ -311,13 +311,13 @@ func TestMenuCloseDropsCoreOptionDraft(t *testing.T) {
 	m.Open(true, "Test")
 	m.enterGameSettings()
 	m.updateGameSettings(1 << DeviceIDJoypadRight)
-	if m.gsDraft == nil {
+	if m.gs.draft == nil {
 		t.Fatal("expected a staged edit")
 	}
 
 	m.Close()
-	if m.gsDraft != nil || m.gsSavePrompt {
-		t.Fatalf("close kept the draft: %v prompt=%v", m.gsDraft, m.gsSavePrompt)
+	if m.gs.draft != nil || m.gs.saveAsk {
+		t.Fatalf("close kept the draft: %v prompt=%v", m.gs.draft, m.gs.saveAsk)
 	}
 	if len(backend.applied) != 0 {
 		t.Fatalf("close applied staged edits: %+v", backend.applied)
