@@ -88,7 +88,7 @@ type RewindBuffer struct {
 	walkLast int // index of the last state handed to the core, -1 before the first
 	walkStop chan struct{}
 	walkReq  chan struct{}
-	walkRes  chan walkResult
+	walkRes  chan int
 	walkDone chan struct{}
 
 	freeSlots chan int
@@ -111,18 +111,8 @@ type rewindCapture struct {
 	gen  uint64
 }
 
-// walkResult reports the walkBufs index holding the next decoded state, or -1
-// when the history is exhausted.
-type walkResult struct {
-	idx int
-}
-
-// NewRewindBuffer builds a rewind buffer for the runner with the default memory budget. The runner must already have a loaded game.
-func NewRewindBuffer(runner coreRunner) *RewindBuffer {
-	return newRewindBuffer(runner, rewindBudgetBytes)
-}
-
-func newRewindBuffer(runner coreRunner, budget int) *RewindBuffer {
+// NewRewindBuffer builds a rewind buffer for the runner with the given memory budget. The runner must already have a loaded game.
+func NewRewindBuffer(runner coreRunner, budget int) *RewindBuffer {
 	rw := &RewindBuffer{
 		runner:    runner,
 		buf:       make([]byte, budget),
@@ -365,7 +355,7 @@ func (rw *RewindBuffer) StartWalk() {
 	rw.walkLast = -1
 	stop := make(chan struct{})
 	req := make(chan struct{}, 1)
-	res := make(chan walkResult, 1)
+	res := make(chan int, 1)
 	done := make(chan struct{})
 	rw.walkStop, rw.walkReq, rw.walkRes, rw.walkDone = stop, req, res, done
 	rw.mu.Unlock()
@@ -377,7 +367,7 @@ func (rw *RewindBuffer) StartWalk() {
 }
 
 // walkDecode decodes one state per request, alternating between the two walk buffers so the state the emulation goroutine is unserializing is never overwritten. It exits when the history is exhausted or the walk stops, and closes res so a later StepBack reports no state instead of blocking.
-func (rw *RewindBuffer) walkDecode(stop <-chan struct{}, req <-chan struct{}, res chan<- walkResult) {
+func (rw *RewindBuffer) walkDecode(stop <-chan struct{}, req <-chan struct{}, res chan<- int) {
 	defer close(res)
 	src := -1 // buffer holding the state the next delta applies to
 	for {
@@ -412,7 +402,7 @@ func (rw *RewindBuffer) walkDecode(stop <-chan struct{}, req <-chan struct{}, re
 		}
 		if !valid {
 			select {
-			case res <- walkResult{idx: -1}:
+			case res <- -1:
 			case <-stop:
 			}
 			return
@@ -441,7 +431,7 @@ func (rw *RewindBuffer) walkDecode(stop <-chan struct{}, req <-chan struct{}, re
 		src = dst
 
 		select {
-		case res <- walkResult{idx: dst}:
+		case res <- dst:
 		case <-stop:
 			return
 		}
@@ -457,18 +447,18 @@ func (rw *RewindBuffer) StepBack() bool {
 		return false
 	}
 	r, ok := <-res
-	if !ok || r.idx < 0 {
+	if !ok || r < 0 {
 		return false
 	}
 	rw.mu.Lock()
-	state, size := rw.walkBufs[r.idx], rw.stateSize
+	state, size := rw.walkBufs[r], rw.stateSize
 	rw.mu.Unlock()
 	if err := rw.runner.Unserialize(state, uint(size)); err != nil {
 		return false
 	}
 	rw.mu.Lock()
 	rw.popNewestLocked() // the entry just entered the core is now consumed
-	rw.walkLast = r.idx
+	rw.walkLast = r
 	rw.mu.Unlock()
 	// Ask for the next state now: the worker decodes it during the frames
 	// held between steps.
@@ -943,7 +933,7 @@ func NewFrameController(cfg FrameConfig) *FrameController {
 		fps:          cfg.FPS,
 		title:        cfg.Title,
 		saveDir:      cfg.SaveDir,
-		rewind:       NewRewindBuffer(cfg.Core),
+		rewind:       NewRewindBuffer(cfg.Core, rewindBudgetBytes),
 		cadence:      rewindCadenceFrames,
 		prof:         cfg.Prof,
 	}

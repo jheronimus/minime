@@ -1160,11 +1160,11 @@ func (ge *gameEdit) draw(screen *ebiten.Image, w, h int, thumb *artSlot) {
 	} else {
 		switch ge.page {
 		case geScreenEdit:
-			ge.drawEdit(screen, w, h, thumb)
+			ge.drawOptionPage(screen, w, h, len(ge.rows()), ge.game.System, thumb, ge.items())
 		case geScreenVersion:
 			ge.drawVersion(screen, w, h, thumb)
 		case geScreenCore:
-			ge.drawCore(screen, w, h, thumb)
+			ge.drawOptionPage(screen, w, h, len(ge.cores), ge.game.System+" · Core", thumb, ge.coreItems())
 		case geScreenMatches:
 			ge.drawMatches(screen, w, h, thumb)
 		case geScreenPreview:
@@ -1216,17 +1216,9 @@ func (ge *gameEdit) drawOptionPage(screen *ebiten.Image, w, h int, count int, su
 	ge.drawRows(screen, w, h, rowH, visible, subtitle, thumb, items)
 }
 
-func (ge *gameEdit) drawEdit(screen *ebiten.Image, w, h int, thumb *artSlot) {
-	ge.drawOptionPage(screen, w, h, len(ge.rows()), ge.game.System, thumb, ge.items())
-}
-
 func (ge *gameEdit) drawVersion(screen *ebiten.Image, w, h int, thumb *artSlot) {
 	subtitle := fmt.Sprintf("%s · %d versions", ge.game.System, len(ge.game.Versions))
 	ge.drawOptionPage(screen, w, h, len(ge.game.Versions), subtitle, thumb, ge.versionItems())
-}
-
-func (ge *gameEdit) drawCore(screen *ebiten.Image, w, h int, thumb *artSlot) {
-	ge.drawOptionPage(screen, w, h, len(ge.cores), ge.game.System+" · Core", thumb, ge.coreItems())
 }
 
 func (ge *gameEdit) drawMatches(screen *ebiten.Image, w, h int, thumb *artSlot) {

@@ -756,7 +756,7 @@ func (m *Menu) stepSlot(pressed uint32, save bool) {
 // saveSlot writes into the previewed slot, asking before overwriting.
 func (m *Menu) saveSlot(slot int) {
 	if slot >= 0 && slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
-		m.requestOverwrite(slot, false)
+		m.requestConfirm(slot, false, false)
 		return
 	}
 	m.saveState(slot)
@@ -812,14 +812,9 @@ func (m *Menu) requestConfirm(slot int, load, resumeAfter bool) {
 	m.sfx.PlayNav()
 }
 
-// requestOverwrite raises the overwrite confirmation for an occupied slot.
-func (m *Menu) requestOverwrite(slot int, resumeAfter bool) {
-	m.requestConfirm(slot, false, resumeAfter)
-}
-
 // PromptOverwriteSave asks whether to overwrite an occupied slot, resuming the game once the prompt is answered. Used by the shortcut save action, where the menu is opened solely to host the confirmation.
 func (m *Menu) PromptOverwriteSave(slot int) {
-	m.requestOverwrite(slot, true)
+	m.requestConfirm(slot, false, true)
 }
 
 // PromptLoadState asks whether to restore a slot, warning that the current progress is lost, and resumes the game once the prompt is answered. Used by the shortcut load action.

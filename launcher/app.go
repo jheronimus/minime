@@ -34,7 +34,7 @@ type app struct {
 	// prof times the launcher's own frame pipeline when no game session is
 	// running; the session profiler takes over in-game.
 	prof    *frameProfiler
-	uiPoll  uiInputPoll
+	uiPoll  buttonRepeater
 	osd     osd
 	showFPS bool
 	// suppressUI drops one frame's buttons after a system chord consumed them
@@ -537,20 +537,14 @@ const (
 	uiOwnerList                  // scrolling lists: all directions auto-repeat
 )
 
-// uiInputPoll is the launcher's single button arbiter: it edge-detects the
-// input service's raw mask once per frame and injects held-direction repeats
-// for list surfaces.
-type uiInputPoll struct {
-	repeater buttonRepeater
-}
-
-// poll returns this frame's pressed buttons for owner. Every call advances the
-// tracker, even for uiOwnerNone, so the edge state never goes stale.
-func (p *uiInputPoll) poll(mask uint32, owner uiOwner) uint32 {
+// pollUI returns this frame's pressed buttons for owner, advancing r every
+// call — even for uiOwnerNone — so the edge state never goes stale. List
+// surfaces get held-direction auto-repeat; everything else is edge-only.
+func pollUI(r *buttonRepeater, mask uint32, owner uiOwner) uint32 {
 	if owner != uiOwnerList {
-		return p.repeater.poll(mask) // edge-only
+		return r.poll(mask)
 	}
-	return p.repeater.poll(mask,
+	return r.poll(mask,
 		DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight)
 }
 
@@ -584,7 +578,7 @@ func (a *app) pollInput() uint32 {
 	a.input.Publish()
 	a.pollGlobalHotkeys()
 
-	pressed := a.uiPoll.poll(a.input.RawState(), a.uiOwner())
+	pressed := pollUI(&a.uiPoll, a.input.RawState(), a.uiOwner())
 	if a.suppressUI {
 		a.suppressUI = false
 		pressed = 0
