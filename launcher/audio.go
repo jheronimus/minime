@@ -418,10 +418,7 @@ func (a *Audio) SetHeadphones(on bool) {
 	} else {
 		a.hpSignal.Store(0)
 	}
-	select {
-	case a.wake <- struct{}{}:
-	default:
-	}
+	kick(a.wake)
 }
 
 // Watch applies the boot route immediately and then re-applies it once a second and on jack switches: the periodic re-run retries a failed sink move and follows the switchless boards' ALSA jack state.
@@ -514,14 +511,8 @@ func (a *Audio) applyRoute() {
 	a.mu.Unlock()
 
 	codec, _ := soundCards()
-	switch route {
-	case AudioRouteSpeakers:
-		applySpeakerPath(codec)
-	case AudioRouteHeadphones:
-		applyHeadphonePath(codec)
-	default:
-		// Bluetooth and HDMI leave the codec silent.
-		muteCodec(codec)
+	for _, s := range codecOutputs[route] {
+		amixer(codec, "sset", s[0], s[1])
 	}
 	a.SetCodecMuted(route == AudioRouteBluetooth || route == AudioRouteHDMI)
 	if route == AudioRouteSpeakers || route == AudioRouteHeadphones {
@@ -673,30 +664,36 @@ func amixer(card int, args ...string) {
 	_ = exec.Command("amixer", argv...).Run()
 }
 
-func applySpeakerPath(card int) {
-	amixer(card, "sset", "Internal Speakers", "on")
-	amixer(card, "sset", "Internal Speakers", "unmute")
-	amixer(card, "sset", "Speaker", "unmute")
-	amixer(card, "sset", "Speaker Amp", "unmute")
-	amixer(card, "sset", "Playback Path", "SPK")
-	amixer(card, "sset", "Playback Mux", "HP")
+// codecOutputs maps each output route to the codec mixer settings that
+// realize it: every path switches off the stages it does not use, and the
+// Bluetooth/HDMI routes leave the codec silent.
+var codecOutputs = map[AudioRoute][][2]string{
+	AudioRouteSpeakers: {
+		{"Internal Speakers", "on"},
+		{"Internal Speakers", "unmute"},
+		{"Speaker", "unmute"},
+		{"Speaker Amp", "unmute"},
+		{"Playback Path", "SPK"},
+		{"Playback Mux", "HP"},
+	},
+	AudioRouteHeadphones: {
+		{"Internal Speakers", "off"},
+		{"Internal Speakers", "mute"},
+		{"Speaker", "mute"},
+		{"Speaker Amp", "mute"},
+		{"Headphone", "unmute"},
+		{"Playback Path", "HP_NO_MIC"},
+	},
+	AudioRouteBluetooth: codecMuted,
+	AudioRouteHDMI:      codecMuted,
 }
 
-func applyHeadphonePath(card int) {
-	amixer(card, "sset", "Internal Speakers", "off")
-	amixer(card, "sset", "Internal Speakers", "mute")
-	amixer(card, "sset", "Speaker", "mute")
-	amixer(card, "sset", "Speaker Amp", "mute")
-	amixer(card, "sset", "Headphone", "unmute")
-	amixer(card, "sset", "Playback Path", "HP_NO_MIC")
-}
-
-func muteCodec(card int) {
-	amixer(card, "sset", "Internal Speakers", "off")
-	amixer(card, "sset", "Internal Speakers", "mute")
-	amixer(card, "sset", "Speaker", "mute")
-	amixer(card, "sset", "Speaker Amp", "mute")
-	amixer(card, "sset", "Headphone", "mute")
+var codecMuted = [][2]string{
+	{"Internal Speakers", "off"},
+	{"Internal Speakers", "mute"},
+	{"Speaker", "mute"},
+	{"Speaker Amp", "mute"},
+	{"Headphone", "mute"},
 }
 
 // AudioBuffer provides a thread-safe ring buffer feeding the audio output
@@ -755,10 +752,7 @@ const audioReadIdlePoll = 10 * time.Millisecond
 // signal wakes a parked Read. It never blocks: a pending token already
 // guarantees the next Read re-checks the ring.
 func (ab *AudioBuffer) signal() {
-	select {
-	case ab.ready <- struct{}{}:
-	default:
-	}
+	kick(ab.ready)
 }
 
 // Reset discards all buffered samples and resets interpolation history, so audio held during fast-forward or rewind never plays stale sound.

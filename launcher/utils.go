@@ -90,3 +90,12 @@ func copyFile(src, dst string) error {
 	}
 	return nil
 }
+
+// kick delivers a wake token without blocking: a token already pending
+// guarantees the receiver re-checks its work.
+func kick(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}

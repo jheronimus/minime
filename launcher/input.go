@@ -979,10 +979,7 @@ func WaitForPowerKey(timeout time.Duration) bool {
 					return
 				}
 				if ev.Type == evKey && ev.Code == keyPower && ev.Value == 1 {
-					select {
-					case pressed <- struct{}{}:
-					default:
-					}
+					kick(pressed)
 					return
 				}
 			}

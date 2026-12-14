@@ -483,18 +483,27 @@ func detectHDMI() bool {
 	return false
 }
 
+// internalConnectorStatuses returns the sysfs status paths of the DRM
+// connectors that are not HDMI, i.e. the handheld's internal panels.
+func internalConnectorStatuses() []string {
+	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
+	var out []string
+	for _, path := range matches {
+		base := filepath.Base(filepath.Dir(path))
+		if !strings.Contains(strings.ToUpper(base), "HDMI") {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
 // setInternalDPMS powers the internal panel off while HDMI is the display and back on afterwards, leaving the HDMI connector alone.
 func (v *Video) setInternalDPMS(on bool) {
-	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
 	value := "off\n"
 	if on {
 		value = "on\n"
 	}
-	for _, path := range matches {
-		base := filepath.Base(filepath.Dir(path))
-		if strings.Contains(strings.ToUpper(base), "HDMI") {
-			continue
-		}
+	for _, path := range internalConnectorStatuses() {
 		status, err := readTrimmed(path)
 		if err != nil || status != "connected" {
 			continue
@@ -506,12 +515,8 @@ func (v *Video) setInternalDPMS(on bool) {
 // prepareDisplayOutput makes Ebiten's GBM backend choose the TV when HDMI is present. Ebiten opens the first connected DRM connector, and the internal panel is always connector 0. This kernel exposes a writable connector status ("off"/"detect"), so the internal connector can be hidden from the backend without patching Ebiten. It is also called on the re-exec after a hotplug.
 func prepareDisplayOutput() {
 	hdmi := detectHDMI()
-	matches, _ := filepath.Glob("/sys/class/drm/card*-*/status")
-	for _, path := range matches {
+	for _, path := range internalConnectorStatuses() {
 		base := filepath.Base(filepath.Dir(path))
-		if strings.Contains(strings.ToUpper(base), "HDMI") {
-			continue
-		}
 		status, err := readTrimmed(path)
 		if err != nil {
 			continue

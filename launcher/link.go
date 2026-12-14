@@ -180,22 +180,11 @@ func newIWDClient(notify func(NoticeOptions)) *iwdClient {
 	_ = conn.Export(c, iwdAgentPath, iwdAgentIface)
 	_ = conn.Object(iwdService, iwdAgentMgrPath).Call(iwdAgentMgr+".RegisterAgent", 0, iwdAgentPath).Err
 
-	_ = conn.AddMatchSignal(
-		dbus.WithMatchSender(iwdService),
-		dbus.WithMatchInterface(dbusPropsIface),
-		dbus.WithMatchMember("PropertiesChanged"),
-	)
-	_ = conn.AddMatchSignal(
-		dbus.WithMatchSender(iwdService),
-		dbus.WithMatchInterface(dbusObjMgrIface),
-	)
+	watchDBusSignals(conn, iwdService)
 
 	c.refreshObjects()
 
-	conn.Signal(c.sigCh)
-	c.wg.Go(func() {
-		c.run(c.refreshObjects)
-	})
+	c.start(conn, c.refreshObjects)
 	// Signals are the fast path; the slow ticker guarantees the cached state
 	// can never freeze on a missed signal or a wedged scan.
 	c.wg.Go(c.refreshLoop)
@@ -666,22 +655,11 @@ func newBluezClient(notify func(NoticeOptions)) *bluezClient {
 		bluezAgentMgr+".RequestDefaultAgent", 0, bluezAgentPath,
 	).Err
 
-	_ = conn.AddMatchSignal(
-		dbus.WithMatchSender(bluezService),
-		dbus.WithMatchInterface(dbusPropsIface),
-		dbus.WithMatchMember("PropertiesChanged"),
-	)
-	_ = conn.AddMatchSignal(
-		dbus.WithMatchSender(bluezService),
-		dbus.WithMatchInterface(dbusObjMgrIface),
-	)
+	watchDBusSignals(conn, bluezService)
 
 	c.refreshObjects()
 
-	conn.Signal(c.sigCh)
-	c.wg.Go(func() {
-		c.run(c.refreshObjects)
-	})
+	c.start(conn, c.refreshObjects)
 
 	return c
 }
@@ -1014,6 +992,20 @@ func (c *bluezClient) StopDiscoveryAsync() {
 	c.wg.Go(func() { _ = c.StopDiscovery() })
 }
 
+// watchDBusSignals subscribes conn to a service's property changes and
+// object-manager signals, the two notifications both backends need.
+func watchDBusSignals(conn *dbus.Conn, service string) {
+	_ = conn.AddMatchSignal(
+		dbus.WithMatchSender(service),
+		dbus.WithMatchInterface(dbusPropsIface),
+		dbus.WithMatchMember("PropertiesChanged"),
+	)
+	_ = conn.AddMatchSignal(
+		dbus.WithMatchSender(service),
+		dbus.WithMatchInterface(dbusObjMgrIface),
+	)
+}
+
 // dbusLoop carries the signal-loop lifecycle both backends share.
 type dbusLoop struct {
 	stopCh    chan struct{}
@@ -1027,6 +1019,15 @@ func newDBusLoop() dbusLoop {
 		stopCh: make(chan struct{}),
 		sigCh:  make(chan *dbus.Signal, 32),
 	}
+}
+
+// start wires the connection's signal stream into the loop and launches
+// dispatch; refresh re-reads the backend's state on every signal.
+func (d *dbusLoop) start(conn *dbus.Conn, refresh func()) {
+	conn.Signal(d.sigCh)
+	d.wg.Go(func() {
+		d.run(refresh)
+	})
 }
 
 // run dispatches each signal to refresh until the loop is stopped or the connection closes.

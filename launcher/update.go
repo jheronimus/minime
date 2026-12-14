@@ -226,9 +226,13 @@ func ApplyUpdate(ctx context.Context, rootDir string, update Update, progress fu
 	return nil
 }
 
-// progressReader counts copied bytes and reports progress every 5%.
+// progressReader counts copied bytes and reports progress every 5%. phase is
+// the updatePercent bucket ("download"/"extract"); label is its gerund for the
+// progress message ("Downloading"/"Extracting").
 type progressReader struct {
 	r       io.Reader
+	phase   string
+	label   string
 	total   int64
 	n       int64
 	lastPct int
@@ -239,9 +243,9 @@ func (p *progressReader) Read(buf []byte) (int, error) {
 	n, err := p.r.Read(buf)
 	p.n += int64(n)
 	if p.total > 0 && p.report != nil {
-		if pct := updatePercent("download", float64(p.n)/float64(p.total)); pct != p.lastPct {
+		if pct := updatePercent(p.phase, float64(p.n)/float64(p.total)); pct != p.lastPct {
 			p.lastPct = pct
-			p.report(UpdateProgress{Phase: "download", Message: fmt.Sprintf("Downloading... %d%%", pct), Percent: pct})
+			p.report(UpdateProgress{Phase: p.phase, Message: fmt.Sprintf("%s... %d%%", p.label, pct), Percent: pct})
 		}
 	}
 	return n, err
@@ -276,7 +280,7 @@ func downloadFile(ctx context.Context, url, dst string, total int64, report func
 	}
 	defer func() { _ = f.Close() }()
 
-	if _, err := io.Copy(f, &progressReader{r: resp.Body, total: total, report: report}); err != nil {
+	if _, err := io.Copy(f, &progressReader{r: resp.Body, phase: "download", label: "Downloading", total: total, report: report}); err != nil {
 		return fmt.Errorf("download: %w", err)
 	}
 	return f.Close()
@@ -295,7 +299,7 @@ func extractTarZst(archivePath, dstRoot string, report func(UpdateProgress)) err
 	if info, statErr := f.Stat(); statErr == nil {
 		total = info.Size()
 	}
-	src := &extractReader{r: f, total: total, report: report}
+	src := &progressReader{r: f, phase: "extract", label: "Extracting", total: total, report: report}
 
 	zr, err := zstd.NewReader(src)
 	if err != nil {
@@ -363,27 +367,6 @@ func extractTarZst(archivePath, dstRoot string, report func(UpdateProgress)) err
 		}
 	}
 	return nil
-}
-
-// extractReader counts consumed archive bytes and reports extraction progress.
-type extractReader struct {
-	r      io.Reader
-	total  int64
-	n      int64
-	last   int
-	report func(UpdateProgress)
-}
-
-func (e *extractReader) Read(buf []byte) (int, error) {
-	n, err := e.r.Read(buf)
-	e.n += int64(n)
-	if e.report != nil && e.total > 0 {
-		if pct := updatePercent("extract", float64(e.n)/float64(e.total)); pct != e.last {
-			e.last = pct
-			e.report(UpdateProgress{Phase: "extract", Message: fmt.Sprintf("Extracting... %d%%", pct), Percent: pct})
-		}
-	}
-	return n, err
 }
 
 // Updater owns the interactive OTA flow's state: the pending release found by
