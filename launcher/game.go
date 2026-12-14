@@ -315,17 +315,11 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		}
 	})
 	core.SetAudioSample(func(left, right int16) {
-		if !audioSinkEnabled {
-			return
-		}
 		s.audioBuf.WriteSamples([]int16{left, right})
 	})
 	core.SetAudioSampleBatch(func(buf []byte, frames int32) int32 {
 		if len(buf) == 0 || frames <= 0 {
 			return 0
-		}
-		if !audioSinkEnabled {
-			return int32(len(buf))
 		}
 		samples := unsafe.Slice((*int16)(unsafe.Pointer(&buf[0])), int(frames)*2)
 		s.audioBuf.WriteSamples(samples)
@@ -780,22 +774,8 @@ func (s *GameSession) sampleEmuFPS() {
 // EmuFPS returns the measured emulation rate in frames per second.
 func (s *GameSession) EmuFPS() float64 { return s.emuFPS }
 
-// Profiling A/B switches: audioSinkEnabled is false under MINIME_NOAUDIO, so core
-// samples never reach the audio device, and presentEnabled is false under
-// MINIME_NOPRESENT, leaving the scaled screen blit out of the frame. Either
-// isolates that stage's cost from the rest of the pipeline.
-var (
-	audioSinkEnabled = os.Getenv("MINIME_NOAUDIO") == ""
-	presentEnabled   = os.Getenv("MINIME_NOPRESENT") == ""
-)
-
 // Draw implements ebiten.Game: upload the newest completed frame, if one arrived, and present it.
 func (s *GameSession) Draw(screen *ebiten.Image) {
-	// MINIME_NOPRESENT is a profiling A/B switch: it leaves the GPU blit out of
-	// the frame so the fixed present cost can be measured on its own.
-	if !presentEnabled {
-		return
-	}
 	// The screen is not cleared between frames, and Present letterboxes, so
 	// the backdrop has to be painted here or stale pixels show around the game.
 	screen.Fill(color.Black)
