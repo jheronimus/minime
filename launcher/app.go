@@ -31,12 +31,9 @@ type app struct {
 	settings *SettingsStore
 	sfx      *SoundEffects
 	splash   *splashState
-	// prof times the launcher's own frame pipeline when no game session is
-	// running; the session profiler takes over in-game.
-	prof    *frameProfiler
-	uiPoll  buttonRepeater
-	osd     osd
-	showFPS bool
+	uiPoll   buttonRepeater
+	osd      osd
+	showFPS  bool
 	// suppressUI drops one frame's buttons after a system chord consumed them
 	// (the B in Menu+B must not also reach the open menu as a Back/close).
 	suppressUI bool
@@ -127,7 +124,6 @@ func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, a
 		audioBoot: audio,
 		ready:     make(chan struct{}),
 		dispatch:  newDispatcher(),
-		prof:      newFrameProfiler(),
 	}
 	// The video domain probes the panel and HDMI and applies the boot-time
 	// window layout before the loop starts.
@@ -695,45 +691,10 @@ func (a *app) gameplayActive() bool {
 }
 
 func (a *app) Update() error {
-	prof := a.prof
-	if a.session != nil {
-		prof = a.session.prof
-	}
-	if prof == nil || !prof.enabled {
-		return a.update()
-	}
-	prof.updates++
-	prof.tick()
-	prof.frames++
-	prof.report()
-	start := time.Now()
-	err := a.update()
-	prof.record(&prof.update, start)
-	return err
+	return a.update()
 }
 
 func (a *app) update() error {
-	prof := a.prof
-	if a.session != nil {
-		prof = a.session.prof
-	}
-	// Label the perf report with the scene this frame runs; every branch below
-	// returns, so one assignment up front covers all paths.
-	scene := "launcher"
-	switch {
-	case a.splash != nil:
-		scene = "splash"
-	case a.powerReq.Load() != powerNone || a.power.ShuttingDown():
-		scene = "shutdown"
-	case a.dialog != nil:
-		scene = "dialog"
-	case a.menu != nil && a.menu.IsOpen():
-		scene = "menu"
-	case a.session != nil:
-		scene = "game"
-	}
-	prof.setScene(scene)
-
 	// An init system stop or Ctrl-C ends the loop through Ebiten so the session
 	// closes its core, player and extracted ROM instead of being killed.
 	if a.stop != nil && a.stop.Err() != nil {
@@ -754,9 +715,7 @@ func (a *app) update() error {
 		return nil
 	}
 
-	start := prof.now()
 	a.dispatch.drain()
-	prof.record(&prof.dispatch, start)
 
 	if a.splash != nil {
 		if a.splash.Update() {
@@ -775,9 +734,7 @@ func (a *app) update() error {
 		return nil
 	}
 
-	start = prof.now()
 	pressed := a.pollInput()
-	prof.record(&prof.hotkeys, start)
 	// SD work pauses while a game, splash or card dialog owns the slot.
 	a.cards.SetPolling(a.session == nil && a.splash == nil && a.dialog == nil)
 	if a.restartForDisplay {
@@ -789,9 +746,7 @@ func (a *app) update() error {
 	}
 
 	if a.menu != nil && a.menu.IsOpen() {
-		start = prof.now()
 		action := a.menu.Update(pressed)
-		prof.record(&prof.ui, start)
 		switch action {
 		case MenuResultClose:
 			if a.session != nil {
@@ -824,9 +779,7 @@ func (a *app) update() error {
 		return err
 	}
 
-	start = prof.now()
 	req := a.browser.Update(pressed)
-	prof.record(&prof.ui, start)
 	if req != nil {
 		a.launch(req)
 	}
@@ -843,32 +796,13 @@ func (a *app) Draw(screen *ebiten.Image) {
 }
 
 func (a *app) draw(screen *ebiten.Image) {
-	prof := a.prof
-	if a.session != nil {
-		prof = a.session.prof
-	}
-	if prof != nil && prof.enabled && a.session == nil {
-		prof.draws++
-		start := prof.now()
-		defer prof.record(&prof.draw, start)
-	}
-
 	if !a.firstFrameLogged {
 		bootProfile("ebiten.first-draw")
 		a.firstFrameLogged = true
 	}
 
-	bw, bh := screen.Bounds().Dx(), screen.Bounds().Dy()
-	gfxBytes := int64(bw * bh * 4)
-	if a.session != nil {
-		gfxBytes += int64(a.session.frames.Bytes() + a.session.renderer.Bytes())
-	}
-	prof.noteFrame(bw, bh, gfxBytes)
-
-	start := prof.now()
 	if a.splash != nil {
 		a.splash.Draw(screen)
-		prof.record(&prof.base, start)
 		return
 	}
 	if !a.launcherFirstDrawLogged {
@@ -896,24 +830,21 @@ func (a *app) draw(screen *ebiten.Image) {
 	a.frameWillPresent = overlayActive || clearing || chromeChanged || a.screenshotRequested
 
 	if a.video.HDMI() {
-		a.drawHDMI(screen, prof)
+		a.drawHDMI(screen)
 		return
 	}
 
 	a.drawSurfaces(screen)
-	prof.record(&prof.base, start)
 }
 
 // drawHDMI presents the UI through a 640x480 logical canvas scaled to the TV output. Gameplay frames go straight to the screen so cores keep their native resolution; the canvas then only carries the overlay layers.
-func (a *app) drawHDMI(screen *ebiten.Image, prof *frameProfiler) {
+func (a *app) drawHDMI(screen *ebiten.Image) {
 	if a.uiCanvas == nil {
 		a.uiCanvas = ebiten.NewImage(defaultWidth, defaultHeight)
 	}
 	a.frameWillPresent = true
 	if a.session != nil {
-		start := prof.now()
 		a.session.Draw(screen)
-		prof.record(&prof.base, start)
 		a.uiCanvas.Clear()
 		a.drawMenuSurface(a.uiCanvas)
 		a.drawChromeSurface(a.uiCanvas, true)

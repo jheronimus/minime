@@ -875,10 +875,6 @@ type FrameConfig struct {
 	// hold never plays; restoreAudio drops and resumes normal-speed playback.
 	SuspendAudio func()
 	RestoreAudio func()
-
-	// Prof is the session's frame profiler, shared so core and pipeline stage
-	// timings print on one line. Nil builds a private one.
-	Prof *frameProfiler
 }
 
 // FrameController drives the per-tick frame flow for a running game: core
@@ -910,8 +906,6 @@ type FrameController struct {
 	cachedStateSize int
 	sizeProbe       int
 
-	prof *frameProfiler
-
 	ffHold     bool
 	rewindHold bool
 	stepPause  int // ticks remaining before the next rewind step
@@ -935,10 +929,6 @@ func NewFrameController(cfg FrameConfig) *FrameController {
 		saveDir:      cfg.SaveDir,
 		rewind:       NewRewindBuffer(cfg.Core, rewindBudgetBytes),
 		cadence:      rewindCadenceFrames,
-		prof:         cfg.Prof,
-	}
-	if fc.prof == nil {
-		fc.prof = newFrameProfiler()
 	}
 	// Start saving after the newest state on disk, so a fresh session adds
 	// states instead of overwriting one that already exists.
@@ -1009,18 +999,14 @@ func holdKeys(mask uint32) (rewindHeld, ffHeld bool) {
 }
 
 func (fc *FrameController) runFrame() {
-	start := fc.prof.now()
 	fc.core.Run()
-	fc.prof.record(&fc.prof.core, start)
 
 	size := fc.stateSize()
 	fc.cadence = rewindCadence(size)
 	fc.tick++
 	if fc.tick >= fc.cadence {
 		fc.tick = 0
-		start = fc.prof.now()
 		fc.rewind.Capture(size)
-		fc.prof.record(&fc.prof.capture, start)
 	}
 }
 
@@ -1033,9 +1019,7 @@ const stateSizeProbeFrames = 60
 // stateSize returns the cached serialized state size, re-probing the core when the cache expires.
 func (fc *FrameController) stateSize() int {
 	if fc.sizeProbe <= 0 {
-		start := fc.prof.now()
 		fc.cachedStateSize = int(fc.core.SerializeSize())
-		fc.prof.record(&fc.prof.size, start)
 		fc.sizeProbe = stateSizeProbeFrames
 	}
 	fc.sizeProbe--

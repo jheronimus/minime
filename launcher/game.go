@@ -55,7 +55,6 @@ type GameSession struct {
 	audioBuf    *AudioBuffer
 	audioPlayer *oto.Player
 	videoConv   VideoConverter
-	prof        *frameProfiler
 
 	fps       float64
 	emuFrames atomic.Int64 // retro_run frames since the last FPS sample
@@ -195,18 +194,12 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		settings:         cfg.Settings,
 		coreOptions:      make(map[string]string),
 		persistedOptions: persistedCoreOptions(cfg.Settings, cfg.RomsDir, cfg.System, displayTitle, coreID),
-		prof:             newFrameProfiler(),
 		frames:           newFrameQueue(),
 	}
 
 	pixelFormat := PixelFormat0RGB1555
 
 	core.SetEnvironment(func(cmd uint32, data unsafe.Pointer) (ret bool) {
-		// Cores issue environment calls from inside retro_run; their cost would
-		// otherwise be charged to emulation. Recorded so the emu figure is the
-		// core's own work.
-		start := s.prof.now()
-		defer func() { s.prof.record(&s.prof.env, start) }()
 		if data == nil {
 			return false
 		}
@@ -312,7 +305,6 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		if data == nil || width <= 0 || height <= 0 {
 			return
 		}
-		start := s.prof.now()
 		slot, buf := s.frames.Begin(int(width), int(height))
 		if slot >= 0 {
 			frame := s.videoConv.convertInto(buf, data, int(width), int(height), int(pitch), pixelFormat)
@@ -321,15 +313,12 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			s.latestFrame = frame
 			s.frameMu.Unlock()
 		}
-		s.prof.record(&s.prof.convert, start)
 	})
 	core.SetAudioSample(func(left, right int16) {
 		if !audioSinkEnabled {
 			return
 		}
-		start := s.prof.now()
 		s.audioBuf.WriteSamples([]int16{left, right})
-		s.prof.record(&s.prof.audio, start)
 	})
 	core.SetAudioSampleBatch(func(buf []byte, frames int32) int32 {
 		if len(buf) == 0 || frames <= 0 {
@@ -339,20 +328,16 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			return int32(len(buf))
 		}
 		samples := unsafe.Slice((*int16)(unsafe.Pointer(&buf[0])), int(frames)*2)
-		start := s.prof.now()
 		s.audioBuf.WriteSamples(samples)
-		s.prof.record(&s.prof.audio, start)
 		return int32(len(buf))
 	})
 	core.SetInputPoll(func() {
 		if s.input == nil {
 			return
 		}
-		start := s.prof.now()
 		for port := range s.inputStates {
 			s.inputStates[port] = s.input.StateForPort(port)
 		}
-		s.prof.record(&s.prof.input, start)
 	})
 	core.SetInputState(func(port uint, device uint32, index, id uint) int16 {
 		if s.input == nil || port >= uint(len(s.inputStates)) || device != DeviceJoypad {
@@ -411,8 +396,6 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		}
 	}
 
-	s.renderer.prof = s.prof
-
 	panelW, panelH := defaultWidth, defaultHeight
 	// Bezel art belongs to the handheld panel. A hotplug re-execs the launcher,
 	// so the HDMI state captured here stays valid for the whole session.
@@ -431,7 +414,6 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		Title:    title,
 		SaveDir:  cfg.SaveDir,
 		Snapshot: s.snapshot,
-		Prof:     s.prof,
 
 		SuspendAudio: s.suspendPlayback,
 		RestoreAudio: s.restorePlayback,
@@ -509,12 +491,8 @@ func (s *GameSession) coreLoop(stop <-chan struct{}) {
 
 	next := time.Now()
 	for {
-		s.prof.updates++
-		s.prof.tick()
 		s.frame.Tick()
-		s.prof.frames++
 		s.emuFrames.Add(1)
-		s.prof.report()
 
 		period := time.Duration(float64(time.Second) / s.frame.Rate())
 		if period <= 0 {
@@ -772,9 +750,6 @@ func (s *GameSession) SwapDisk(index int) error {
 
 // Update implements ebiten.Game. Emulation runs on its own goroutine, so the app loop has nothing to advance here.
 func (s *GameSession) Update() error {
-	if s.prof.enabled && s.audioBuf != nil {
-		s.prof.noteAudio(s.audioBuf.Fill())
-	}
 	s.sampleEmuFPS()
 	return nil
 }
@@ -821,8 +796,6 @@ func (s *GameSession) Draw(screen *ebiten.Image) {
 	if !presentEnabled {
 		return
 	}
-	s.prof.draws++
-	start := s.prof.now()
 	// The screen is not cleared between frames, and Present letterboxes, so
 	// the backdrop has to be painted here or stale pixels show around the game.
 	screen.Fill(color.Black)
@@ -830,7 +803,6 @@ func (s *GameSession) Draw(screen *ebiten.Image) {
 		s.renderer.Upload(frame)
 	}
 	s.renderer.Present(screen, s.aspectRatio())
-	s.prof.record(&s.prof.draw, start)
 }
 
 // Layout implements ebiten.Game.
