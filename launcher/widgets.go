@@ -17,6 +17,36 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/vector"
 )
 
+// --- Dispatcher ---
+
+// dispatcher marshals work posted by background workers onto the UI
+// goroutine: post queues fn, drain applies everything queued since the last
+// drain. The menu, the browser and the app each own one.
+type dispatcher struct {
+	ch chan func()
+}
+
+func newDispatcher() dispatcher {
+	return dispatcher{ch: make(chan func(), 16)}
+}
+
+// post schedules fn to run on the next drain.
+func (d *dispatcher) post(fn func()) {
+	d.ch <- fn
+}
+
+// drain applies the functions posted since the last call.
+func (d *dispatcher) drain() {
+	for {
+		select {
+		case fn := <-d.ch:
+			fn()
+		default:
+			return
+		}
+	}
+}
+
 // --- Pill ---
 
 // PillOptions styles one chip: a key-hint badge, an on-art tag or a keycap.

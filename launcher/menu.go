@@ -198,7 +198,7 @@ type Menu struct {
 
 	// dispatch hands results from background workers to the Update goroutine,
 	// the only writer of navigation state (page, cursor, OSK request).
-	dispatch chan func()
+	dispatch dispatcher
 
 	// Virtual keyboard overlay: the shared prompt widget owns the request and
 	// key state; a nil prompt means the keyboard is closed and the page
@@ -350,9 +350,9 @@ func NewMenu(audio *Audio, input *InputService, wifi WiFiBackend, bt BluetoothBa
 		savestates: nopSavestates{},
 		discs:      nopDiscs{},
 		pages:      newPages(),
-		dispatch:   make(chan func(), 16),
+		dispatch:   newDispatcher(),
 	}
-	m.upd = NewUpdater(m.onMain, m.setStatus, m.setBusy)
+	m.upd = NewUpdater(m.dispatch.post, m.setStatus, m.setBusy)
 	m.updDlg = dialog{Title: "System Update", Actions: []string{"Install & Reboot", "Cancel"}}
 	return m
 }
@@ -465,43 +465,28 @@ func (m *Menu) currentMask() uint32 {
 	return m.input.RawState()
 }
 
-// persistWiFiEnabled saves the power-toggle intent; the backend applies it.
-func (m *Menu) persistWiFiEnabled(on bool) {
+// persistSetting saves one settings mutation; the radio backends apply the power toggle themselves.
+func (m *Menu) persistSetting(update func(*Settings)) {
 	if m.settings == nil {
 		return
 	}
-	_ = m.settings.Update(func(s *Settings) { s.WiFiEnabled = new(on) })
+	_ = m.settings.Update(update)
+}
+
+// persistWiFiEnabled saves the power-toggle intent; the backend applies it.
+func (m *Menu) persistWiFiEnabled(on bool) {
+	m.persistSetting(func(s *Settings) { s.WiFiEnabled = new(on) })
 }
 
 // persistBluetoothEnabled saves the power-toggle intent; the backend applies it.
 func (m *Menu) persistBluetoothEnabled(on bool) {
-	if m.settings == nil {
-		return
-	}
-	_ = m.settings.Update(func(s *Settings) { s.BluetoothEnabled = new(on) })
-}
-
-// onMain schedules fn to run on the next Update. Background workers report results this way instead of mutating navigation state that Update and Draw read on the main goroutine.
-func (m *Menu) onMain(fn func()) {
-	m.dispatch <- fn
-}
-
-// runDispatched applies the results posted by background workers.
-func (m *Menu) runDispatched() {
-	for {
-		select {
-		case fn := <-m.dispatch:
-			fn()
-		default:
-			return
-		}
-	}
+	m.persistSetting(func(s *Settings) { s.BluetoothEnabled = new(on) })
 }
 
 // Update advances menu navigation, background scanning, and async actions.
 // pressed is this frame's edge-detected buttons from the app's input arbiter.
 func (m *Menu) Update(pressed uint32) MenuResult {
-	m.runDispatched()
+	m.dispatch.drain()
 	if !m.open {
 		return MenuResultNone
 	}
@@ -967,11 +952,6 @@ func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle, sa
 	drawPageDots(screen, (r.Min.X+r.Max.X)/2, r.Max.Y+12, m.slotCount(save), m.ssSlot, true)
 }
 
-// drawSaveConfirm renders the savestate confirmation dialog.
-func (m *Menu) drawSaveConfirm(screen *ebiten.Image) {
-	m.ssConfirm.draw(screen)
-}
-
 // --- Options page ---
 
 // optionsItems is the in-game Options page: the system toggles plus the two
@@ -1150,10 +1130,9 @@ func (m *Menu) updateAccounts(pressed uint32) MenuResult {
 	return MenuResultNone
 }
 
-func (m *Menu) saveScreenscraperUser(v string) {
-	if err := m.settings.Update(func(s *Settings) {
-		s.ScreenscraperUser = new(v)
-	}); err != nil {
+// saveScraperSecret stores one ScreenScraper credential and nudges the scraper.
+func (m *Menu) saveScraperSecret(set func(*Settings)) {
+	if err := m.settings.Update(set); err != nil {
 		m.setStatus("Save failed: " + err.Error())
 		return
 	}
@@ -1163,17 +1142,12 @@ func (m *Menu) saveScreenscraperUser(v string) {
 	}
 }
 
+func (m *Menu) saveScreenscraperUser(v string) {
+	m.saveScraperSecret(func(s *Settings) { s.ScreenscraperUser = new(v) })
+}
+
 func (m *Menu) saveScreenscraperPassword(v string) {
-	if err := m.settings.Update(func(s *Settings) {
-		s.ScreenscraperPassword = new(v)
-	}); err != nil {
-		m.setStatus("Save failed: " + err.Error())
-		return
-	}
-	m.setStatus("Saved")
-	if m.scraper != nil {
-		m.scraper.Nudge()
-	}
+	m.saveScraperSecret(func(s *Settings) { s.ScreenscraperPassword = new(v) })
 }
 
 // stringDeref dereferences an optional settings string for display.
@@ -1329,7 +1303,7 @@ func (m *Menu) wifiOSK(net WiFiNetwork, status string) oskRequest {
 func (m *Menu) connectWiFi(net WiFiNetwork, passphrase string) {
 	m.setStatus("")
 	go ConnectNetwork(m.wifi, net, passphrase, func() {
-		m.onMain(func() {
+		m.dispatch.post(func() {
 			m.openOSK(m.wifiOSK(net, "Wrong passphrase"))
 		})
 	})
@@ -1523,17 +1497,8 @@ func (m *Menu) updateGameSettings(pressed uint32) MenuResult {
 		return MenuResultNone
 	}
 	// A cycles forward like ◀▶; Start deliberately does not (matches the old page).
-	dir := 0
-	switch {
-	case pressed&(1<<DeviceIDJoypadLeft) != 0:
-		dir = -1
-	case pressed&(1<<DeviceIDJoypadRight) != 0, pressed&(1<<DeviceIDJoypadA) != 0:
-		dir = 1
-	}
-	if dir != 0 && len(opt.Choices) > 1 {
-		if next := cycleChoice(opt.Choices, opt.Value, dir); next != opt.Value {
-			m.setDraftOption(cur, next)
-		}
+	if next, ok := nextOptionValue(opt, pressed); ok {
+		m.setDraftOption(cur, next)
 	}
 	return MenuResultNone
 }
@@ -1626,21 +1591,12 @@ func (m *Menu) updateEffects(pressed uint32) MenuResult {
 
 	cur := page.Cursor()
 	opt := m.fxItems[cur]
-	dir := 0
-	switch {
-	case pressed&(1<<DeviceIDJoypadLeft) != 0:
-		dir = -1
-	case pressed&(1<<DeviceIDJoypadRight) != 0, pressed&(1<<DeviceIDJoypadA) != 0:
-		dir = 1
-	}
-	if dir != 0 && len(opt.Choices) > 1 {
-		if next := cycleChoice(opt.Choices, opt.Value, dir); next != opt.Value {
-			m.effects.SetOption(opt.Key, next)
-			// The row set changes with the mode (Scale Factor only exists for
-			// Native, Bezel only when art exists), so rebuild the snapshot.
-			m.fxItems = m.effects.Options()
-			page.SetItems(coreOptionItems(m.fxItems))
-		}
+	if next, ok := nextOptionValue(opt, pressed); ok {
+		m.effects.SetOption(opt.Key, next)
+		// The row set changes with the mode (Scale Factor only exists for
+		// Native, Bezel only when art exists), so rebuild the snapshot.
+		m.fxItems = m.effects.Options()
+		page.SetItems(coreOptionItems(m.fxItems))
 	}
 	return MenuResultNone
 }
@@ -1937,7 +1893,7 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		}
 
 		if m.page == menuPageMain && m.ssConfirmSlot >= 0 {
-			m.drawSaveConfirm(screen)
+			m.ssConfirm.draw(screen)
 		}
 		if m.trayOpen {
 			m.drawDiscTray(screen, w, h)
@@ -2060,13 +2016,19 @@ func (m *Menu) pagePoll(pressed uint32, items []MenuItem) (*uiPage, listEventKin
 // drawListPage renders the standard full-screen list page — shell, rows and an
 // optional centered empty state — and returns the content rect for pages that
 // draw extra chrome inside it.
+// drawEmpty paints the centered empty-state line inside the content column.
+func drawEmpty(screen *ebiten.Image, content image.Rectangle, empty string) {
+	if empty == "" {
+		return
+	}
+	drawText(screen, empty, float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
+		TextOptions{Size: textBody, Color: theme.menuTextMuted})
+}
+
 func (m *Menu) drawListPage(screen *ebiten.Image, w, h int, items []MenuItem, empty string) image.Rectangle {
 	content := m.drawScreen(screen, w, h)
 	if len(items) == 0 {
-		if empty != "" {
-			drawText(screen, empty, float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
-				TextOptions{Size: textBody, Color: theme.menuTextMuted})
-		}
+		drawEmpty(screen, content, empty)
 		return content
 	}
 	page := m.cur()
@@ -2079,8 +2041,7 @@ func (m *Menu) drawListPage(screen *ebiten.Image, w, h int, items []MenuItem, em
 func (m *Menu) drawChoicePage(screen *ebiten.Image, w, h int, items []CoreOption, shownAt time.Time, empty string) {
 	content := m.drawScreen(screen, w, h)
 	if len(items) == 0 {
-		drawText(screen, empty, float64(content.Min.X), float64(vcenterY(content.Min.Y, content.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.menuTextMuted})
+		drawEmpty(screen, content, empty)
 		return
 	}
 	help := image.Rect(content.Min.X, content.Max.Y-46, content.Max.X, content.Max.Y)
@@ -2102,6 +2063,23 @@ func (m *Menu) drawOptionHelp(screen *ebiten.Image, r image.Rectangle, items []C
 		return
 	}
 	drawAutoScrollText(screen, r, desc, time.Since(shownAt), AutoScrollOptions{Color: theme.menuTextMuted})
+}
+
+// nextOptionValue returns the choice ◀/▶/A steps opt to; ok is false when the
+// input does not cycle or the value is unchanged.
+func nextOptionValue(opt CoreOption, pressed uint32) (string, bool) {
+	dir := 0
+	switch {
+	case pressed&(1<<DeviceIDJoypadLeft) != 0:
+		dir = -1
+	case pressed&(1<<DeviceIDJoypadRight) != 0, pressed&(1<<DeviceIDJoypadA) != 0:
+		dir = 1
+	}
+	if dir == 0 || len(opt.Choices) <= 1 {
+		return "", false
+	}
+	next := cycleChoice(opt.Choices, opt.Value, dir)
+	return next, next != opt.Value
 }
 
 // cycleChoice returns the choice after (dir 1) or before (dir -1) the current value, wrapping around. A value the core did not declare maps to the first choice (dir 1) or the last one (dir -1).
