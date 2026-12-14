@@ -128,9 +128,16 @@ func newCache[K comparable, V any](max int) *cache[K, V] {
 
 func (c *cache[K, V]) get(k K) (V, bool) { v, ok := c.m[k]; return v, ok }
 
-// put stores v, clearing the table first when it is at the cap.
+// put stores v, clearing the table first when it is at the cap. Cleared
+// values that own GPU resources (ebiten images) are deallocated eagerly —
+// waiting for GC cleanup lets texture memory spike under scroll churn.
 func (c *cache[K, V]) put(k K, v V) {
 	if c.max > 0 && len(c.m) >= c.max {
+		for _, old := range c.m {
+			if d, ok := any(old).(interface{ Deallocate() }); ok {
+				d.Deallocate()
+			}
+		}
 		clear(c.m)
 	}
 	c.m[k] = v

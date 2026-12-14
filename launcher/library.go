@@ -584,6 +584,13 @@ func (l *GameLibrary) evictArtLocked(near map[string]bool) {
 	}
 	for k := range l.art {
 		if !near[k] {
+			slot := l.art[k]
+			if slot.img != nil {
+				slot.img.Deallocate()
+			}
+			if slot.logo != nil {
+				slot.logo.Deallocate()
+			}
 			delete(l.art, k)
 		}
 	}
@@ -598,6 +605,12 @@ func (l *GameLibrary) DrainArt() {
 			slot := l.art[res.key]
 			if slot != nil {
 				slot.state = artReady
+				if slot.img != nil {
+					slot.img.Deallocate()
+				}
+				if slot.logo != nil {
+					slot.logo.Deallocate()
+				}
 				if res.bg != nil {
 					slot.img = ebiten.NewImageFromImage(res.bg)
 				}
