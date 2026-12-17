@@ -359,7 +359,12 @@ func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption str
 	if r.Dx() <= 0 || r.Dy() <= 0 {
 		return
 	}
-	const radius = radiusThumb
+	// Tall cards — the carousel, the editor preview, savestate thumbs — take
+	// the softer card radius; the grid cells and row headers stay tight.
+	radius := radiusThumb
+	if r.Dy() >= 160 {
+		radius = radiusCard
+	}
 	filter := ebiten.FilterLinear
 	if nearest {
 		filter = ebiten.FilterNearest
@@ -384,13 +389,7 @@ func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption str
 		drawArtwork(dst, m.Image, r, fitCover, filter, radius, m.Logo == nil)
 	}
 	if m.Logo != nil {
-		box := r.Inset(r.Dx() / 5)
-		b := m.Logo.Bounds()
-		scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), fitContain)
-		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
-		op.GeoM.Scale(scale, scale)
-		op.GeoM.Translate(float64(box.Min.X+ox), float64(box.Min.Y+oy))
-		dst.DrawImage(m.Logo, op)
+		drawWheelLogo(dst, r, m.Logo)
 	}
 	// A wheel logo already names the game; a card without one keeps the title
 	// over the scrim so art-only and unscraped cards still read.
@@ -401,6 +400,28 @@ func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption str
 		drawScrimBadge(dst, r, caption)
 	}
 	drawFocusRing(dst, r, radius, focused)
+}
+
+// drawWheelLogo centers a scraped wheel logo in the lower band of a card. The
+// band keeps the art above it visible and leaves room for the caption, and the
+// logo is only ever scaled down so it fills the width it is given.
+func drawWheelLogo(dst *ebiten.Image, r image.Rectangle, logo *ebiten.Image) {
+	box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*55/100, r.Max.X-16, r.Max.Y-16)
+	b := logo.Bounds()
+	scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), fitContain)
+	x, y := float64(box.Min.X+ox), float64(box.Min.Y+oy)
+	// A short black offset copy under the logo gives pale and dark wheel art
+	// alike a readable edge over a busy screenshot.
+	shadow := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+	shadow.GeoM.Scale(scale, scale)
+	shadow.GeoM.Translate(x+2, y+3)
+	shadow.ColorScale.Scale(0, 0, 0, 1)
+	dst.DrawImage(logo, shadow)
+
+	op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+	op.GeoM.Scale(scale, scale)
+	op.GeoM.Translate(x, y)
+	dst.DrawImage(logo, op)
 }
 
 // drawFocusRing strokes the accent outline around the focused card.
@@ -935,7 +956,8 @@ func drawArtwork(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit im
 	dst.DrawImage(content, opts)
 }
 
-// scrimSprite fades the lower part of card artwork enough to keep text overlays readable without dimming the screenshot at the top. Cards with a wheel logo skip it: the logo sits on the bright art instead.
+// scrimSprite fades the lower half of card artwork enough to keep the wheel
+// logo and the caption readable without dimming the screenshot at the top.
 func scrimSprite() *ebiten.Image {
 	return gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 232})
 }
