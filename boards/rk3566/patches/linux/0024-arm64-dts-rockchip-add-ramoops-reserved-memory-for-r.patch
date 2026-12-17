@@ -10,6 +10,10 @@ and the CMA allocation; no-map keeps the kernel off it. console-size
 256KB captures the full console log; record-size 128KB allows six
 dmesg dump records in the remaining space.
 
+The node is added directly after the SCMI shmem reservation, so it does
+not depend on a linux,cma node being present: CMA now comes from
+CONFIG_CMA_SIZE_MBYTES in the kernel fragment rather than from the
+device tree.
 ---
  arch/arm64/boot/dts/rockchip/rk356x-base.dtsi | 8 ++++++++
  1 file changed, 8 insertions(+)
@@ -17,9 +21,11 @@ dmesg dump records in the remaining space.
 diff --git a/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi b/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
 --- a/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
 +++ b/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
-@@ -192,5 +192,12 @@
- 			linux,cma-default;
+@@ -188,6 +188,14 @@
+ 			reg = <0x0 0x0010f000 0x0 0x100>;
+ 			no-map;
  		};
++
 +		ramoops@60000000 {
 +			compatible = "ramoops";
 +			reg = <0x0 0x60000000 0x0 0x100000>;
