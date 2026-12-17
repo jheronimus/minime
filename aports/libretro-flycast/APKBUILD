@@ -33,9 +33,13 @@ build() {
 	# dispatch layer both the GL and GLES paths go through. The USE_GLES branch
 	# is what selects GLES/GLES3/HAVE_OPENGLES for the compile, and the core's
 	# own `#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)` guards accept it.
+	# USE_OPENMP matches upstream's default and ROCKNIX's build. It parallelizes
+	# exactly one thing: core/rend/TexCache.cpp's xBRZ upscaler, used only when
+	# rend.TextureUpscale is above 1. It does not touch SH4 emulation or PVR
+	# rasterization, so it cannot improve frame rate on its own.
 	CC=gcc CXX=g++ cmake -G "Unix Makefiles" -B build \
 		-DLIBRETRO=ON \
-		-DUSE_OPENMP=OFF \
+		-DUSE_OPENMP=ON \
 		-DUSE_GLES=ON \
 		-DUSE_VULKAN=OFF \
 		-DCMAKE_BUILD_TYPE=Release

@@ -635,6 +635,11 @@ func (g *hwGL) freeFramebuffer() {
 // must hold w*h*4 bytes. The rows come back bottom-up and stay that way: the
 // core negotiates bottom_left_origin, the presenter folds the flip into its
 // draw transform, and only a screenshot or thumbnail pays for real row order.
+//
+// The read is synchronous, and stays that way. A pixel-pack buffer was tried and
+// measured slower, not faster: reading into a pack buffer and mapping it a frame
+// later cost 41ms per 640x480 frame against 27ms for the direct read. Panfrost
+// resolves the pack blit synchronously, so the pipeline only added a copy.
 func (g *hwGL) readFrame(dst []byte, w, h int) bool {
 	if g.fbo == 0 || g.fboFailed || w <= 0 || h <= 0 || len(dst) < w*h*4 {
 		return false
