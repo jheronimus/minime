@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -486,3 +487,107 @@ func writeMarker(card Card, name string) error {
 	return os.WriteFile(filepath.Join(card.ConfigDir(), name),
 		[]byte(time.Now().Format(time.RFC3339)+"\n"), 0644)
 }
+
+// --- Card settings replica ---
+//
+// The launcher's config lives on the boot card; a data card keeps a mirror of
+// it. SettingsReplica owns every decision around that mirror: when to push a
+// changed config, when a data card's copy is new enough to offer for adoption,
+// and the coalescing that keeps a burst of saves from stacking up syncs. The
+// dialogs it needs are injected, so the domain stays free of UI state.
+
+// SettingsReplica reconciles the boot card's live settings with a data card's
+// mirror.
+type SettingsReplica struct {
+	cards *CardManager
+	store *SettingsStore
+
+	// Prompt asks whether to adopt the data card's copy. It blocks until the
+	// user answers, so it runs on the sync goroutine, never the frame loop.
+	Prompt func(SyncDecision) bool
+	// Status reports a sync failure to the launcher's status line.
+	Status func(string)
+	// Adopted runs after the data card's settings were applied and the store
+	// reloaded them.
+	Adopted func()
+
+	checked   bool
+	mirroring atomic.Bool
+	again     atomic.Bool
+}
+
+// NewSettingsReplica builds the replica and wires it to push after every
+// settings save.
+func NewSettingsReplica(cards *CardManager, store *SettingsStore) *SettingsReplica {
+	r := &SettingsReplica{cards: cards, store: store}
+	store.OnSaved = r.Push
+	return r
+}
+
+// Push mirrors the live settings to a mounted data card. Saves are coalesced:
+// at most one sync runs at a time, and saves landing during it mark one more
+// pass. A nil prompt means SyncSettings only mirrors, so it can never clobber
+// settings awaiting a decision.
+func (r *SettingsReplica) Push() {
+	if r == nil || r.cards == nil {
+		return
+	}
+	r.again.Store(true)
+	if !r.mirroring.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer r.mirroring.Store(false)
+		for r.again.CompareAndSwap(true, false) {
+			if data, ok := r.cards.DataCard(); ok {
+				if _, err := SyncSettings(r.cards.System(), data, nil); err != nil && r.Status != nil {
+					r.Status("Settings sync: " + err.Error())
+				}
+			}
+		}
+	}()
+}
+
+// OnCardInserted offers to adopt a data card's newer settings, once per
+// insertion. It runs the sync on its own goroutine because the prompt blocks.
+func (r *SettingsReplica) OnCardInserted() {
+	if r == nil || r.cards == nil || r.checked {
+		return
+	}
+	data, ok := r.cards.DataCard()
+	if !ok {
+		return
+	}
+	r.checked = true
+	go func() {
+		adopted, err := SyncSettings(r.cards.System(), data, r.Prompt)
+		if err != nil {
+			if r.Status != nil {
+				r.Status("Settings: " + err.Error())
+			}
+			return
+		}
+		if adopted && r.Adopted != nil {
+			r.Adopted()
+		}
+	}()
+}
+
+// Rebuild pushes the live config onto a freshly formatted data card and marks
+// the insertion as reconciled, so the mount path does not offer adoption for
+// defaults it just wrote.
+func (r *SettingsReplica) Rebuild() error {
+	if r == nil || r.cards == nil {
+		return nil
+	}
+	r.checked = true
+	data, ok := r.cards.DataCard()
+	if !ok {
+		return nil
+	}
+	_, err := SyncSettings(r.cards.System(), data, nil)
+	return err
+}
+
+// Reset lets the next insertion reconcile again.
+func (r *SettingsReplica) Reset() { r.checked = false }

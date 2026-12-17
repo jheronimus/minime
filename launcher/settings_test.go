@@ -385,3 +385,97 @@ func TestBluetoothTreeDirty(t *testing.T) {
 		t.Fatal("fresh snapshot still reported dirty")
 	}
 }
+
+// replicaFor builds a SettingsReplica over a boot card and an optional data
+// card, with the store pointed at the boot card's config.
+func replicaFor(t *testing.T, dataRoot string) (*SettingsReplica, *[]string) {
+	t.Helper()
+	boot := t.TempDir()
+	cards := &CardManager{system: Card{Root: boot}}
+	if dataRoot != "" {
+		dc := Card{Root: dataRoot, Data: true}
+		cards.data = &dc
+	}
+	store := NewSettingsStore(filepath.Join(boot, ".minime", "config", "settings.json"))
+
+	var statuses []string
+	var mu sync.Mutex
+	r := NewSettingsReplica(cards, store)
+	r.Status = func(msg string) { mu.Lock(); statuses = append(statuses, msg); mu.Unlock() }
+	return r, &statuses
+}
+
+// waitReplica blocks until the background sync has marked the data card as a
+// replica, which it does once it has finished writing the mirror.
+func waitReplica(t *testing.T, root string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if isReplica(Card{Root: root, Data: true}) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("background settings sync never completed")
+}
+
+// TestSettingsReplicaGates checks the once-per-insertion gate: a card that
+// stays mounted is reconciled once, and Reset lets the next insertion through.
+func TestSettingsReplicaGates(t *testing.T) {
+	data := t.TempDir()
+	r, _ := replicaFor(t, data)
+
+	if r.checked {
+		t.Fatal("a fresh replica should not be marked reconciled")
+	}
+	// No data card: nothing to check and the gate stays open.
+	absent, _ := replicaFor(t, "")
+	absent.OnCardInserted()
+	if absent.checked {
+		t.Fatal("an absent data card must not close the gate")
+	}
+
+	r.OnCardInserted()
+	if !r.checked {
+		t.Fatal("a present data card should close the gate")
+	}
+	// The sync runs on its own goroutine; wait for it to land before the
+	// temporary card directories are torn down.
+	waitReplica(t, data)
+	r.Reset()
+	if r.checked {
+		t.Fatal("Reset should reopen the gate")
+	}
+}
+
+// TestSettingsReplicaRebuildMarksChecked pins that formatting a card writes the
+// live config and marks the insertion reconciled: the defaults just written
+// must not then be offered back for adoption.
+func TestSettingsReplicaRebuildMarksChecked(t *testing.T) {
+	data := t.TempDir()
+	r, _ := replicaFor(t, data)
+
+	if err := r.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if !r.checked {
+		t.Fatal("Rebuild should mark the insertion reconciled")
+	}
+	if !isReplica(Card{Root: data, Data: true}) {
+		t.Fatal("Rebuild should write the replica marker onto the data card")
+	}
+}
+
+// TestSettingsReplicaNilSafe covers the paths where the domain exists but the
+// launcher never mounted a data card.
+func TestSettingsReplicaNilSafe(t *testing.T) {
+	var nilReplica *SettingsReplica
+	nilReplica.Push()
+	nilReplica.OnCardInserted()
+	if err := nilReplica.Rebuild(); err != nil {
+		t.Fatalf("Rebuild on nil replica: %v", err)
+	}
+
+	empty, _ := replicaFor(t, "")
+	empty.Push() // no data card: must not panic or block
+}

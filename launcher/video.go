@@ -195,6 +195,35 @@ type Video struct {
 	deps      VideoDeps
 	stopCh    chan struct{}
 	closeOnce sync.Once
+
+	// canvas is the 640x480 logical surface the UI is composed into before it
+	// is scaled to a TV output. Launcher-only: it lives here because the
+	// display domain owns every output decision, including this one.
+	canvas *ebiten.Image
+}
+
+// UIPresent composes the launcher UI and puts it on screen for the current
+// output. On the handheld the UI draws straight to the screen at its native
+// size; on a TV it is composed into a fixed logical canvas and scaled up, so
+// the launcher keeps its proportions while a running game stays at the core's
+// resolution behind the overlay layers.
+func (v *Video) UIPresent(screen *ebiten.Image, draw func(*ebiten.Image)) {
+	if !v.HDMI() {
+		draw(screen)
+		return
+	}
+	if v.canvas == nil {
+		v.canvas = ebiten.NewImage(defaultWidth, defaultHeight)
+	}
+	v.canvas.Clear()
+	draw(v.canvas)
+
+	scale, ox, oy := fitRect(defaultWidth, defaultHeight,
+		screen.Bounds().Dx(), screen.Bounds().Dy(), fitContain)
+	opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+	opts.GeoM.Scale(scale, scale)
+	opts.GeoM.Translate(float64(ox), float64(oy))
+	screen.DrawImage(v.canvas, opts)
 }
 
 // NewVideo probes the panel mode and HDMI presence, applies the boot-time DPMS and window layout, and starts the HDMI poll loop.
@@ -208,9 +237,13 @@ func NewVideo(deps VideoDeps) *Video {
 	return v
 }
 
-// Close stops the HDMI poll loop.
+// Close stops the HDMI poll loop and releases the TV canvas.
 func (v *Video) Close() {
 	v.closeOnce.Do(func() { close(v.stopCh) })
+	if v.canvas != nil {
+		v.canvas.Deallocate()
+		v.canvas = nil
+	}
 }
 
 // HDMI reports whether a TV/monitor is connected.
