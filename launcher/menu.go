@@ -145,6 +145,12 @@ type Menu struct {
 	wifi  WiFiBackend
 	bt    BluetoothBackend
 
+	// mask is the frame's button state, handed over by the app's input arbiter
+	// in Update. The menu never derives it from the input service: the arbiter
+	// owns edge detection and the published masks, so a second reading would
+	// be a second truth (and the key tester would disagree with navigation).
+	mask uint32
+
 	// onRestart restarts the device through the launcher's clean path (shutdown
 	// splash, card released, init unmounts it). Nil falls back to a plain reboot.
 	onRestart func()
@@ -329,15 +335,17 @@ func (nopDiscs) DiskCount() int     { return 0 }
 func (nopDiscs) CurrentDisk() int   { return 0 }
 func (nopDiscs) SwapDisk(int) error { return errNoGameBackend }
 
-// BindAccounts connects the Online accounts page to persistent settings and the background art scraper. Optional; the page is inert until bound.
-func (m *Menu) BindAccounts(settings *SettingsStore, scraper *Scraper) {
-	m.settings = settings
-	m.scraper = scraper
-}
-
-// SetSounds binds optional UI haptic sound effects to menu navigation.
-func (m *Menu) SetSounds(sfx *SoundEffects) {
-	m.sfx = sfx
+// MenuConfig carries the menu's dependencies. Audio, wifi and bt are the
+// domains its pages drive; Settings and Scraper back the Online accounts page
+// (nil leaves it inert); Sounds are optional.
+type MenuConfig struct {
+	Audio    *Audio
+	Input    *InputService
+	WiFi     WiFiBackend
+	BT       BluetoothBackend
+	Settings *SettingsStore
+	Scraper  *Scraper
+	Sounds   *SoundEffects
 }
 
 // controllersConnected reports whether an external controller is attached.
@@ -346,12 +354,15 @@ func (m *Menu) controllersConnected() bool {
 }
 
 // NewMenu constructs the unified menu controller.
-func NewMenu(audio *Audio, input *InputService, wifi WiFiBackend, bt BluetoothBackend) *Menu {
+func NewMenu(cfg MenuConfig) *Menu {
 	m := &Menu{
-		audio:      audio,
-		input:      input,
-		wifi:       wifi,
-		bt:         bt,
+		audio:      cfg.Audio,
+		input:      cfg.Input,
+		wifi:       cfg.WiFi,
+		bt:         cfg.BT,
+		settings:   cfg.Settings,
+		scraper:    cfg.Scraper,
+		sfx:        cfg.Sounds,
 		coreOpts:   nopCoreOptions{},
 		savestates: nopSavestates{},
 		discs:      nopDiscs{},
@@ -464,11 +475,9 @@ func (m *Menu) backToParent() {
 	m.setStatus("")
 }
 
+// currentMask returns the button state the arbiter handed to Update this frame: the same mask navigation and page dispatch see, so the key tester reports exactly the buttons the menu acts on.
 func (m *Menu) currentMask() uint32 {
-	if m.input == nil {
-		return 0
-	}
-	return m.input.RawState()
+	return m.mask
 }
 
 // persistSetting saves one settings mutation; the radio backends apply the power toggle themselves.
@@ -493,6 +502,7 @@ func (m *Menu) persistBluetoothEnabled(on bool) {
 // pressed is this frame's edge-detected buttons from the app's input arbiter.
 func (m *Menu) Update(pressed uint32) MenuResult {
 	m.dispatch.drain()
+	m.mask = pressed
 	if !m.open {
 		return MenuResultNone
 	}

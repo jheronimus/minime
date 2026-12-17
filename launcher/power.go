@@ -56,6 +56,9 @@ type Power struct {
 
 	// batteryWarned logs the gauge/voltage mismatch once.
 	batteryWarned bool
+	// version counts published battery states, so the status tray can redraw
+	// when the gauge moves without the app diffing what it renders.
+	version atomic.Uint64
 	// lowBatteryAt holds the unix-nano deadline of the active low-battery
 	// power-off: nonzero from the moment the notice shows until the power-off
 	// request fires. The frame loop gates on it so nothing overwrites the
@@ -101,6 +104,9 @@ func (p *Power) Battery() BatteryState {
 	defer p.mu.RUnlock()
 	return p.battery
 }
+
+// Version reports how many battery states the poll loop has published.
+func (p *Power) Version() uint64 { return p.version.Load() }
 
 // ShuttingDown reports that the low-battery power-off is counting down and the frame loop should hold still until it fires.
 func (p *Power) ShuttingDown() bool {
@@ -287,6 +293,7 @@ func (p *Power) probeBattery() {
 	p.mu.Lock()
 	p.battery.Percent = capacity
 	p.battery.Charging = charging
+	p.version.Add(1)
 	p.mu.Unlock()
 }
 

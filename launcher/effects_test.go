@@ -109,12 +109,12 @@ func TestEffectsOptionsRows(t *testing.T) {
 
 func TestMenuEffectsPage(t *testing.T) {
 	e := NewEffects(nil, "gba", 640, 480, true)
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 	m.SetEffects(e)
 	m.Open(true, "Test")
 
 	// Without a session bound, Effects must not enter the page.
-	plain := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	plain := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 	plain.Open(true, "Test")
 	plain.cur().cursor = 3 // Options
 	plain.updateMain(1 << DeviceIDJoypadA)

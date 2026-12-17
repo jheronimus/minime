@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -12,8 +13,9 @@ import (
 // Bluetooth state so menu, scraper and link tests never need a D-Bus daemon.
 
 type stubWiFi struct {
-	mu    sync.RWMutex
-	state WiFiState
+	mu      sync.RWMutex
+	state   WiFiState
+	version atomic.Uint64
 }
 
 func newStubWiFi() *stubWiFi {
@@ -43,6 +45,8 @@ func (s *stubWiFi) State() WiFiState {
 	out.Networks = slices.Clone(s.state.Networks)
 	return out
 }
+
+func (s *stubWiFi) Version() uint64 { return s.version.Load() }
 
 func (s *stubWiFi) SetPowered(on bool) error {
 	s.mu.Lock()
@@ -111,8 +115,9 @@ func (s *stubWiFi) ForgetNetwork(path dbus.ObjectPath) error {
 func (s *stubWiFi) Close() error { return nil }
 
 type stubBluetooth struct {
-	mu    sync.RWMutex
-	state BluetoothState
+	mu      sync.RWMutex
+	state   BluetoothState
+	version atomic.Uint64
 }
 
 func newStubBluetooth() *stubBluetooth {
@@ -141,6 +146,8 @@ func (s *stubBluetooth) State() BluetoothState {
 	out.Devices = slices.Clone(s.state.Devices)
 	return out
 }
+
+func (s *stubBluetooth) Version() uint64 { return s.version.Load() }
 
 func (s *stubBluetooth) SetPowered(on bool) error {
 	s.mu.Lock()

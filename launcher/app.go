@@ -62,8 +62,9 @@ type app struct {
 	firstFrameLogged        bool
 	launcherFirstDrawLogged bool
 
-	// frameWillPresent tells the browser whether this frame is worth
-	// presenting, so an idle launcher skips the canvas blit and buffer swap.
+	// frameWillPresent reports whether this frame changed anything worth a
+	// buffer swap. An idle launcher writes nothing and the engine skips the
+	// page flip.
 	frameWillPresent bool
 
 	// uiCanvas is the 640x480 logical launcher/menu surface blitted over the
@@ -77,10 +78,12 @@ type app struct {
 	// lastChromeStatus is the status bar content from the previous frame; the
 	// tray only forces a presented frame when this value actually changes.
 	lastChromeStatus StatusBar
+	// chromeVer is the sum of the domains' publish counters as of the last
+	// presented frame; a different sum means the tray has something new.
+	chromeVer uint64
 	// overlaysActive tracks whether the previous frame presented with an
 	// overlay up, so the frame that clears it still gets presented.
 	overlaysActive bool
-
 	// stop is cancelled when the service asks the process to shut down.
 	stop context.Context
 
@@ -165,7 +168,7 @@ func (a *app) drawBase(dst *ebiten.Image) bool {
 		a.session.Draw(dst)
 		painted = true
 	} else if a.browser != nil {
-		painted = a.browser.Draw(dst, a.frameWillPresent)
+		painted = a.browser.Draw(dst)
 	}
 	// The pause shortcut freezes the game under a small label; the menu has
 	// its own paused card, so only draw this while no overlay is open.
@@ -273,17 +276,27 @@ func (a *app) initServices() {
 	audioSvc.Watch()
 	a.cards.Watch()
 
-	browser := NewBrowser(a.cards.RomDirs()[0])
-	browser.SetRoots(a.cards.RomDirs())
-	browser.SetSounds(sfx)
-	browser.SetSettings(a.settings)
+	browser := NewBrowser(BrowserConfig{
+		Roots:    a.cards.RomDirs(),
+		Sounds:   sfx,
+		Settings: a.settings,
+	})
 	scraper := NewScraper(a.settings, wifi, a.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
-	browser.SetScraper(scraper)
+	browser.scraper = scraper
+	if browser.lib != nil {
+		browser.lib.SetScraper(scraper)
+	}
 
-	menu := NewMenu(audioSvc, input, wifi, bt)
+	menu := NewMenu(MenuConfig{
+		Audio:    audioSvc,
+		Input:    input,
+		WiFi:     wifi,
+		BT:       bt,
+		Settings: a.settings,
+		Scraper:  scraper,
+		Sounds:   sfx,
+	})
 	menu.onRestart = a.requestRestart
-	menu.BindAccounts(a.settings, scraper)
-	menu.SetSounds(sfx)
 
 	a.input = input
 	a.audio = audioSvc
@@ -496,7 +509,7 @@ func (a *app) closeSession() {
 	// through the handoff need no reseed: the input arbiter polls every frame,
 	// so they never register as fresh presses.
 	if a.browser != nil {
-		a.browser.Invalidate()
+		a.browser.invalidate()
 	}
 	ebiten.SetTPS(60)
 }
@@ -811,23 +824,18 @@ func (a *app) draw(screen *ebiten.Image) {
 	}
 
 	// Decide before drawing whether this frame is worth presenting. Ebiten
-	// clears the game screen every frame, so a presented frame must repaint
-	// everything; when nothing changed we write nothing at all and the engine
-	// skips the buffer swap, the page flip and the render-thread wake-up.
+	// keeps the last presented frame when nothing is drawn, so an idle frame
+	// writes nothing and the engine skips the buffer swap, the page flip and
+	// the render-thread wake-up. A frame presents when an overlay is up or was
+	// just dismissed (the frozen frame still shows it), when a chrome value
+	// moved, or when a screenshot asked for the composited frame.
 	menuOpen := a.menu != nil && a.menu.IsOpen()
 	overlayActive := menuOpen || a.dialog != nil || a.showFPS || a.osd.visible() ||
 		(a.paused && !menuOpen)
-	// The frame an overlay deactivates on still has to present, or the frozen
-	// frame would keep showing it.
 	clearing := a.overlaysActive && !overlayActive
 	a.overlaysActive = overlayActive
-	chromeChanged := false
-	if a.session == nil || menuOpen {
-		status := a.chromeStatus()
-		chromeChanged = status != a.lastChromeStatus
-		a.lastChromeStatus = status
-	}
-	a.frameWillPresent = overlayActive || clearing || chromeChanged || a.screenshotRequested
+	a.frameWillPresent = overlayActive || clearing || a.chromeChanged(menuOpen) ||
+		a.screenshotRequested
 
 	if a.video.HDMI() {
 		a.drawHDMI(screen)
@@ -835,6 +843,21 @@ func (a *app) draw(screen *ebiten.Image) {
 	}
 
 	a.drawSurfaces(screen)
+}
+
+// chromeChanged reports whether any value the status tray shows has moved
+// since the last frame, and consumes the change so the next frame is cheap.
+// The domains count their own publishes, so the tray never has to be diffed
+// against the state it renders, and each domain decides when its state is new.
+func (a *app) chromeChanged(menuOpen bool) bool {
+	if a.session != nil && !menuOpen {
+		return false
+	}
+	version := a.wifi.Version() + a.bt.Version() + a.power.Version()
+	changed := version != a.chromeVer || time.Now().Format("15:04") != a.lastChromeStatus.Time
+	a.chromeVer = version
+	a.lastChromeStatus.Time = time.Now().Format("15:04")
+	return changed
 }
 
 // drawHDMI presents the UI through a 640x480 logical canvas scaled to the TV output. Gameplay frames go straight to the screen so cores keep their native resolution; the canvas then only carries the overlay layers.

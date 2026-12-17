@@ -198,7 +198,7 @@ func TestCheckUpdateWithMockServer(t *testing.T) {
 }
 
 func TestMenuUpdateProgressScreen(t *testing.T) {
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 	m.Open(false, "")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

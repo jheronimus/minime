@@ -102,7 +102,7 @@ func TestBrowserFileWatch(t *testing.T) {
 	}
 	roms := filepath.Join(root, "roms")
 
-	b := NewBrowser(roms)
+	b := NewBrowser(BrowserConfig{Root: roms})
 	defer func() {
 		_ = b.Close()
 	}()
@@ -136,7 +136,7 @@ func TestBrowserFocusesLastGame(t *testing.T) {
 	setLast := func(g *LastGame) {
 		_ = settings.Update(func(s *Settings) { s.LastGame = g })
 	}
-	b := NewBrowser(roms)
+	b := NewBrowser(BrowserConfig{Root: roms})
 	defer func() { _ = b.Close() }()
 	focusedTitle := func() string {
 		b.mu.RLock()
@@ -177,7 +177,7 @@ func TestBrowserUpdatePressedInput(t *testing.T) {
 	t.Cleanup(func() { coreDir = oldCoreDir })
 	mustWriteFile(t, filepath.Join(core, "mgba_libretro.so"), "")
 
-	b := NewBrowser(filepath.Join(root, "roms"))
+	b := NewBrowser(BrowserConfig{Root: filepath.Join(root, "roms")})
 	b.refreshGames()
 	if len(b.games) != 1 {
 		t.Fatalf("games = %+v", b.games)
