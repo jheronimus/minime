@@ -84,6 +84,10 @@ type GameSession struct {
 	hwFrames int
 	flipY    bool
 
+	// prof measures the emulation frame when MINIME_PROFILE is set, splitting
+	// the core's own work from the frontend readback. It is inert otherwise.
+	prof *frameProfiler
+
 	// inputStates are latched once per core frame by the core's input poll so
 	// button queries are a shift instead of a device scan. Index is the
 	// libretro player port (built-in pad 0, external pads 1-3).
@@ -210,6 +214,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		settings:         cfg.Settings,
 		coreOptions:      make(map[string]string),
 		persistedOptions: persistedCoreOptions(cfg.Settings, cfg.RomsDir, cfg.System, displayTitle, coreID),
+		prof:             newFrameProfiler(),
 	}
 
 	pixelFormat := PixelFormat0RGB1555
@@ -484,9 +489,13 @@ func (s *GameSession) hwFrame(width, height int) {
 	if s.hw == nil || width <= 0 || height <= 0 {
 		return
 	}
+	start := s.prof.now()
 	buf := s.frames.begin(width, height)
 	if !s.hw.readFrame(buf, width, height) {
 		return
+	}
+	if s.prof != nil {
+		s.prof.record(&s.prof.readback, start)
 	}
 	if s.hwFrames == 0 {
 		fmt.Fprintf(os.Stderr, "hwgl: first frame %dx%d\n", width, height)
@@ -553,7 +562,14 @@ func (s *GameSession) coreLoop(stop <-chan struct{}) {
 
 	next := time.Now()
 	for {
+		// tick spans retro_run and the readback our video callback does inside
+		// it, so core = tick - readback is the core's own CPU cost.
+		tickStart := s.prof.now()
 		s.Tick()
+		if s.prof != nil {
+			s.prof.record(&s.prof.tick, tickStart)
+			s.prof.frame()
+		}
 		s.emuFrames.Add(1)
 
 		period := time.Duration(float64(time.Second) / s.Rate())

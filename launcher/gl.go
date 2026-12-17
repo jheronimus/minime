@@ -84,6 +84,11 @@ type eglAPI struct {
 	destroySurface     func(display, surface uintptr) bool
 	destroyContext     func(display, context uintptr) bool
 	getCurrentContext  func() uintptr
+
+	// dmabuf import, for the linear render target
+	createImage        func(display, context, target uintptr, buffer uintptr, attribs unsafe.Pointer) uintptr
+	destroyImage       func(display, image uintptr) bool
+	imageTargetTexture func(target uintptr, image uintptr)
 }
 
 var (
@@ -115,6 +120,30 @@ func loadEGL() (*eglAPI, error) {
 				}
 			}
 			return 0, fmt.Errorf("missing EGL symbol %v", names)
+		}
+		// extAddr resolves an extension entry point the way EGL defines it:
+		// through eglGetProcAddress first, since GL-side extensions such as
+		// glEGLImageTargetTexture2DOES are exported by neither library, then
+		// through dlsym on both libEGL and libGLESv2 for drivers that only
+		// expose them as plain symbols.
+		var getProc func(name *byte) uintptr
+		if a, err := addr("eglGetProcAddress"); err == nil {
+			purego.RegisterFunc(&getProc, a)
+		}
+		extAddr := func(names ...string) (uintptr, error) {
+			for _, name := range names {
+				if getProc != nil {
+					if p := getProc(cString(name)); p != 0 {
+						return p, nil
+					}
+				}
+				for _, h := range []uintptr{lib, gles} {
+					if a, err := purego.Dlsym(h, name); err == nil {
+						return a, nil
+					}
+				}
+			}
+			return 0, fmt.Errorf("missing extension symbol %v", names)
 		}
 		bind := func(target any, names ...string) error {
 			a, err := addr(names...)
@@ -151,6 +180,25 @@ func loadEGL() (*eglAPI, error) {
 				return
 			}
 		}
+
+		// The dmabuf path is optional: a driver without the extensions keeps
+		// the tiled framebuffer and the slow readback rather than failing to
+		// start a hardware-rendering core. All three must resolve for it to be
+		// usable, so a partial set is treated as absent.
+		if a, err := extAddr("eglCreateImageKHR", "eglCreateImage"); err == nil {
+			purego.RegisterFunc(&api.createImage, a)
+		}
+		if a, err := extAddr("eglDestroyImageKHR", "eglDestroyImage"); err == nil {
+			purego.RegisterFunc(&api.destroyImage, a)
+		}
+		if a, err := extAddr("glEGLImageTargetTexture2DOES"); err == nil {
+			purego.RegisterFunc(&api.imageTargetTexture, a)
+		}
+		if api.createImage == nil || api.destroyImage == nil || api.imageTargetTexture == nil {
+			fmt.Fprintf(os.Stderr, "hwgl: dmabuf import incomplete: create=%v destroy=%v texture=%v\n",
+				api.createImage != nil, api.destroyImage != nil, api.imageTargetTexture != nil)
+		}
+
 		egl = api
 	})
 	return egl, eglErr
@@ -202,6 +250,11 @@ type hwGL struct {
 	hasDepth     bool
 	hasStencil   bool
 	fboFailed    bool
+
+	// linear is the render target's storage when the driver accepted a
+	// linear dma-buf; nil means the FBO uses a driver-chosen (tiled) texture
+	// and readback pays the CPU untiling cost.
+	linear *linearTarget
 
 	coreReset   func()
 	coreDestroy func()
@@ -484,14 +537,25 @@ func (g *hwGL) ensureFramebuffer() {
 
 	gl := &g.gl
 
+	// Prefer a linear colour attachment: it turns the per-frame readback from
+	// a CPU untiling pass (~74ms at 640x480) into a plain copy. See
+	// gl_linear.go. The tiled texture below stays as the fallback.
 	var tex uint32
-	gl.genTextures(1, &tex)
-	gl.bindTexture(glTexture2D, tex)
-	gl.texImage2D(glTexture2D, 0, glRgba8, int32(w), int32(h), 0, glRgba, glUnsignedByte, nil)
-	gl.texParameteri(glTexture2D, glTextureMinFilter, glLinear)
-	gl.texParameteri(glTexture2D, glTextureMagFilter, glLinear)
-	gl.texParameteri(glTexture2D, glTextureWrapS, glClampToEdge)
-	gl.texParameteri(glTexture2D, glTextureWrapT, glClampToEdge)
+	if target, err := g.newLinearTarget(w, h); err == nil {
+		g.linear = target
+		tex = target.tex
+	} else {
+		if _, forced := os.LookupEnv("MINIME_TILED_FBO"); !forced {
+			fmt.Fprintf(os.Stderr, "hwgl: linear target unavailable, using tiled: %v\n", err)
+		}
+		gl.genTextures(1, &tex)
+		gl.bindTexture(glTexture2D, tex)
+		gl.texImage2D(glTexture2D, 0, glRgba8, int32(w), int32(h), 0, glRgba, glUnsignedByte, nil)
+		gl.texParameteri(glTexture2D, glTextureMinFilter, glLinear)
+		gl.texParameteri(glTexture2D, glTextureMagFilter, glLinear)
+		gl.texParameteri(glTexture2D, glTextureWrapS, glClampToEdge)
+		gl.texParameteri(glTexture2D, glTextureWrapT, glClampToEdge)
+	}
 
 	// Depth and stencil share one packed renderbuffer when both are requested,
 	// matching the libretro contract ("a packed 24/8 buffer will be added").
@@ -545,6 +609,12 @@ func (g *hwGL) freeFramebuffer() {
 	if g.fbo != 0 {
 		gl.deleteFramebuffers(1, &g.fbo)
 		g.fbo = 0
+	}
+	// The linear target owns its texture, so it is released whole.
+	if g.linear != nil {
+		g.linear.release(g)
+		g.linear = nil
+		g.tex = 0
 	}
 	if g.tex != 0 {
 		gl.deleteTextures(1, &g.tex)
