@@ -1863,6 +1863,8 @@ func (m *Menu) pageExtra() func(dst *ebiten.Image, r image.Rectangle) {
 // pageItems returns the rows and the empty-state line for the page on screen.
 func (m *Menu) pageItems() ([]MenuItem, string) {
 	switch m.page {
+	case menuPageMain:
+		return m.mainItems(), ""
 	case menuPageOptions:
 		return m.optionsItems(), ""
 	case menuPageWiFi:

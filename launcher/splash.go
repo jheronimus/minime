@@ -86,6 +86,9 @@ const (
 	drmModeTypePreferred  = 1 << 3
 )
 
+// The drmMode* structs mirror the kernel's DRM uAPI layouts: fields this
+// code does not read or write are still required because the kernel copies
+// or reads the struct at fixed offsets.
 type drmModeCardRes struct {
 	fbIDPtr         uint64
 	crtcIDPtr       uint64
@@ -101,6 +104,8 @@ type drmModeCardRes struct {
 	maxHeight       uint32
 }
 
+// drmModeModeInfo is drm_mode_modeinfo: the kernel copies the whole 64-byte
+// struct per mode, so every field must be present.
 type drmModeModeInfo struct {
 	clock      uint32
 	hdisplay   uint16
@@ -119,6 +124,8 @@ type drmModeModeInfo struct {
 	name       [32]byte
 }
 
+// drmModeGetConnector is drm_mode_get_connector; the kernel fills the whole
+// struct, including fields this path ignores.
 type drmModeGetConnector struct {
 	encodersPtr   uint64
 	modesPtr      uint64
@@ -138,6 +145,7 @@ type drmModeGetConnector struct {
 	pad           uint32
 }
 
+// drmModeGetEncoder is drm_mode_get_encoder; same full-struct copy-out rule.
 type drmModeGetEncoder struct {
 	encoderID      uint32
 	encoderType    uint32
@@ -146,6 +154,8 @@ type drmModeGetEncoder struct {
 	possibleClones uint32
 }
 
+// drmModeCrtc is drm_mode_crtc; x/y/gammaSize sit before mode in the kernel
+// layout and must stay to keep mode at the right offset.
 type drmModeCrtc struct {
 	setConnectorsPtr uint64
 	countConnectors  uint32
@@ -168,6 +178,8 @@ type drmModeFBCmd struct {
 	handle uint32
 }
 
+// drmModeCreateDumb is drm_mode_create_dumb; flags precedes handle, so it
+// cannot be dropped without shifting the fields the kernel reads.
 type drmModeCreateDumb struct {
 	height uint32
 	width  uint32
