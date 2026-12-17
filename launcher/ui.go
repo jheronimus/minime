@@ -2269,7 +2269,10 @@ func drawProgressNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
 	}
 	frac = max(0, min(1, frac))
 	pct := fmt.Sprintf("%d%%", int(frac*100))
-	pillW := 14 + iconSize + 10 + barW + 12 + int(textWidth(pct, textSmall, weightRegular)) + 16
+	// The readout is sized for the widest it can get, not for the digits it
+	// happens to show, so the pill does not jump while the user holds the key.
+	pctW := int(textWidth("100%", textSmall, weightRegular))
+	pillW := 14 + iconSize + 10 + barW + 12 + pctW + 16
 	x, y := noticeOrigin(w, h, pillW, pillH, o.Placement)
 
 	drawSurface(screen, image.Rect(x, y, x+pillW, y+pillH), SurfaceOptions{Radius: radiusPill, Fill: theme.surface})
