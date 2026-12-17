@@ -588,10 +588,6 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool, thumbW, thumbH in
 	return b.lib.ArtFor(g, near, thumbW, thumbH)
 }
 
-// Version counts published launcher states. The app compares it across
-// frames to decide whether the frame is worth presenting.
-func (b *Browser) Version() uint64 { return b.version.Load() }
-
 // invalidate marks the retained canvas stale so the next Draw re-renders it.
 func (b *Browser) invalidate() { b.version.Add(1) }
 

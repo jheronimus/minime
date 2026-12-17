@@ -51,14 +51,10 @@ type app struct {
 
 	// Second-card handling: the slot is polled while the launcher is idle and
 	// any prompt waits until no game is running.
-	cards        *CardManager
-	dialog       *dialog
-	cardPrompted bool
-	// settingsChecked gates the once-per-insertion replica reconcile;
-	// settingsSyncActive/settingsSyncAgain coalesce on-save mirror pushes.
-	settingsChecked         bool
-	settingsSyncActive      atomic.Bool
-	settingsSyncAgain       atomic.Bool
+	cards                   *CardManager
+	replica                 *SettingsReplica
+	dialog                  *dialog
+	cardPrompted            bool
 	firstFrameLogged        bool
 	launcherFirstDrawLogged bool
 
@@ -67,20 +63,16 @@ type app struct {
 	// page flip.
 	frameWillPresent bool
 
-	// uiCanvas is the 640x480 logical launcher/menu surface blitted over the
-	// HDMI frame so the whole UI scales with the TV output.
-	uiCanvas *ebiten.Image
-
 	// paused reports whether the pause shortcut froze the session (the menu's
 	// pause is separate).
 	paused bool
 
-	// lastChromeStatus is the status bar content from the previous frame; the
-	// tray only forces a presented frame when this value actually changes.
-	lastChromeStatus StatusBar
-	// chromeVer is the sum of the domains' publish counters as of the last
-	// presented frame; a different sum means the tray has something new.
-	chromeVer uint64
+	// chrome is this frame's status bar content, resolved once in draw so the
+	// present decision and the painting share a single read; chromeShown is
+	// what is currently on screen. The tray forces a presented frame when the
+	// two differ, which is the only thing that ever changes there.
+	chrome      StatusBar
+	chromeShown StatusBar
 	// overlaysActive tracks whether the previous frame presented with an
 	// overlay up, so the frame that clears it still gets presented.
 	overlaysActive bool
@@ -128,6 +120,12 @@ func newApp(stop context.Context, cards *CardManager, settings *SettingsStore, a
 		ready:     make(chan struct{}),
 		dispatch:  newDispatcher(),
 	}
+	// The replica owns when the data card's settings mirror is pushed or
+	// adopted; the app only supplies the dialogs and status line it needs.
+	a.replica = NewSettingsReplica(cards, settings)
+	a.replica.Prompt = a.promptSettingsSync
+	a.replica.Status = func(msg string) { a.dispatch.post(func() { a.browser.SetStatus(msg) }) }
+	a.replica.Adopted = func() { a.dispatch.post(a.confirmSettingsAdoption) }
 	// The video domain probes the panel and HDMI and applies the boot-time
 	// window layout before the loop starts.
 	a.video = NewVideo(VideoDeps{
@@ -194,7 +192,8 @@ func (a *app) drawChromeSurface(dst *ebiten.Image, painted bool) {
 	// idle frame the base is untouched, so redrawing the tray would blend
 	// its antialiased edges over the copy already on screen.
 	if (a.session == nil && painted) || menuOpen {
-		drawStatusBar(dst, dst.Bounds().Dx(), a.chromeStatus())
+		drawStatusBar(dst, dst.Bounds().Dx(), a.chrome)
+		a.chromeShown = a.chrome
 	}
 	if a.showFPS {
 		fps := ebiten.ActualFPS()
@@ -231,8 +230,6 @@ func (a *app) drawSurfaces(dst *ebiten.Image) {
 
 // initServices builds every launcher service and publishes it to the app. It runs off the main goroutine, so the splash owns the screen while this work and Ebiten's own initialization proceed in parallel.
 func (a *app) initServices() {
-	a.settings.OnSaved = a.requestSettingsMirror
-
 	audioSvc, sfx, err := a.audioBoot.wait()
 	if err != nil {
 		fatal(err)
@@ -272,7 +269,7 @@ func (a *app) initServices() {
 			switch state {
 			case dataCardMounted:
 				// A card can carry newer settings; reconcile once per insertion.
-				a.checkSettingsReplica()
+				a.replica.OnCardInserted()
 			case dataCardNeedsFormat:
 				if !a.cardPrompted {
 					a.raiseFormatPrompt()
@@ -821,6 +818,7 @@ func (a *app) draw(screen *ebiten.Image) {
 	// moved, or when a screenshot asked for the composited frame.
 	// A running game presents every frame: its frames arrive on the core's own
 	// clock and must be composited whatever the launcher chrome is doing.
+	a.chrome = a.chromeStatus()
 	if a.session != nil {
 		a.frameWillPresent = true
 	} else {
@@ -829,61 +827,23 @@ func (a *app) draw(screen *ebiten.Image) {
 			(a.paused && !menuOpen)
 		clearing := a.overlaysActive && !overlayActive
 		a.overlaysActive = overlayActive
-		a.frameWillPresent = overlayActive || clearing || a.chromeChanged(menuOpen) ||
+		a.frameWillPresent = overlayActive || clearing || a.chrome != a.chromeShown ||
 			a.screenshotRequested
 	}
 
-	if a.video.HDMI() {
-		a.drawHDMI(screen)
-		return
-	}
-
-	if a.video.HDMI() {
-		a.drawHDMI(screen)
-		return
-	}
-
-	a.drawSurfaces(screen)
-}
-
-// chromeChanged reports whether any value the status tray shows has moved
-// since the last frame, and consumes the change so the next frame is cheap.
-// The domains count their own publishes, so the tray never has to be diffed
-// against the state it renders, and each domain decides when its state is new.
-func (a *app) chromeChanged(menuOpen bool) bool {
-	if a.session != nil && !menuOpen {
-		return false
-	}
-	version := a.wifi.Version() + a.bt.Version() + a.power.Version()
-	changed := version != a.chromeVer || time.Now().Format("15:04") != a.lastChromeStatus.Time
-	a.chromeVer = version
-	a.lastChromeStatus.Time = time.Now().Format("15:04")
-	return changed
-}
-
-// drawHDMI presents the UI through a 640x480 logical canvas scaled to the TV output. Gameplay frames go straight to the screen so cores keep their native resolution; the canvas then only carries the overlay layers.
-func (a *app) drawHDMI(screen *ebiten.Image) {
-	if a.uiCanvas == nil {
-		a.uiCanvas = ebiten.NewImage(defaultWidth, defaultHeight)
-	}
-	a.frameWillPresent = true
-	if a.session != nil {
+	// A running game on a TV output draws itself at native resolution and
+	// the launcher contributes only its overlay layers.
+	if a.session != nil && a.video.HDMI() {
 		a.session.Draw(screen)
-		a.uiCanvas.Clear()
-		a.drawMenuSurface(a.uiCanvas)
-		a.drawChromeSurface(a.uiCanvas, true)
-		a.drawDialogSurface(a.uiCanvas)
-		a.osd.draw(a.uiCanvas)
-	} else {
-		a.drawSurfaces(a.uiCanvas)
+		a.video.UIPresent(screen, func(dst *ebiten.Image) {
+			a.drawMenuSurface(dst)
+			a.drawChromeSurface(dst, true)
+			a.drawDialogSurface(dst)
+			a.osd.draw(dst)
+		})
+		return
 	}
-
-	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
-	scale, ox, oy := fitRect(defaultWidth, defaultHeight, w, h, fitContain)
-	opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
-	opts.GeoM.Scale(scale, scale)
-	opts.GeoM.Translate(float64(ox), float64(oy))
-	screen.DrawImage(a.uiCanvas, opts)
+	a.video.UIPresent(screen, a.drawSurfaces)
 }
 
 // updateDialog routes one input poll through the open dialog, plays the matching interface sound and runs its answer when it closes. pressed is edge-only: the arbiter gives dialog owners no auto-repeat.
@@ -964,61 +924,15 @@ func (a *app) raiseFormatPrompt() {
 			return
 		}
 		a.browser.SetRoots(a.cards.RomDirs())
-		if data, ok := a.cards.DataCard(); ok {
-			if _, err := SyncSettings(a.cards.System(), data, nil); err != nil {
-				a.browser.SetStatus("Settings: " + err.Error())
-			}
+		if err := a.replica.Rebuild(); err != nil {
+			a.browser.SetStatus("Settings: " + err.Error())
 		}
-		a.settingsChecked = true
 		a.browser.SetStatus("TF2 ready")
 	}
 }
 
-// requestSettingsMirror pushes the live config to a mounted TF2 replica after
-// a settings save. SyncSettings with a nil prompt only mirrors when the
-// replica is not newer, so it can never clobber settings awaiting a decision.
-// Saves are coalesced: at most one sync runs at a time, and saves landing
-// during it mark one more pass.
-func (a *app) requestSettingsMirror() {
-	a.settingsSyncAgain.Store(true)
-	if !a.settingsSyncActive.CompareAndSwap(false, true) {
-		return
-	}
-	go func() {
-		defer a.settingsSyncActive.Store(false)
-		for a.settingsSyncAgain.CompareAndSwap(true, false) {
-			if data, ok := a.cards.DataCard(); ok {
-				if _, err := SyncSettings(a.cards.System(), data, nil); err != nil && a.browser != nil {
-					a.dispatch.post(func() { a.browser.SetStatus("Settings sync: " + err.Error()) })
-				}
-			}
-		}
-	}()
-}
-
-// checkSettingsReplica reconciles the TF1 card's live settings with the TF2 card's mirror. It runs once per card change, on its own goroutine: the adoption prompt blocks until the user has answered.
-func (a *app) checkSettingsReplica() {
-	if a.settingsChecked {
-		return
-	}
-	data, ok := a.cards.DataCard()
-	if !ok {
-		return
-	}
-	a.settingsChecked = true
-	go func() {
-		adopted, err := SyncSettings(a.cards.System(), data, a.promptSettingsSync)
-		if err != nil {
-			a.dispatch.post(func() { a.browser.SetStatus("Settings: " + err.Error()) })
-			return
-		}
-		if adopted {
-			a.dispatch.post(a.confirmSettingsAdoption)
-		}
-	}()
-}
-
-// promptSettingsSync asks whether to adopt the data card's settings. It blocks until the user has answered, so it runs on the sync goroutine.
+// promptSettingsSync asks whether to adopt the data card's settings. It blocks
+// until the user has answered, so it runs on the replica's sync goroutine.
 func (a *app) promptSettingsSync(d SyncDecision) bool {
 	answer := make(chan int, 1)
 	a.dispatch.post(func() {
@@ -1030,7 +944,9 @@ func (a *app) promptSettingsSync(d SyncDecision) bool {
 	return <-answer == 0
 }
 
-// confirmSettingsAdoption offers a reboot after the TF2 card's settings were applied: they only take effect on a fresh boot, and the store reloads the adopted file so a pre-reboot save cannot write the stale copy back.
+// confirmSettingsAdoption offers a reboot after the TF2 card's settings were
+// applied: they only take effect on a fresh boot, and the store reloads the
+// adopted file so a pre-reboot save cannot write the stale copy back.
 func (a *app) confirmSettingsAdoption() {
 	_ = a.settings.Reload()
 	a.dialog = &dialog{}
@@ -1051,5 +967,5 @@ func (a *app) applyCardChange() {
 		a.browser.SetRoots(a.cards.RomDirs())
 	}
 	a.cardPrompted = false
-	a.settingsChecked = false
+	a.replica.Reset()
 }

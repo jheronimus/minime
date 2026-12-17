@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -47,9 +46,6 @@ var ErrPassphraseRequired = errors.New("passphrase required")
 // WiFiBackend abstracts iwd over D-Bus.
 type WiFiBackend interface {
 	State() WiFiState
-	// Version counts published states. The status tray redraws when it moves,
-	// so the app never has to diff the state it renders.
-	Version() uint64
 	SetPowered(on bool) error
 	SetPoweredAsync(on bool)
 	Scan() error
@@ -149,15 +145,11 @@ type iwdOrderedNetwork struct {
 }
 
 type iwdClient struct {
-	mu       sync.RWMutex
-	conn     *dbus.Conn
-	devPath  dbus.ObjectPath
-	state    WiFiState
-	lastScan time.Time
-	// version counts published states: the app compares it across frames to
-	// know whether the status tray changed. Bumped under mu by the refresh.
-	version atomic.Uint64
-
+	mu          sync.RWMutex
+	conn        *dbus.Conn
+	devPath     dbus.ObjectPath
+	state       WiFiState
+	lastScan    time.Time
 	passMu      sync.Mutex
 	passphrases map[dbus.ObjectPath]string
 	askedPass   map[dbus.ObjectPath]bool
@@ -224,9 +216,6 @@ func (c *iwdClient) State() WiFiState {
 	out.Networks = slices.Clone(c.state.Networks)
 	return out
 }
-
-// Version reports how many states the refresh has published.
-func (c *iwdClient) Version() uint64 { return c.version.Load() }
 
 func (c *iwdClient) SetPowered(on bool) error {
 	c.mu.RLock()
@@ -512,7 +501,6 @@ func (c *iwdClient) refreshObjects() {
 	c.state.Scanning = scanning
 	c.state.ConnectedSSID = connectedSSID
 	c.state.Networks = networks
-	c.version.Add(1)
 	prev := c.prevSSID
 	c.prevSSID = connectedSSID
 	c.mu.Unlock()
@@ -565,8 +553,6 @@ type BluetoothState struct {
 // BluetoothBackend abstracts BlueZ over D-Bus.
 type BluetoothBackend interface {
 	State() BluetoothState
-	// Version counts published states, like WiFiBackend.Version.
-	Version() uint64
 	SetPowered(on bool) error
 	SetPoweredAsync(on bool)
 	StartDiscovery() error
@@ -638,9 +624,6 @@ type bluezClient struct {
 	adapterPath dbus.ObjectPath
 	state       BluetoothState
 	connecting  map[dbus.ObjectPath]bool
-	// version counts published states, like iwdClient.version.
-	version atomic.Uint64
-
 	// notify words the domain's device transitions; prevConnected is the
 	// connected-device set the last refresh reported, for the diff.
 	notify        func(NoticeOptions)
@@ -686,9 +669,6 @@ func (c *bluezClient) State() BluetoothState {
 	out.Devices = slices.Clone(c.state.Devices)
 	return out
 }
-
-// Version reports how many states the refresh has published.
-func (c *bluezClient) Version() uint64 { return c.version.Load() }
 
 func (c *bluezClient) SetPowered(on bool) error {
 	c.mu.RLock()
@@ -948,7 +928,6 @@ func (c *bluezClient) refreshObjects() {
 	c.state.Powered = powered
 	c.state.Discovering = discovering
 	c.state.Devices = devices
-	c.version.Add(1)
 	c.mu.Unlock()
 
 	c.publishDeviceDiff(devices)
