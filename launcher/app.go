@@ -761,11 +761,11 @@ func (a *app) update() error {
 	if a.menu != nil && a.menu.IsOpen() {
 		action := a.menu.Update(pressed)
 		switch action {
-		case MenuResultClose:
+		case signalClose:
 			if a.session != nil {
 				a.session.Resume()
 			}
-		case MenuResultDiscSwapped:
+		case signalDiscSwapped:
 			if a.session != nil {
 				a.session.Resume()
 			}
@@ -775,9 +775,9 @@ func (a *app) update() error {
 				Subtitle:  fmt.Sprintf("Disc %d", a.menu.SwappedDisc()),
 				Placement: noticeTopLeft,
 			})
-		case MenuResultQuitGame:
+		case signalQuitGame:
 			a.closeSession()
-		case MenuResultPoweroff:
+		case signalPoweroff:
 			a.requestPowerOff()
 		}
 		return nil
@@ -900,7 +900,7 @@ func (a *app) updateDialog(pressed uint32) {
 	}
 	a.dialog = nil
 	if d.onAnswer != nil {
-		d.onAnswer(d.Selected)
+		d.onAnswer(d.sel)
 	}
 }
 
@@ -944,33 +944,32 @@ func (a *app) Layout(w, h int) (int, int) {
 // --- Card dialogs ---
 //
 // The cards domain reports data-card transitions through onChange; the app
-// answers them with the format and settings-replica dialogs below. The dialog
-// primitive itself lives in ui.go.
+// answers them with the format and settings-replica dialogs below. The modal
+// itself is a ListDialog MenuList, drawn through the one render path in ui.go.
 
 // raiseFormatPrompt offers to prepare an unusable card. Formatting erases the card, so it always takes an explicit yes.
 func (a *app) raiseFormatPrompt() {
 	a.cardPrompted = true
-	a.dialog = &dialog{
-		Title:   "TF2 Is Not FAT32",
-		Body:    "Format it as a Minime TF2 card?\nEverything on it will be erased.",
-		Actions: []string{"Format", "Cancel"},
-		onAnswer: func(choice int) {
-			if choice != 0 {
-				return
+	a.dialog = &dialog{}
+	*a.dialog = newDialog("TF2 Is Not FAT32",
+		"Format it as a Minime TF2 card?\nEverything on it will be erased.",
+		"Format", "Cancel")
+	a.dialog.onAnswer = func(choice int) {
+		if choice != 0 {
+			return
+		}
+		if err := a.cards.FormatPending(); err != nil {
+			a.browser.SetStatus("Format failed: " + err.Error())
+			return
+		}
+		a.browser.SetRoots(a.cards.RomDirs())
+		if data, ok := a.cards.DataCard(); ok {
+			if _, err := SyncSettings(a.cards.System(), data, nil); err != nil {
+				a.browser.SetStatus("Settings: " + err.Error())
 			}
-			if err := a.cards.FormatPending(); err != nil {
-				a.browser.SetStatus("Format failed: " + err.Error())
-				return
-			}
-			a.browser.SetRoots(a.cards.RomDirs())
-			if data, ok := a.cards.DataCard(); ok {
-				if _, err := SyncSettings(a.cards.System(), data, nil); err != nil {
-					a.browser.SetStatus("Settings: " + err.Error())
-				}
-			}
-			a.settingsChecked = true
-			a.browser.SetStatus("TF2 ready")
-		},
+		}
+		a.settingsChecked = true
+		a.browser.SetStatus("TF2 ready")
 	}
 }
 
@@ -1023,12 +1022,9 @@ func (a *app) promptSettingsSync(d SyncDecision) bool {
 	answer := make(chan int, 1)
 	a.dispatch.post(func() {
 		a.cardPrompted = true
-		a.dialog = &dialog{
-			Title:    d.Title,
-			Body:     d.Body,
-			Actions:  []string{"Apply TF2's", "Keep TF1's"},
-			onAnswer: func(choice int) { answer <- choice },
-		}
+		dlg := newDialog(d.Title, d.Body, "Apply TF2's", "Keep TF1's")
+		dlg.onAnswer = func(choice int) { answer <- choice }
+		a.dialog = &dlg
 	})
 	return <-answer == 0
 }
@@ -1036,15 +1032,12 @@ func (a *app) promptSettingsSync(d SyncDecision) bool {
 // confirmSettingsAdoption offers a reboot after the TF2 card's settings were applied: they only take effect on a fresh boot, and the store reloads the adopted file so a pre-reboot save cannot write the stale copy back.
 func (a *app) confirmSettingsAdoption() {
 	_ = a.settings.Reload()
-	a.dialog = &dialog{
-		Title:   "Settings Applied",
-		Body:    "Reboot the device to take effect?",
-		Actions: []string{"Reboot", "Later"},
-		onAnswer: func(choice int) {
-			if choice == 0 {
-				a.requestRestart()
-			}
-		},
+	a.dialog = &dialog{}
+	*a.dialog = newDialog("Settings Applied", "Reboot the device to take effect?", "Reboot", "Later")
+	a.dialog.onAnswer = func(choice int) {
+		if choice == 0 {
+			a.requestRestart()
+		}
 	}
 }
 

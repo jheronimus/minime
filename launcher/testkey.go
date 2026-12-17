@@ -52,17 +52,17 @@ func (m *Menu) CapturesInput() bool {
 	return m.open && m.page == menuPageKeyTest
 }
 
-func (m *Menu) updateKeyTest(pressed uint32) MenuResult {
+func (m *Menu) updateKeyTest(pressed uint32) Signal {
 	// Start+Select is the only way out; B and every other system chord are
 	// deliberately ignored so the tester can report them.
 	if pressed&(1<<DeviceIDJoypadStart) != 0 && pressed&(1<<DeviceIDJoypadSelect) != 0 {
 		m.backToParent()
 	}
-	return MenuResultNone
+	return signalNone
 }
 
-func (m *Menu) drawKeyTest(screen *ebiten.Image, w, h int) {
-	content := m.drawScreen(screen, w, h)
+// keyTestExtra paints the key matrix in place of the page's rows.
+func (m *Menu) keyTestExtra(screen *ebiten.Image, content image.Rectangle) {
 	raw := m.currentMask()
 	for i, g := range m.testGroups() {
 		r := image.Rect(content.Min.X, content.Min.Y+i*testRowH, content.Max.X, content.Min.Y+(i+1)*testRowH)

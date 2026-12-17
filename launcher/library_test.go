@@ -401,7 +401,7 @@ func TestGameEditRescrapeFlow(t *testing.T) {
 	defer func() { _ = scraper.Close() }()
 
 	// Editor → Rescrape row (third): the keyboard opens prefilled.
-	ge.pages[geScreenEdit].cursor = 2
+	ge.lists[geScreenEdit].sel = 2
 	ge.update(b, 1<<DeviceIDJoypadA)
 	if ge.kb == nil || ge.kb.text() != ge.game.Title {
 		t.Fatalf("kb = %v, want prefilled with %q", ge.kb, ge.game.Title)
@@ -462,7 +462,7 @@ func TestGameEditRescrapeBackToMenu(t *testing.T) {
 	ge.scraper = scraper
 	defer func() { _ = scraper.Close() }()
 
-	ge.pages[geScreenEdit].cursor = 2 // Rescrape row
+	ge.lists[geScreenEdit].sel = 2 // Rescrape row
 	ge.update(b, 1<<DeviceIDJoypadA)
 	ge.kb.open(oskRequest{initial: "Custom query"})
 	ge.update(b, 1<<DeviceIDJoypadStart)
@@ -506,7 +506,7 @@ func TestGameOptionsDelete(t *testing.T) {
 	b.edit = ge
 
 	// Enter Delete and answer Cancel: nothing is removed.
-	ge.pages[geScreenEdit].cursor = len(ge.rows()) - 1
+	ge.lists[geScreenEdit].sel = len(ge.rows()) - 1
 	ge.update(b, 1<<DeviceIDJoypadA)
 	if ge.page != geScreenDelete {
 		t.Fatalf("page = %v, want geScreenDelete", ge.page)
@@ -522,10 +522,10 @@ func TestGameOptionsDelete(t *testing.T) {
 
 	// Enter Delete and confirm.
 	ge.update(b, 0) // release the cancel press
-	ge.pages[geScreenEdit].cursor = len(ge.rows()) - 1
+	ge.lists[geScreenEdit].sel = len(ge.rows()) - 1
 	ge.update(b, 1<<DeviceIDJoypadA)
 	ge.update(b, 0)
-	ge.confirm.Selected = 1
+	ge.confirm.sel = 1
 	ge.update(b, 1<<DeviceIDJoypadA)
 	if b.edit != nil {
 		t.Fatal("flow still open after delete")

@@ -817,11 +817,9 @@ func newLaunchPrompt(req *LaunchRequest, saveDir string) *launchPrompt {
 	return &launchPrompt{
 		req:  req,
 		slot: newest.Slot,
-		dlg: dialog{
-			Title:   label,
-			Body:    fmt.Sprintf("Saved %s ago · Slot %d", describeAge(time.Since(newest.ModTime)), newest.Slot+1),
-			Actions: []string{"Resume", "Start Over"},
-		},
+		dlg: newDialog(label,
+			fmt.Sprintf("Saved %s ago · Slot %d", describeAge(time.Since(newest.ModTime)), newest.Slot+1),
+			"Resume", "Start Over"),
 	}
 }
 
