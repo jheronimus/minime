@@ -1,0 +1,47 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-flycast
+pkgver=0_git20261128
+pkgrel=1
+pkgdesc="Flycast libretro core (Dreamcast)"
+url="https://github.com/flyinghead/flycast"
+arch="aarch64"
+license="GPL-2.0-only"
+options="!strip !check"
+makedepends="cmake git mesa-dev zlib-dev"
+source=""
+sha512sums=""
+_commit="12a7f18b81c0c7dc2e52c29b6615c7fe0d496ee5"
+
+prepare() {
+	rm -rf "$builddir"
+	git clone --depth 1 --recurse-submodules --shallow-submodules "$url.git" "$builddir"
+	git -C "$builddir" fetch --depth 1 origin "$_commit" || true
+	git -C "$builddir" checkout "$_commit" 2>/dev/null || true
+	git -C "$builddir" submodule update --init --recursive --depth 1
+}
+
+build() {
+	# USE_VULKAN=OFF is the point of this recipe: with Vulkan compiled in, the
+	# core's renderer ladder tries set_vulkan_hw_render() before GLES, and this
+	# frontend cannot answer a Vulkan context request, so a whole refused
+	# negotiation runs ahead of every session. Without it that call is a stub
+	# and the ladder goes straight to GLES3.
+	#
+	# USE_OPENGL must stay at its default ON even though the target is GLES:
+	# that flag also gates whether glsm.c and rglgen.c are compiled at all
+	# (CMakeLists.txt adds them under `if(USE_OPENGL)`), and glsm is the
+	# dispatch layer both the GL and GLES paths go through. The USE_GLES branch
+	# is what selects GLES/GLES3/HAVE_OPENGLES for the compile, and the core's
+	# own `#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)` guards accept it.
+	CC=gcc CXX=g++ cmake -G "Unix Makefiles" -B build \
+		-DLIBRETRO=ON \
+		-DUSE_OPENMP=OFF \
+		-DUSE_GLES=ON \
+		-DUSE_VULKAN=OFF \
+		-DCMAKE_BUILD_TYPE=Release
+	cmake --build build -j"$(nproc)"
+}
+
+package() {
+	install -Dm755 build/flycast_libretro.so "$pkgdir/usr/lib/libretro/flycast_libretro.so"
+}

@@ -681,7 +681,7 @@ func (l *GameLibrary) InvalidateArt(system, title string) {
 
 // Systems lists all supported system folder names under roms/.
 var Systems = []string{
-	"32x", "arcade", "fc", "gb", "gba", "gbc", "gg", "lynx",
+	"32x", "arcade", "dc", "fc", "gb", "gba", "gbc", "gg", "lynx",
 	"md", "mdcd", "ngp", "pce", "pcecd", "psx",
 	"sfc", "sgfx", "sms", "ws",
 }
@@ -692,6 +692,7 @@ var Systems = []string{
 var systemCoreChoices = map[string][]string{
 	"32x":    {"picodrive_libretro"},
 	"arcade": {"fbneo_libretro"},
+	"dc":     {"flycast_libretro"},
 	"fc":     {"fceumm_libretro", "nestopia_libretro"},
 	"gb":     {"gambatte_libretro", "mgba_libretro", "sameboy_libretro"},
 	"gbc":    {"gambatte_libretro", "mgba_libretro", "sameboy_libretro"},
@@ -715,6 +716,7 @@ var systemCoreChoices = map[string][]string{
 var coreNames = map[string]string{
 	"beetle_pce":      "Beetle PCE",
 	"fceumm":          "FCEUmm",
+	"flycast":         "Flycast",
 	"gambatte":        "Gambatte",
 	"genesis_plus_gx": "Genesis Plus GX",
 	"gpsp":            "gpSP",

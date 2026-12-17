@@ -135,6 +135,7 @@ libretro-beetle-supergrafx
 libretro-beetle-wswan
 libretro-fbneo
 libretro-fceumm
+libretro-flycast
 libretro-gambatte
 libretro-handy
 libretro-mgba

@@ -111,6 +111,28 @@ type (
 	cLogCallback struct {
 		log uintptr
 	}
+
+	// cHWRenderCallback mirrors struct retro_hw_render_callback on LP64: three
+	// leading pointers, four bools packed with padding, two u32 versions,
+	// cache_context, the destroy pointer, then the debug bool.
+	cHWRenderCallback struct {
+		contextType      uint32
+		_                uint32
+		contextReset     uintptr
+		getCurrentFB     uintptr
+		getProcAddress   uintptr
+		depth            bool
+		stencil          bool
+		bottomLeftOrigin bool
+		_                uint8
+		versionMajor     uint32
+		versionMinor     uint32
+		cacheContext     bool
+		_                [3]byte
+		contextDestroy   uintptr
+		debugContext     bool
+		_                [7]byte
+	}
 )
 
 // GameGeometry represents the geometry of a game, with its aspect ratio, width and height.
