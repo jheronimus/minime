@@ -306,7 +306,7 @@ func TestGameEditVersionAndCore(t *testing.T) {
 	b, ge, roms := gameEditFixture(t)
 
 	// Rows: Version, Core (two cores installed), Rescrape, Delete.
-	if rows := ge.rows(); len(rows) != 4 || rows[0] != geRowVersion || rows[1] != geRowCore {
+	if rows := ge.rows(); len(rows) != 4 || rows[0].item.name != "Version" || rows[1].item.name != "Core" {
 		t.Fatalf("rows = %v", rows)
 	}
 

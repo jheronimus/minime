@@ -690,47 +690,60 @@ func (ge *gameEdit) backToParent() {
 	ge.status = ""
 }
 
-// geRowKind identifies one row of the editor's main screen.
-type geRowKind uint8
-
-const (
-	geRowVersion geRowKind = iota
-	geRowCore
-	geRowRescrape
-	geRowDelete
-)
+// geRow is one row of the editor's main screen: what it shows and what A
+// does with it, so the screen needs no tag for the host to switch on.
+type geRow struct {
+	item MenuItem
+	act  func()
+}
 
 // rows builds the editor rows: Version only for multi-version games, Core
 // only when several cores are installed for the system.
-func (ge *gameEdit) rows() []geRowKind {
-	var rows []geRowKind
+func (ge *gameEdit) rows() []geRow {
+	var rows []geRow
 	if len(ge.game.Versions) > 1 {
-		rows = append(rows, geRowVersion)
+		rows = append(rows, geRow{
+			item: MenuItem{name: "Version", value: ge.game.Versions[ge.currentVersionIndex()].Label, chevron: true},
+			act: func() {
+				ge.enterPage(geScreenVersion)
+				ge.lists[geScreenVersion].sel = ge.currentVersionIndex()
+			},
+		})
 	}
 	if len(ge.cores) > 1 {
-		rows = append(rows, geRowCore)
+		rows = append(rows, geRow{
+			item: MenuItem{name: "Core", value: coreDisplayName(ge.chosenCore()), chevron: true},
+			act: func() {
+				ge.enterPage(geScreenCore)
+				ge.lists[geScreenCore].sel = ge.currentCoreIndex()
+			},
+		})
 	}
-	return append(rows, geRowRescrape, geRowDelete)
+	return append(rows,
+		geRow{item: MenuItem{name: "Rescrape"}, act: func() {
+			ge.kb = &oskPrompt{}
+			ge.kb.open(ge.scrapeOSK(ge.game.Title))
+			ge.kbReopen = nil
+		}},
+		geRow{item: MenuItem{name: "Delete", destructive: true}, act: func() {
+			dlg := newDialog("Delete game", "Removes the ROM and its artwork. Savestates are kept.", "Cancel", "Delete")
+			ge.confirm = &dlg
+			ge.enterPage(geScreenDelete)
+		}},
+	)
 }
 
-// items converts the row kinds into list items for drawing.
-func (ge *gameEdit) items() []MenuItem {
-	rows := ge.rows()
+// rowItems flattens rows into the list items a MenuList draws.
+func rowItems(rows []geRow) []MenuItem {
 	items := make([]MenuItem, len(rows))
-	for i, kind := range rows {
-		switch kind {
-		case geRowVersion:
-			items[i] = MenuItem{name: "Version", value: ge.game.Versions[ge.currentVersionIndex()].Label, chevron: true}
-		case geRowCore:
-			items[i] = MenuItem{name: "Core", value: coreDisplayName(ge.chosenCore()), chevron: true}
-		case geRowRescrape:
-			items[i] = MenuItem{name: "Rescrape"}
-		case geRowDelete:
-			items[i] = MenuItem{name: "Delete", destructive: true}
-		}
+	for i := range rows {
+		items[i] = rows[i].item
 	}
 	return items
 }
+
+// items converts the editor rows into list items for drawing.
+func (ge *gameEdit) items() []MenuItem { return rowItems(ge.rows()) }
 
 func (ge *gameEdit) versionItems() []MenuItem {
 	items := make([]MenuItem, len(ge.game.Versions))
@@ -854,35 +867,21 @@ func (ge *gameEdit) update(b *Browser, pressed uint32) {
 	}
 }
 
-// updateEdit routes the editor's main screen: Version/Core open their pickers,
-// Rescrape opens the keyboard, Delete raises the confirmation screen.
+// updateEdit routes the editor's main screen: each row's act opens its
+// picker, keyboard or confirmation.
 func (ge *gameEdit) updateEdit(b *Browser, pressed uint32) {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
 		b.sfx.PlayBack()
 		b.edit = nil
 		return
 	}
-	if ge.poll(pressed, ge.items()) != listConfirm {
+	rows := ge.rows()
+	if ge.poll(pressed, rowItems(rows)) != listConfirm {
 		return
 	}
 	b.sfx.PlayEnter()
 	ge.status = ""
-	switch ge.rows()[ge.cur().Cursor()] {
-	case geRowVersion:
-		ge.enterPage(geScreenVersion)
-		ge.lists[geScreenVersion].sel = ge.currentVersionIndex()
-	case geRowCore:
-		ge.enterPage(geScreenCore)
-		ge.lists[geScreenCore].sel = ge.currentCoreIndex()
-	case geRowRescrape:
-		ge.kb = &oskPrompt{}
-		ge.kb.open(ge.scrapeOSK(ge.game.Title))
-		ge.kbReopen = nil
-	case geRowDelete:
-		dlg := newDialog("Delete game", "Removes the ROM and its artwork. Savestates are kept.", "Cancel", "Delete")
-		ge.confirm = &dlg
-		ge.enterPage(geScreenDelete)
-	}
+	rows[ge.cur().Cursor()].act()
 }
 
 // scrapeOSK builds the rescrape keyboard request; the B-reopen path reuses it

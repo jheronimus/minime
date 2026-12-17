@@ -21,34 +21,33 @@ import (
 //go:embed bezels
 var bezelFS embed.FS
 
-// ScalingMode selects how a core frame is sized on the panel.
-type ScalingMode int
+// ScalingMode selects how a core frame is sized on the panel. The values are
+// the persisted strings in EffectsConfig.Scaling; "" is aspect-correct.
+type ScalingMode string
 
 const (
-	// ScalingAspect preserves the core's reported aspect ratio
-	ScalingAspect ScalingMode = iota
-	// ScalingNative uses an integer pixel multiple
-	ScalingNative
-	// ScalingStretch fills the panel with non-square pixels
-	ScalingStretch
+	ScalingAspect  ScalingMode = ""
+	ScalingNative  ScalingMode = "native"
+	ScalingStretch ScalingMode = "stretch"
 )
 
-// ScreenEffect overlays a simulated LCD grid or CRT scanlines.
-type ScreenEffect int
+// ScreenEffect overlays a simulated LCD grid or CRT scanlines. The values are
+// the persisted strings in EffectsConfig.Effect; "" is off.
+type ScreenEffect string
 
 const (
-	EffectNone ScreenEffect = iota
-	EffectGrid
-	EffectScanlines
+	EffectNone      ScreenEffect = ""
+	EffectGrid      ScreenEffect = "grid"
+	EffectScanlines ScreenEffect = "scanlines"
 )
 
 // EffectsConfig is the persisted Effects page state.
 type EffectsConfig struct {
-	Scaling string `json:"scaling,omitempty"` // "" aspect, "native", "stretch"
-	Scale   int    `json:"scale,omitempty"`   // 0 = auto, else forced integer factor
-	Effect  string `json:"effect,omitempty"`  // "", "grid", "scanlines"
-	Filter  string `json:"filter,omitempty"`  // "" sharp, "soft", "smooth", "crisp"
-	Bezel   *bool  `json:"bezel,omitempty"`   // nil = off
+	Scaling ScalingMode  `json:"scaling,omitempty"` // "" aspect, "native", "stretch"
+	Scale   int          `json:"scale,omitempty"`   // 0 = auto, else forced integer factor
+	Effect  ScreenEffect `json:"effect,omitempty"`  // "", "grid", "scanlines"
+	Filter  string       `json:"filter,omitempty"`  // "" sharp, "soft", "smooth", "crisp"
+	Bezel   *bool        `json:"bezel,omitempty"`   // nil = off
 }
 
 // bezelAssets maps a system folder to its bezel artwork. A dedicated _int
@@ -125,14 +124,14 @@ func NewEffects(settings *SettingsStore, system string, panelW, panelH int, inte
 // normalizeEffects drops values this build does not understand so the menu and renderer never see an out-of-range setting.
 func normalizeEffects(c EffectsConfig) EffectsConfig {
 	switch c.Scaling {
-	case "native", "stretch":
+	case ScalingNative, ScalingStretch:
 	default:
-		c.Scaling = ""
+		c.Scaling = ScalingAspect
 	}
 	switch c.Effect {
-	case "grid", "scanlines":
+	case EffectGrid, EffectScanlines:
 	default:
-		c.Effect = ""
+		c.Effect = EffectNone
 	}
 	switch c.Filter {
 	case "soft", "smooth", "crisp":
@@ -141,26 +140,6 @@ func normalizeEffects(c EffectsConfig) EffectsConfig {
 	}
 	c.Scale = max(0, min(4, c.Scale))
 	return c
-}
-
-func (e *Effects) scaling() ScalingMode {
-	switch e.cfg.Scaling {
-	case "native":
-		return ScalingNative
-	case "stretch":
-		return ScalingStretch
-	}
-	return ScalingAspect
-}
-
-func (e *Effects) effect() ScreenEffect {
-	switch e.cfg.Effect {
-	case "grid":
-		return EffectGrid
-	case "scanlines":
-		return EffectScanlines
-	}
-	return EffectNone
 }
 
 func (e *Effects) filter() string {
@@ -173,11 +152,11 @@ func (e *Effects) bezelOn() bool {
 
 // bezelAsset returns the embedded PNG serving the current system and scaling mode, or "" when the pack has no art for it.
 func (e *Effects) bezelAsset() string {
-	if e.assetReady && e.assetScaling == e.scaling() {
+	if e.assetReady && e.assetScaling == e.cfg.Scaling {
 		return e.assetPath
 	}
 	path := e.lookupBezelAsset()
-	e.assetScaling = e.scaling()
+	e.assetScaling = e.cfg.Scaling
 	e.assetPath = path
 	e.assetReady = true
 	return path
@@ -192,7 +171,7 @@ func (e *Effects) lookupBezelAsset() string {
 	if !ok {
 		return ""
 	}
-	if e.scaling() == ScalingNative {
+	if e.cfg.Scaling == ScalingNative {
 		intName, hasInt := bezelIntAssets[e.system]
 		if !hasInt {
 			return ""
@@ -214,7 +193,7 @@ func (e *Effects) Options() []CoreOption {
 	opts := []CoreOption{{
 		Key:         "scaling",
 		Label:       "Scaling",
-		Value:       e.cfg.Scaling,
+		Value:       string(e.cfg.Scaling),
 		Default:     "",
 		Description: "Native uses integer scaling.\nAspect preserves the core's aspect ratio.\nStretch fills the screen with non-square pixels.",
 		Choices: []CoreOptionChoice{
@@ -224,7 +203,7 @@ func (e *Effects) Options() []CoreOption {
 		},
 	}}
 
-	if e.scaling() == ScalingNative {
+	if e.cfg.Scaling == ScalingNative {
 		opts = append(opts, CoreOption{
 			Key:         "scale",
 			Label:       "Scale Factor",
@@ -245,7 +224,7 @@ func (e *Effects) Options() []CoreOption {
 		CoreOption{
 			Key:         "effect",
 			Label:       "Screen Effect",
-			Value:       e.cfg.Effect,
+			Value:       string(e.cfg.Effect),
 			Default:     "",
 			Description: "Grid simulates an LCD pixel grid.\nScanlines simulate CRT lines.\nEffects look best with Native scaling.",
 			Choices: []CoreOptionChoice{
@@ -293,11 +272,11 @@ func (e *Effects) Options() []CoreOption {
 func (e *Effects) SetOption(key, value string) {
 	switch key {
 	case "scaling":
-		switch value {
-		case "native", "stretch":
-			e.cfg.Scaling = value
+		switch ScalingMode(value) {
+		case ScalingNative, ScalingStretch:
+			e.cfg.Scaling = ScalingMode(value)
 		default:
-			e.cfg.Scaling = ""
+			e.cfg.Scaling = ScalingAspect
 		}
 	case "scale":
 		n, err := strconv.Atoi(value)
@@ -306,11 +285,11 @@ func (e *Effects) SetOption(key, value string) {
 		}
 		e.cfg.Scale = max(0, min(4, n))
 	case "effect":
-		switch value {
-		case "grid", "scanlines":
-			e.cfg.Effect = value
+		switch ScreenEffect(value) {
+		case EffectGrid, EffectScanlines:
+			e.cfg.Effect = ScreenEffect(value)
 		default:
-			e.cfg.Effect = ""
+			e.cfg.Effect = EffectNone
 		}
 	case "sharpness":
 		switch value {
@@ -354,7 +333,7 @@ func (e *Effects) Draw(screen, frame *ebiten.Image, aspectRatio float64) {
 	effW := ch * ar
 
 	fw, fh := 0.0, 0.0
-	switch e.scaling() {
+	switch e.cfg.Scaling {
 	case ScalingNative:
 		f := e.integerScale(cw, ch, float64(sb.Dx()), float64(sb.Dy()))
 		fw, fh = cw*f, ch*f
@@ -418,7 +397,7 @@ func (e *Effects) integerScale(cw, ch, sw, sh float64) float64 {
 
 // drawEffect paints the cached grid/scanline overlay over the picture rect. Cells follow the on-screen size of one source pixel, so the grid tracks both integer multiples and aspect-corrected pixels.
 func (e *Effects) drawEffect(screen *ebiten.Image, r image.Rectangle, cellW, cellH float64) {
-	eff := e.effect()
+	eff := e.cfg.Effect
 	if eff == EffectNone || r.Dx() <= 0 || r.Dy() <= 0 {
 		return
 	}
