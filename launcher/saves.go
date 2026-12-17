@@ -783,7 +783,7 @@ func scaleThumbnail(f Frame) *image.RGBA {
 		return nil
 	}
 	src := &image.RGBA{
-		Pix:    f.RGBA[:f.Width*f.Height*4],
+		Pix:    f.orientedRGBA(),
 		Stride: f.Width * 4,
 		Rect:   image.Rect(0, 0, f.Width, f.Height),
 	}

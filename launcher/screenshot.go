@@ -49,7 +49,7 @@ func writeScreenshotPNG(path string, frame Frame) error {
 		return errors.New("invalid screenshot frame")
 	}
 	img := image.NewRGBA(image.Rect(0, 0, frame.Width, frame.Height))
-	copy(img.Pix, frame.RGBA[:frame.Width*frame.Height*4])
+	copy(img.Pix, frame.orientedRGBA())
 
 	tmp := path + ".tmp"
 	f, err := os.Create(tmp)

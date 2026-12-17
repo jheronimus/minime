@@ -63,7 +63,10 @@ func compileShader(name string, source []byte) *ebiten.Shader {
 // drawFiltered draws frame into the rect at (ox, oy) with size (fw, fh) through
 // the shader for filter. It draws with the nearest or linear filter when that
 // shader is not available, so a compile failure still shows a picture.
-func drawFiltered(screen, frame *ebiten.Image, fw, fh, ox, oy float64, filter string) {
+//
+// flipY renders the picture upside down, which is how a GL readback's bottom-up
+// rows reach the screen without anyone reversing them on the CPU.
+func drawFiltered(screen, frame *ebiten.Image, fw, fh, ox, oy float64, filter string, flipY bool) {
 	fb := frame.Bounds()
 	cw, ch := float64(fb.Dx()), float64(fb.Dy())
 	if cw <= 0 || ch <= 0 {
@@ -93,22 +96,32 @@ func drawFiltered(screen, frame *ebiten.Image, fw, fh, ox, oy float64, filter st
 		}
 	}
 
-	if sh == nil {
+	// GeoM composes in call order, so the flip sits between the source and the
+	// screen: mirror the picture about its own middle row, then scale and place
+	// it. DrawRectShader maps its rect onto the source independently of the
+	// GeoM and a negative scale would emit inverted winding, so an upside-down
+	// frame always goes through DrawImage.
+	geom := ebiten.GeoM{}
+	if flipY {
+		geom.Translate(0, -ch/2)
+		geom.Scale(1, -1)
+		geom.Translate(0, ch/2)
+	}
+	geom.Scale(sx, sy)
+	geom.Translate(ox, oy)
+
+	if sh == nil || flipY {
 		f := ebiten.FilterNearest
 		if filter == "soft" || filter == "crisp" {
 			f = ebiten.FilterLinear
 		}
-		opts := &ebiten.DrawImageOptions{Filter: f}
-		opts.GeoM.Scale(sx, sy)
-		opts.GeoM.Translate(ox, oy)
-		screen.DrawImage(frame, opts)
+		screen.DrawImage(frame, &ebiten.DrawImageOptions{Filter: f, GeoM: geom})
 		return
 	}
 
 	opts := &ebiten.DrawRectShaderOptions{}
 	opts.Images[0] = frame
 	opts.Uniforms = uniforms
-	opts.GeoM.Scale(sx, sy)
-	opts.GeoM.Translate(ox, oy)
+	opts.GeoM = geom
 	screen.DrawRectShader(int(cw), int(ch), sh, opts)
 }

@@ -78,9 +78,11 @@ type GameSession struct {
 
 	// hw is the EGL/GLES context a hardware-rendering core negotiated through
 	// SET_HW_RENDER. It is nil for software cores; hwFrames counts readbacks so
-	// the first frame is logged once.
+	// the first frame is logged once. flipY tracks whether the texture holds
+	// bottom-up rows, which only a HW readback produces.
 	hw       *hwGL
 	hwFrames int
+	flipY    bool
 
 	// inputStates are latched once per core frame by the core's input poll so
 	// button queries are a shift instead of a device scan. Index is the
@@ -490,7 +492,7 @@ func (s *GameSession) hwFrame(width, height int) {
 		fmt.Fprintf(os.Stderr, "hwgl: first frame %dx%d\n", width, height)
 	}
 	s.hwFrames++
-	s.frames.end(Frame{Width: width, Height: height, RGBA: buf})
+	s.frames.end(Frame{Width: width, Height: height, RGBA: buf, FlipY: true})
 }
 
 // Effects exposes the session's video effects to the menu.
@@ -855,9 +857,10 @@ func (s *GameSession) Draw(screen *ebiten.Image) {
 			s.gpu = ebiten.NewImage(frame.Width, frame.Height)
 		}
 		s.gpu.WritePixels(frame.RGBA)
+		s.flipY = frame.FlipY
 	}
 	if s.gpu != nil {
-		s.effects.Draw(screen, s.gpu, s.aspectRatio())
+		s.effects.Draw(screen, s.gpu, s.aspectRatio(), s.flipY)
 	}
 }
 
