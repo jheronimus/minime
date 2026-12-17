@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hajimehoshi/ebiten/v2"
 )
 
 func TestButtonRepeater(t *testing.T) {
@@ -531,5 +533,96 @@ func TestDialogScrollsToCursor(t *testing.T) {
 	d.sel = 7
 	if d.Selected().name != "8" {
 		t.Fatalf("Selected = %q, want the last action", d.Selected().name)
+	}
+}
+
+func TestCacheEvictsOneEntryAtCap(t *testing.T) {
+	c := newCache[int, int](3)
+	for i := range 3 {
+		c.put(i, i)
+	}
+	if len(c.m) != 3 {
+		t.Fatalf("len = %d, want 3", len(c.m))
+	}
+	// One over the cap drops exactly one entry, not the whole table.
+	c.put(9, 9)
+	if len(c.m) != 3 {
+		t.Fatalf("len after overflow = %d, want 3 (one evicted)", len(c.m))
+	}
+	if _, ok := c.m[9]; !ok {
+		t.Fatal("the new entry was not stored")
+	}
+	// Surviving entries keep their values.
+	survived := 0
+	for i := range 3 {
+		if _, ok := c.get(i); ok {
+			survived++
+		}
+	}
+	if survived != 2 {
+		t.Fatalf("survivors = %d, want 2", survived)
+	}
+}
+
+func TestCacheOverwriteDoesNotEvict(t *testing.T) {
+	c := newCache[int, int](2)
+	c.put(1, 1)
+	c.put(2, 2)
+	// Replacing an existing key must not drop a neighbour.
+	c.put(1, 10)
+	if len(c.m) != 2 {
+		t.Fatalf("len = %d, want 2", len(c.m))
+	}
+	if v, _ := c.get(1); v != 10 {
+		t.Fatalf("value = %d, want 10", v)
+	}
+}
+
+func TestTextCacheSharesMeasurementAndSprite(t *testing.T) {
+	key := textKey{s: "Score", size: textBody, weight: weightRegular}
+	clear(textCache.m)
+
+	// Measuring seeds the entry without an image.
+	w, h := textSize(key.s, key.size, key.weight)
+	sp, ok := textCache.get(key)
+	if !ok || sp.img != nil {
+		t.Fatal("measurement did not seed the entry")
+	}
+	if sp.w != w || sp.h != h {
+		t.Fatalf("stored %vx%v, measured %vx%v", sp.w, sp.h, w, h)
+	}
+
+	// Drawing the same string stores the sprite on the same entry, keyed by
+	// colour while keeping its measurement.
+	coloured := textKey{s: key.s, size: key.size, weight: key.weight, color: theme.text}
+	img := cachedLabel(coloured.s, coloured.size, coloured.weight, coloured.color)
+	if img == nil {
+		t.Fatal("cachedLabel returned nil")
+	}
+	sp2, ok := textCache.get(coloured)
+	if !ok || sp2.img != img {
+		t.Fatal("sprite not stored on the coloured key")
+	}
+	if sp2.w != w {
+		t.Fatalf("sprite lost its measurement: %v, want %v", sp2.w, w)
+	}
+}
+
+func TestForgetArtDropsCompositesForReleasedImage(t *testing.T) {
+	clear(artCache.m)
+	src := ebiten.NewImage(16, 16)
+	keep := ebiten.NewImage(16, 16)
+
+	artCache.put(mediaKey{src: src, w: 8, h: 8}, ebiten.NewImage(8, 8))
+	artCache.put(mediaKey{src: src, w: 4, h: 4}, ebiten.NewImage(4, 4))
+	artCache.put(mediaKey{src: keep, w: 8, h: 8}, ebiten.NewImage(8, 8))
+
+	forgetArt(src)
+
+	if len(artCache.m) != 1 {
+		t.Fatalf("entries = %d, want 1 (only the unrelated image survives)", len(artCache.m))
+	}
+	if _, ok := artCache.m[mediaKey{src: keep, w: 8, h: 8}]; !ok {
+		t.Fatal("forgetArt dropped a composite belonging to another image")
 	}
 }

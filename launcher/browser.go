@@ -399,11 +399,11 @@ func (b *Browser) artFor(g GameEntry) *artSlot {
 	return b.lib.ArtFor(g, nil, 0, 0)
 }
 
-// Draw renders the browser into dst and reports whether dst was modified.
-// The retained canvas is re-rendered only when the view changed; the settled
-// canvas is blitted whenever dst needs the frame written. Returning false
-// lets the app leave the frame unpresented while the launcher is idle.
-func (b *Browser) Draw(dst *ebiten.Image) bool {
+// Draw renders the browser into dst, which reports whether dst was written.
+// The retained canvas is re-rendered only when the view changed, and blitted
+// only when present says the frame is worth showing: an idle launcher writes
+// nothing, so Ebiten skips the buffer swap and sleeps a refresh interval.
+func (b *Browser) Draw(dst *ebiten.Image, present bool) bool {
 	if b.lib != nil {
 		b.lib.DrainArt()
 	}
@@ -432,6 +432,9 @@ func (b *Browser) Draw(dst *ebiten.Image) bool {
 		return true
 	}
 	b.settleGlide()
+	if !present && b.canvas != nil {
+		return false
+	}
 
 	resize := b.canvas == nil || b.canvas.Bounds().Dx() != w || b.canvas.Bounds().Dy() != h
 	themeChanged := b.themeVer != themeVersion.Load()
