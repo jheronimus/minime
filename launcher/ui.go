@@ -381,7 +381,7 @@ func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption str
 		return
 	}
 	if m.Image != nil {
-		drawImageRounded(dst, m.Image, r, fitCover, filter, radius, m.Logo == nil)
+		drawArtwork(dst, m.Image, r, fitCover, filter, radius, m.Logo == nil)
 	}
 	if m.Logo != nil {
 		box := r.Inset(r.Dx() / 5)
@@ -805,17 +805,22 @@ func newCache[K comparable, V any](max int) *cache[K, V] {
 
 func (c *cache[K, V]) get(k K) (V, bool) { v, ok := c.m[k]; return v, ok }
 
-// put stores v, clearing the table first when it is at the cap. Cleared
-// values that own GPU resources (ebiten images) are deallocated eagerly —
-// waiting for GC cleanup lets texture memory spike under scroll churn.
+// put stores v, dropping one entry first when the table is at its cap. Only
+// one goes: clearing the table would throw away every sprite at once and make
+// the next frame re-rasterize all of them, which is the stall it exists to
+// avoid. Go map iteration is unordered, so the victim is arbitrary — entries
+// here are interchangeable rasterizations, not stateful records.
 func (c *cache[K, V]) put(k K, v V) {
 	if c.max > 0 && len(c.m) >= c.max {
-		for _, old := range c.m {
-			if d, ok := any(old).(interface{ Deallocate() }); ok {
-				d.Deallocate()
+		if _, ok := c.m[k]; !ok {
+			for old := range c.m {
+				if d, ok := any(c.m[old]).(interface{ Deallocate() }); ok {
+					d.Deallocate()
+				}
+				delete(c.m, old)
+				break
 			}
 		}
-		clear(c.m)
 	}
 	c.m[k] = v
 }
@@ -865,7 +870,11 @@ func gradientSprite(top, bottom color.RGBA) *ebiten.Image {
 // drawImageRounded draws src scaled per fit into r, clipped to a rounded rect.
 // Renderings are cached per source+box; drawing runs every frame,
 // rasterization once.
-type roundedKey struct {
+// mediaKey identifies one composited card: the source artwork and the box it is
+// drawn into. The source pointer is compared by identity, so forgetArt must be
+// called the moment a slot's image is released or a new image allocated at the
+// same address would inherit a stale composite.
+type mediaKey struct {
 	src    *ebiten.Image
 	w, h   int
 	radius float32
@@ -874,11 +883,30 @@ type roundedKey struct {
 	scrim  bool
 }
 
-var roundedImages = newCache[roundedKey, *ebiten.Image](64)
+var artCache = newCache[mediaKey, *ebiten.Image](16)
 
-func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit imageFit, filter ebiten.Filter, radius float32, scrim bool) {
-	key := roundedKey{src, r.Dx(), r.Dy(), radius, fit, filter, scrim}
-	content, ok := roundedImages.get(key)
+// forgetArt drops every composite built from src. The library calls it before
+// deallocating a slot's images, so the cache never holds a released pointer.
+func forgetArt(src *ebiten.Image) {
+	if src == nil {
+		return
+	}
+	for k := range artCache.m {
+		if k.src == src {
+			artCache.m[k].Deallocate()
+			delete(artCache.m, k)
+		}
+	}
+}
+
+// drawArtwork blits src into r, cropped to fill, rounded and optionally
+// scrimmed along the bottom. The composite is cached per card box.
+func drawArtwork(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit imageFit, filter ebiten.Filter, radius float32, scrim bool) {
+	if r.Dx() <= 0 || r.Dy() <= 0 || src == nil {
+		return
+	}
+	key := mediaKey{src, r.Dx(), r.Dy(), radius, fit, filter, scrim}
+	content, ok := artCache.get(key)
 	if !ok {
 		content = ebiten.NewImage(r.Dx(), r.Dy())
 		b := src.Bounds()
@@ -892,7 +920,7 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 		}
 		content.DrawImage(src, opts)
 		if scrim {
-			// Fade the lower part of card artwork so title and badge text stays legible.
+			// Fade the lower part of the artwork so title and badge text stays legible.
 			sprite := scrimSprite()
 			sb := sprite.Bounds()
 			opts = &ebiten.DrawImageOptions{}
@@ -900,7 +928,7 @@ func drawImageRounded(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, f
 			content.DrawImage(sprite, opts)
 		}
 		content.DrawImage(roundedMask(r.Dx(), r.Dy(), radius), &ebiten.DrawImageOptions{Blend: ebiten.BlendDestinationIn})
-		roundedImages.put(key, content)
+		artCache.put(key, content)
 	}
 	opts := &ebiten.DrawImageOptions{}
 	opts.GeoM.Translate(float64(r.Min.X), float64(r.Min.Y))
@@ -1138,16 +1166,32 @@ type textKey struct {
 // measureCache memoizes textv2.Measure results; measuring runs the shaper,
 // which is too costly to repeat per frame for every visible string. The
 // clear-at-cap bounds growth from dynamic values (clock, battery percent).
-var measureCache = newCache[textKey, [2]float64](4096)
+// textSprite is one shaped string: its measured size and, once drawn, the
+// cached image. Measurement and raster share a cache because they share a key
+// and die together.
+type textSprite struct {
+	w, h float64
+	img  *ebiten.Image // nil until the string is first drawn
+}
+
+// Deallocate releases the sprite's image; the cache calls it on eviction.
+func (s *textSprite) Deallocate() {
+	if s.img != nil {
+		s.img.Deallocate()
+		s.img = nil
+	}
+}
+
+var textCache = newCache[textKey, *textSprite](1024)
 
 // textSize returns the rendered width and height of s.
 func textSize(s string, size, weight float64) (float64, float64) {
 	key := textKey{s, size, weight, color.RGBA{}}
-	if wh, ok := measureCache.get(key); ok {
-		return wh[0], wh[1]
+	if sp, ok := textCache.get(key); ok {
+		return sp.w, sp.h
 	}
 	w, h := textv2.Measure(s, textFace(size, weight), 0)
-	measureCache.put(key, [2]float64{w, h})
+	textCache.put(key, &textSprite{w: w, h: h})
 	return w, h
 }
 
@@ -1167,8 +1211,6 @@ func textHeight(s string, size, weight float64) float64 {
 // DrawImage per frame instead of shaping and rasterizing text every frame.
 // Dynamic values (clock, battery percent) mint a key per change, so the
 // cache is cleared at a cap rather than evicting individually.
-var labelCache = newCache[textKey, *ebiten.Image](256)
-
 const (
 	// labelPad keeps anti-aliased glyph edges inside the cached image;
 	// drawText compensates when positioning it.
@@ -1177,17 +1219,25 @@ const (
 
 func cachedLabel(s string, size, weight float64, clr color.RGBA) *ebiten.Image {
 	key := textKey{s, size, weight, clr}
-	if img, ok := labelCache.get(key); ok {
-		return img
+	sp, ok := textCache.get(key)
+	if ok && sp.img != nil {
+		return sp.img
 	}
 	w, h := textSize(s, size, weight)
+	if !ok {
+		sp = &textSprite{}
+	}
 	img := ebiten.NewImage(int(w)+2*labelPad, int(h)+2*labelPad)
 	opts := &textv2.DrawOptions{}
 	opts.GeoM.Translate(labelPad, labelPad)
 	opts.ColorScale.ScaleWithColor(clr)
 	opts.LineSpacing = size * 1.25
 	textv2.Draw(img, s, textFace(size, weight), opts)
-	labelCache.put(key, img)
+	// Store the sprite alongside its measurement; the uncoloured entry and the
+	// coloured one are separate keys, so both keep their own image.
+	sp.w, sp.h = w, h
+	sp.img = img
+	textCache.put(key, sp)
 	return img
 }
 

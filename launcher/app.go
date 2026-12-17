@@ -168,7 +168,7 @@ func (a *app) drawBase(dst *ebiten.Image) bool {
 		a.session.Draw(dst)
 		painted = true
 	} else if a.browser != nil {
-		painted = a.browser.Draw(dst)
+		painted = a.browser.Draw(dst, a.frameWillPresent)
 	}
 	// The pause shortcut freezes the game under a small label; the menu has
 	// its own paused card, so only draw this while no overlay is open.
@@ -215,7 +215,14 @@ func (a *app) drawDialogSurface(dst *ebiten.Image) {
 // drawSurfaces composites every screen layer in order: base, menu, chrome,
 // dialog, OSD.
 func (a *app) drawSurfaces(dst *ebiten.Image) {
+	// The base is always offered the frame: the browser advances its carousel
+	// glide and drains artwork here, and reports whether it wrote anything. It
+	// declines only when it is settled and nothing needs presenting, so an idle
+	// launcher still writes nothing and the engine skips the buffer swap.
 	painted := a.drawBase(dst)
+	if !painted && !a.frameWillPresent {
+		return
+	}
 	a.drawMenuSurface(dst)
 	a.drawChromeSurface(dst, painted)
 	a.drawDialogSurface(dst)
@@ -829,13 +836,24 @@ func (a *app) draw(screen *ebiten.Image) {
 	// the render-thread wake-up. A frame presents when an overlay is up or was
 	// just dismissed (the frozen frame still shows it), when a chrome value
 	// moved, or when a screenshot asked for the composited frame.
-	menuOpen := a.menu != nil && a.menu.IsOpen()
-	overlayActive := menuOpen || a.dialog != nil || a.showFPS || a.osd.visible() ||
-		(a.paused && !menuOpen)
-	clearing := a.overlaysActive && !overlayActive
-	a.overlaysActive = overlayActive
-	a.frameWillPresent = overlayActive || clearing || a.chromeChanged(menuOpen) ||
-		a.screenshotRequested
+	// A running game presents every frame: its frames arrive on the core's own
+	// clock and must be composited whatever the launcher chrome is doing.
+	if a.session != nil {
+		a.frameWillPresent = true
+	} else {
+		menuOpen := a.menu != nil && a.menu.IsOpen()
+		overlayActive := menuOpen || a.dialog != nil || a.showFPS || a.osd.visible() ||
+			(a.paused && !menuOpen)
+		clearing := a.overlaysActive && !overlayActive
+		a.overlaysActive = overlayActive
+		a.frameWillPresent = overlayActive || clearing || a.chromeChanged(menuOpen) ||
+			a.screenshotRequested
+	}
+
+	if a.video.HDMI() {
+		a.drawHDMI(screen)
+		return
+	}
 
 	if a.video.HDMI() {
 		a.drawHDMI(screen)

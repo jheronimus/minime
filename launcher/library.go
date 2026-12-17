@@ -585,6 +585,10 @@ func (l *GameLibrary) evictArtLocked(near map[string]bool) {
 	for k := range l.art {
 		if !near[k] {
 			slot := l.art[k]
+			// Drop the composites before releasing the textures they were
+			// built from, or the cache would keep a freed pointer.
+			forgetArt(slot.img)
+			forgetArt(slot.logo)
 			if slot.img != nil {
 				slot.img.Deallocate()
 			}
@@ -605,6 +609,8 @@ func (l *GameLibrary) DrainArt() {
 			slot := l.art[res.key]
 			if slot != nil {
 				slot.state = artReady
+				forgetArt(slot.img)
+				forgetArt(slot.logo)
 				if slot.img != nil {
 					slot.img.Deallocate()
 				}
