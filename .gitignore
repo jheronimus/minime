@@ -1,11 +1,7 @@
 .DS_Store
 build/
-docs/
 .cache/
-.freebuff/
 deploy.cfg
-AGENTS.md
-.agents/
 bios/
 saves/
 
