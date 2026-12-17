@@ -18,6 +18,26 @@ type Frame struct {
 	Width  int
 	Height int
 	RGBA   []byte
+	// FlipY marks the rows as stored bottom-up, which is what a GL readback
+	// hands back. The presenter folds it into the draw transform, so nothing on
+	// the CPU ever has to reverse them; the consumers that need a top-down image
+	// (screenshots, thumbnails) call orientedRGBA instead.
+	FlipY bool
+}
+
+// orientedRGBA returns pixels in top-down row order. A frame the presenter took
+// straight from the GPU is only flipped by the geometry, so the copy is owed to
+// whoever needs real rows. Frames already top-down are returned as-is.
+func (f Frame) orientedRGBA() []byte {
+	if !f.FlipY {
+		return f.RGBA
+	}
+	stride := f.Width * 4
+	out := make([]byte, f.Width*f.Height*4)
+	for y := range f.Height {
+		copy(out[y*stride:(y+1)*stride], f.RGBA[(f.Height-1-y)*stride:(f.Height-y)*stride])
+	}
+	return out
 }
 
 // convertFrame expands a raw Libretro framebuffer into an RGBA frame in dst,

@@ -318,7 +318,7 @@ func (e *Effects) save() {
 }
 
 // Draw presents one frame with the configured scaling, overlay and bezel.
-func (e *Effects) Draw(screen, frame *ebiten.Image, aspectRatio float64) {
+func (e *Effects) Draw(screen, frame *ebiten.Image, aspectRatio float64, flipY bool) {
 	fb := frame.Bounds()
 	cw, ch := float64(fb.Dx()), float64(fb.Dy())
 	sb := screen.Bounds()
@@ -354,7 +354,7 @@ func (e *Effects) Draw(screen, frame *ebiten.Image, aspectRatio float64) {
 		oy += float64(e.bezelAt.Y - (sb.Min.Y + sb.Dy()/2))
 	}
 
-	drawFiltered(screen, frame, fw, fh, ox, oy, e.filter())
+	drawFiltered(screen, frame, fw, fh, ox, oy, e.filter(), flipY)
 
 	r := image.Rect(
 		int(math.Round(ox)), int(math.Round(oy)),

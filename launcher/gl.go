@@ -205,7 +205,6 @@ type hwGL struct {
 
 	coreReset   func()
 	coreDestroy func()
-	scratch     []byte
 	glesVersion int32
 }
 
@@ -563,8 +562,9 @@ func (g *hwGL) freeFramebuffer() {
 }
 
 // readFrame copies the core's rendered image out of the FBO into dst, which
-// must hold w*h*4 bytes. GL hands rows bottom-up (the core negotiates
-// bottom_left_origin), so the rows are flipped in place before returning.
+// must hold w*h*4 bytes. The rows come back bottom-up and stay that way: the
+// core negotiates bottom_left_origin, the presenter folds the flip into its
+// draw transform, and only a screenshot or thumbnail pays for real row order.
 func (g *hwGL) readFrame(dst []byte, w, h int) bool {
 	if g.fbo == 0 || g.fboFailed || w <= 0 || h <= 0 || len(dst) < w*h*4 {
 		return false
@@ -575,24 +575,7 @@ func (g *hwGL) readFrame(dst []byte, w, h int) bool {
 	}
 	g.gl.bindFramebuffer(glReadFramebuffer, g.fbo)
 	g.gl.readPixels(0, 0, int32(w), int32(h), glRgba, glUnsignedByte, unsafe.Pointer(&dst[0]))
-	flipRowsRGBA(dst, w*4, h, &g.scratch)
 	return true
-}
-
-// flipRowsRGBA reverses the row order of an RGBA buffer in place, using scratch
-// for one row at a time.
-func flipRowsRGBA(dst []byte, stride, rows int, scratch *[]byte) {
-	if cap(*scratch) < stride {
-		*scratch = make([]byte, stride)
-	}
-	tmp := (*scratch)[:stride]
-	for y := range rows / 2 {
-		top := dst[y*stride : (y+1)*stride]
-		bot := dst[(rows-1-y)*stride : (rows-y)*stride]
-		copy(tmp, top)
-		copy(top, bot)
-		copy(bot, tmp)
-	}
 }
 
 // contextDestroy runs the core's GL teardown with the context current, then
