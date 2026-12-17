@@ -3,7 +3,10 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -175,5 +178,84 @@ func TestBrightnessClampAndPersist(t *testing.T) {
 	}
 	if snap := settings.Snapshot(); snap.Brightness == nil || *snap.Brightness != 1 {
 		t.Fatalf("brightness not persisted: %v", snap.Brightness)
+	}
+}
+
+// fakeBacklight writes a backlight device tree and points the probe at it.
+func fakeBacklight(t *testing.T, current, maxLevel int) string {
+	t.Helper()
+	root := t.TempDir()
+	// probeBacklight treats every glob match as a device directory and reads
+	// the attributes beneath it, so the fake mirrors that shape.
+	dir := filepath.Join(root, "backlight0")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, val string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(val+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("brightness", strconv.Itoa(current))
+	write("max_brightness", strconv.Itoa(maxLevel))
+
+	old := backlightGlob
+	backlightGlob = filepath.Join(root, "*")
+	t.Cleanup(func() { backlightGlob = old })
+	return filepath.Join(dir, "brightness")
+}
+
+// TestBrightnessRestoreSurvivesProbe pins the boot ordering: the probe runs
+// first so its maximum and current level are known, and the saved level is
+// restored over them. Restoring first meant the probe overwrote the restored
+// value with the kernel's default, so the in-memory level disagreed with the
+// backlight and the next brightness key stepped from the wrong base.
+func TestBrightnessRestoreSurvivesProbe(t *testing.T) {
+	path := fakeBacklight(t, 30, 255)
+	settings := NewSettingsStore(filepath.Join(t.TempDir(), ".minime", "config", "settings.json"))
+	if err := settings.Update(func(s *Settings) { s.Brightness = new(200) }); err != nil {
+		t.Fatal(err)
+	}
+
+	p := NewPower(PowerDeps{Settings: settings})
+	defer p.Close()
+
+	if got := p.MaxBrightness(); got != 255 {
+		t.Fatalf("MaxBrightness = %d, want the probed 255", got)
+	}
+	if got := p.Brightness(); got != 200 {
+		t.Fatalf("Brightness = %d, want the restored 200, not the probed 30", got)
+	}
+	// The saved level must also have reached the device.
+	if data, err := os.ReadFile(path); err != nil || strings.TrimSpace(string(data)) != "200" {
+		t.Fatalf("backlight file = %q, %v; want 200", data, err)
+	}
+}
+
+// TestBrightnessPillOnlyOnChange pins the rule shared with volume: holding the
+// key at either end of the range must not flash a pill for a level that did
+// not move.
+func TestBrightnessPillOnlyOnChange(t *testing.T) {
+	fakeBacklight(t, 10, 10)
+	var shown []int
+	p := NewPower(PowerDeps{Notify: func(o NoticeOptions) { shown = append(shown, o.Value) }})
+	defer p.Close()
+
+	_ = p.SetBrightness(10) // already at max
+	p.AdjustBrightness(true)
+	if len(shown) != 0 {
+		t.Fatalf("pill shown at the ceiling: %v", shown)
+	}
+
+	_ = p.SetBrightness(1) // already at the floor
+	p.AdjustBrightness(false)
+	if len(shown) != 0 {
+		t.Fatalf("pill shown at the floor: %v", shown)
+	}
+
+	// A real move shows exactly one pill carrying the new level.
+	p.AdjustBrightness(true)
+	if len(shown) != 1 || shown[0] != 2 {
+		t.Fatalf("pill shown for %v, want exactly [2]", shown)
 	}
 }

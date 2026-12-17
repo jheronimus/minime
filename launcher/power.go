@@ -47,7 +47,6 @@ type Power struct {
 	brightness    int
 	maxBrightness int
 	backlightPath string
-	settings      *SettingsStore
 
 	deps PowerDeps
 
@@ -76,18 +75,18 @@ func NewPower(deps PowerDeps) *Power {
 		deps:          deps,
 		stopCh:        make(chan struct{}),
 	}
-	if deps.Settings != nil {
-		p.settings = deps.Settings
-	}
-	if p.settings != nil {
-		if b := p.settings.Snapshot().Brightness; b != nil {
-			_ = p.SetBrightness(*b)
-		}
-	}
 
+	// Probe before restoring: the backlight's own level and maximum are what
+	// the saved level has to be clamped against, and probing after the restore
+	// would overwrite it with whatever the kernel happens to report.
 	p.battery.Percent = -1
 	p.probeBacklight()
 	p.probeBattery()
+	if deps.Settings != nil {
+		if b := deps.Settings.Snapshot().Brightness; b != nil {
+			_ = p.SetBrightness(*b)
+		}
+	}
 
 	go p.loop()
 	return p
@@ -142,9 +141,9 @@ func (p *Power) SetBrightness(val int) error {
 	path := p.backlightPath
 	p.mu.Unlock()
 
-	if p.settings != nil {
+	if p.deps.Settings != nil {
 		v := val
-		_ = p.settings.Update(func(s *Settings) {
+		_ = p.deps.Settings.Update(func(s *Settings) {
 			s.Brightness = new(v)
 		})
 	}
@@ -168,20 +167,20 @@ func (p *Power) AdjustBrightness(increase bool) {
 		target = cur - step
 	}
 	_ = p.SetBrightness(target)
-	if p.deps.Notify != nil {
-		p.deps.Notify(NoticeOptions{
-			Icon:      IconSun,
-			Title:     "Brightness",
-			Value:     p.Brightness(),
-			Max:       p.MaxBrightness(),
-			Placement: noticeTopRight,
-		})
+	// Only a move that actually changed the level shows the pill, so holding
+	// the key at either end of the range does not flash an unchanged value.
+	if got := p.Brightness(); got != cur && p.deps.Notify != nil {
+		p.deps.Notify(HardwareNotice(IconSun, "Brightness", got, p.MaxBrightness()))
 	}
 }
 
+// backlightGlob is the sysfs pattern for backlight devices; a var so tests can
+// point it at a fake device tree.
+var backlightGlob = "/sys/class/backlight/*"
+
 // probeBacklight discovers the backlight device. The chosen path is fixed during initialization and immutable afterwards, so SetBrightness may read it under the state mutex alone.
 func (p *Power) probeBacklight() {
-	entries, err := filepath.Glob("/sys/class/backlight/*")
+	entries, err := filepath.Glob(backlightGlob)
 	if err != nil || len(entries) == 0 {
 		return
 	}

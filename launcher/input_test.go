@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // TestXboxSchemeChords covers the external-pad scheme: Select replaces the missing Menu button, so Select+X opens the menu and every Menu combo becomes a Select combo.
 func TestXboxSchemeChords(t *testing.T) {
@@ -434,29 +437,89 @@ func TestVolumeChordAcrossNodes(t *testing.T) {
 	}
 }
 
-// TestUiInputPollHeldButtons pins the arbiter guarantee that replaced the old
-// per-screen repeaters and SeedInput calls: a button held across consumer
-// changes (gameplay → menu → dialog → browser) never re-fires as a fresh
-// press, while a genuine release-and-press still registers.
-func TestUiInputPollHeldButtons(t *testing.T) {
-	var p buttonRepeater
+// TestPadStateHeldButtons pins the arbiter guarantee that replaced the old
+// per-screen repeaters: a button held across consumer changes (gameplay → menu
+// → dialog → browser) never re-fires as a fresh press, while a genuine
+// release-and-press still registers and reports its release edge exactly once.
+func TestPadStateHeldButtons(t *testing.T) {
+	var p padState
 	const a = 1 << DeviceIDJoypadA
 
-	// First sight of A is an edge regardless of owner.
-	if got := pollUI(&p, a, uiOwnerNone); got != a {
-		t.Fatalf("first poll = %x, want the press", got)
+	// First sight of A is an edge regardless of who consumes it.
+	if pressed, _ := p.poll(a, 0); pressed != a {
+		t.Fatalf("first poll = %x, want the press", pressed)
 	}
-	// Held through every handoff: never an edge again.
-	for _, owner := range []uiOwner{uiOwnerList, uiOwnerDialog, uiOwnerList, uiOwnerNone} {
-		if got := pollUI(&p, a, owner); got != 0 {
-			t.Fatalf("held A under owner %d = %x, want 0", owner, got)
+	// Held through every handoff: never an edge again, and no release.
+	for _, dirs := range []uint32{uiRepeatDirs, 0, uiRepeatDirs, 0} {
+		if pressed, released := p.poll(a, dirs); pressed != 0 || released != 0 {
+			t.Fatalf("held A with dirs %x = (%x, %x), want (0, 0)", dirs, pressed, released)
 		}
 	}
-	// Release, then press again: the new press registers.
-	if got := pollUI(&p, 0, uiOwnerList); got != 0 {
-		t.Fatalf("release poll = %x, want 0", got)
+	// The release is reported once, then the tracker is quiet.
+	if pressed, released := p.poll(0, uiRepeatDirs); pressed != 0 || released != a {
+		t.Fatalf("release = (%x, %x), want (0, %x)", pressed, released, a)
 	}
-	if got := pollUI(&p, a, uiOwnerList); got != a {
-		t.Fatalf("re-press = %x, want the press", got)
+	if pressed, released := p.poll(0, uiRepeatDirs); pressed != 0 || released != 0 {
+		t.Fatalf("repeat release = (%x, %x), want (0, 0)", pressed, released)
+	}
+	// Release, then press again: the new press registers.
+	if pressed, _ := p.poll(a, uiRepeatDirs); pressed != a {
+		t.Fatalf("re-press = %x, want the press", pressed)
+	}
+}
+
+// TestPadStateRepeat checks that only a direction in the repeat set auto-repeats,
+// starting after the delay and then at the interval.
+func TestPadStateRepeat(t *testing.T) {
+	var p padState
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	const down = 1 << DeviceIDJoypadDown
+
+	if pressed, _ := p.poll(down, uiRepeatDirs); pressed != down {
+		t.Fatalf("first poll = %x, want the press", pressed)
+	}
+	// Held but not yet past the delay: no repeat.
+	now = now.Add(200 * time.Millisecond)
+	if pressed, _ := p.poll(down, uiRepeatDirs); pressed != 0 {
+		t.Fatalf("repeat before the delay = %x, want 0", pressed)
+	}
+	now = now.Add(100 * time.Millisecond)
+	if pressed, _ := p.poll(down, uiRepeatDirs); pressed != down {
+		t.Fatalf("repeat after the delay = %x, want the direction", pressed)
+	}
+	now = now.Add(60 * time.Millisecond)
+	if pressed, _ := p.poll(down, uiRepeatDirs); pressed != down {
+		t.Fatalf("repeat at the interval = %x, want the direction", pressed)
+	}
+
+	// With no repeat set the same hold never repeats, so dialogs stay edge-only.
+	var dialog padState
+	dialog.now = func() time.Time { return now }
+	if pressed, _ := dialog.poll(down, 0); pressed != down {
+		t.Fatalf("dialog first poll = %x, want the press", pressed)
+	}
+	now = now.Add(time.Second)
+	if pressed, _ := dialog.poll(down, 0); pressed != 0 {
+		t.Fatalf("dialog repeated = %x, want 0", pressed)
+	}
+}
+
+// TestPadStatePressesDropsPendingEdges covers suppressed input: once a surface
+// is dropped, the button it acted on must not resurface as an edge for the next
+// surface, and its later release must not be reported as a phantom.
+func TestPadStatePressesDropsPendingEdges(t *testing.T) {
+	var p padState
+	const b = 1 << DeviceIDJoypadB
+
+	if pressed, _ := p.poll(b, 0); pressed != b {
+		t.Fatalf("first poll = %x, want the press", pressed)
+	}
+	// The surface that consumed B closed; B is still held.
+	if pressed := p.Presses(b); pressed != 0 {
+		t.Fatalf("Presses = %x, want 0 while B is still held", pressed)
+	}
+	if pressed, released := p.poll(0, 0); pressed != 0 || released != b {
+		t.Fatalf("release = (%x, %x), want (0, %x)", pressed, released, b)
 	}
 }

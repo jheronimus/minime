@@ -521,12 +521,9 @@ func (m *Menu) changeVolume(dir int) {
 	if m.audio == nil {
 		return
 	}
-	level := max(0, min(10, m.audio.VolumeLevel()+dir))
-	if level == m.audio.VolumeLevel() {
-		return
+	if m.audio.AddVolume(dir * 10) {
+		m.sfx.PlayNav()
 	}
-	m.audio.SetVolumeLevel(level)
-	m.sfx.PlayNav()
 }
 
 // mainItems builds the main page rows for the current context. In-game the

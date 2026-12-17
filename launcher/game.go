@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"errors"
 	"fmt"
-	"image"
 	"image/color"
 	"io"
 	"maps"
@@ -13,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -47,14 +45,14 @@ type GameSession struct {
 	core         *Core
 	video        *Video
 	input        *InputService
-	renderer     FrameRenderer
 	effects      *Effects
-	frame        *FrameController
+	// Embedded so the session *is* the menu's SavestatesBackend: slots,
+	// load/save and thumbnails are served without a forwarding layer.
+	*FrameController
 
 	audio       *Audio
 	audioBuf    *AudioBuffer
 	audioPlayer *oto.Player
-	videoConv   VideoConverter
 
 	fps       float64
 	emuFrames atomic.Int64 // retro_run frames since the last FPS sample
@@ -69,10 +67,9 @@ type GameSession struct {
 	// The core runs on its own goroutine and hands finished frames to the app
 	// loop through frames; aspect is published for the presenter because the
 	// core's environment callbacks set it from the emulation goroutine.
-	frames      *frameQueue
-	aspect      atomic.Uint64
-	latestFrame Frame
-	frameMu     sync.Mutex
+	frames frameBuffer
+	gpu    *ebiten.Image // the presenter's texture, sized to the frame
+	aspect atomic.Uint64
 
 	coreStop chan struct{}
 	coreDone chan struct{}
@@ -112,11 +109,9 @@ func (s *GameSession) aspectRatio() float64 {
 	return math.Float64frombits(s.aspect.Load())
 }
 
-// snapshot returns the frame the core converted most recently.
+// snapshot returns the frame the presenter is showing.
 func (s *GameSession) snapshot() Frame {
-	s.frameMu.Lock()
-	defer s.frameMu.Unlock()
-	return s.latestFrame
+	return s.frames.shown()
 }
 
 // NewGameSession loads the core and ROM, binding all subsystems for execution.
@@ -194,7 +189,6 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		settings:         cfg.Settings,
 		coreOptions:      make(map[string]string),
 		persistedOptions: persistedCoreOptions(cfg.Settings, cfg.RomsDir, cfg.System, displayTitle, coreID),
-		frames:           newFrameQueue(),
 	}
 
 	pixelFormat := PixelFormat0RGB1555
@@ -267,8 +261,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			}
 			if av.Timing.FPS > 0 {
 				s.fps = av.Timing.FPS
-				if s.frame != nil {
-					s.frame.SetFPS(av.Timing.FPS)
+				if s.FrameController != nil {
+					s.SetFPS(av.Timing.FPS)
 				}
 			}
 			return true
@@ -278,8 +272,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			return true
 		case EnvironmentGetFastforwarding:
 			ff := false
-			if s.frame != nil {
-				ff = s.frame.FastForwarding()
+			if s.FrameController != nil {
+				ff = s.FastForwarding()
 			}
 			SetBool(data, ff)
 			return true
@@ -305,14 +299,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		if data == nil || width <= 0 || height <= 0 {
 			return
 		}
-		slot, buf := s.frames.Begin(int(width), int(height))
-		if slot >= 0 {
-			frame := s.videoConv.convertInto(buf, data, int(width), int(height), int(pitch), pixelFormat)
-			s.frames.End(slot, int(width), int(height))
-			s.frameMu.Lock()
-			s.latestFrame = frame
-			s.frameMu.Unlock()
-		}
+		buf := s.frames.begin(int(width), int(height))
+		s.frames.end(convertFrame(buf, data, int(width), int(height), int(pitch), pixelFormat))
 	})
 	core.SetAudioSample(func(left, right int16) {
 		s.audioBuf.WriteSamples([]int16{left, right})
@@ -399,9 +387,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		internal = !cfg.Video.HDMI()
 	}
 	s.effects = NewEffects(cfg.Settings, cfg.System, panelW, panelH, internal)
-	s.renderer.effects = s.effects
 
-	s.frame = NewFrameController(FrameConfig{
+	s.FrameController = NewFrameController(FrameConfig{
 		Core:     core,
 		Input:    cfg.Input,
 		FPS:      s.fps,
@@ -461,10 +448,10 @@ func (s *GameSession) coreLoop(stop <-chan struct{}) {
 
 	next := time.Now()
 	for {
-		s.frame.Tick()
+		s.Tick()
 		s.emuFrames.Add(1)
 
-		period := time.Duration(float64(time.Second) / s.frame.Rate())
+		period := time.Duration(float64(time.Second) / s.Rate())
 		if period <= 0 {
 			period = time.Second / 60
 		}
@@ -494,7 +481,7 @@ func (s *GameSession) coreLoop(stop <-chan struct{}) {
 // Pause stops emulation so the menu can touch core state, and switches the app loop to 60 Hz for navigation.
 func (s *GameSession) Pause() {
 	s.stopCore()
-	s.frame.OnPause()
+	s.OnPause()
 	s.PauseAudio()
 	ebiten.SetTPS(60)
 }
@@ -755,10 +742,20 @@ func (s *GameSession) Draw(screen *ebiten.Image) {
 	// The screen is not cleared between frames, and Present letterboxes, so
 	// the backdrop has to be painted here or stale pixels show around the game.
 	screen.Fill(color.Black)
-	if frame, ok := s.frames.Take(); ok {
-		s.renderer.Upload(frame)
+	if frame, ok := s.frames.take(); ok {
+		if s.gpu == nil || s.gpu.Bounds().Dx() != frame.Width || s.gpu.Bounds().Dy() != frame.Height {
+			// A core that changes resolution mid-session needs a new texture;
+			// release the old one or every switch leaks a GPU allocation.
+			if s.gpu != nil {
+				s.gpu.Deallocate()
+			}
+			s.gpu = ebiten.NewImage(frame.Width, frame.Height)
+		}
+		s.gpu.WritePixels(frame.RGBA)
 	}
-	s.renderer.Present(screen, s.aspectRatio())
+	if s.gpu != nil {
+		s.effects.Draw(screen, s.gpu, s.aspectRatio())
+	}
 }
 
 // Layout implements ebiten.Game.
@@ -772,8 +769,8 @@ func (s *GameSession) Layout(w, h int) (int, int) {
 // Close gracefully releases session resources.
 func (s *GameSession) Close() error {
 	s.stopCore()
-	if s.frame != nil {
-		s.frame.Close()
+	if s.FrameController != nil {
+		s.FrameController.Close()
 	}
 	if s.audioBuf != nil {
 		// Unblock the player's parked Read first: PauseAndStopReading waits
@@ -783,7 +780,10 @@ func (s *GameSession) Close() error {
 	if s.audioPlayer != nil {
 		s.audioPlayer.PauseAndStopReading()
 	}
-	s.renderer.Close()
+	if s.gpu != nil {
+		s.gpu.Deallocate()
+		s.gpu = nil
+	}
 	if s.effects != nil {
 		s.effects.Close()
 	}
@@ -799,42 +799,12 @@ func (s *GameSession) Close() error {
 
 // --- SavestatesBackend, consumed by the menu ---
 
-// SaveState serializes the game into the active slot, then advances the active slot to the next empty one.
-func (s *GameSession) SaveState() (int, error) { return s.frame.SaveSavestate() }
-
-// SaveStateSlot serializes the game into the given slot, used by menu saves where the player picked the slot.
-func (s *GameSession) SaveStateSlot(slot int) error { return s.frame.SaveSavestateSlot(slot) }
-
 // SaveOnQuit stores the current state in the active slot before teardown.
 func (s *GameSession) SaveOnQuit() error {
 	s.Pause()
-	_, err := s.frame.SaveSavestate()
+	_, err := s.SaveState()
 	return err
 }
-
-// ActiveStateSlot returns the slot shortcut saves write to.
-func (s *GameSession) ActiveStateSlot() int { return s.frame.ActiveSlot() }
-
-// SetActiveStateSlot moves the shortcut save target.
-func (s *GameSession) SetActiveStateSlot(slot int) { s.frame.SetActiveSlot(slot) }
-
-// NewestStateSlot returns the most recently written slot, or -1 when the game has no savestates.
-func (s *GameSession) NewestStateSlot() int { return s.frame.NewestSlot() }
-
-// Slots reports the savestate slots of the running game.
-func (s *GameSession) Slots() []SavestateSlot { return s.frame.Slots() }
-
-// LoadState restores a savestate slot into the core.
-func (s *GameSession) LoadState(slot int) error { return s.frame.LoadSavestate(slot) }
-
-// DeleteState removes a savestate slot and its thumbnail.
-func (s *GameSession) DeleteState(slot int) error { return s.frame.DeleteSavestate(slot) }
-
-// CompactSlots renumbers the surviving savestate slots to fill deleted gaps.
-func (s *GameSession) CompactSlots() error { return s.frame.CompactSavestates() }
-
-// Thumbnail decodes a slot's thumbnail, if present.
-func (s *GameSession) Thumbnail(slot int) (image.Image, bool) { return s.frame.Thumbnail(slot) }
 
 // gameTitle derives the display and savestate-storage title from a ROM path.
 func gameTitle(romPath string) string {

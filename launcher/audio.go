@@ -75,7 +75,7 @@ type Audio struct {
 	ctx *oto.Context
 
 	mu           sync.RWMutex
-	volume       int
+	volumeLevel  int
 	mixerControl string
 	settings     *SettingsStore
 	stopCh       chan struct{}
@@ -118,12 +118,12 @@ type Audio struct {
 // NewAudio initializes the audio output device, the mixer and the persisted volume level. The launcher may start before PipeWire, so callers retry when this fails instead of failing the whole boot.
 func NewAudio(settings *SettingsStore, notify func(NoticeOptions)) (*Audio, error) {
 	a := &Audio{
-		stopCh:   make(chan struct{}),
-		volCh:    make(chan int, 1),
-		wake:     make(chan struct{}, 1),
-		volume:   100,
-		notify:   notify,
-		settings: settings,
+		stopCh:      make(chan struct{}),
+		volCh:       make(chan int, 1),
+		wake:        make(chan struct{}, 1),
+		volumeLevel: 100,
+		notify:      notify,
+		settings:    settings,
 	}
 	ctx, err := openAudioContext()
 	if err != nil {
@@ -172,7 +172,7 @@ func (a *Audio) restoreVolume() {
 		return
 	}
 	if v := a.settings.Snapshot().Volume; v != nil {
-		a.SetVolume(*v)
+		a.setVolume(*v, false)
 	}
 }
 
@@ -209,37 +209,29 @@ func (a *Audio) NewPlayer(r io.Reader) *oto.Player {
 
 // --- Mixer volume ---
 
-// Volume returns the audio volume percentage (0-100).
-func (a *Audio) Volume() int {
+// volume returns the audio volume percentage (0-100).
+func (a *Audio) volume() int {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.volume
+	return a.volumeLevel
 }
 
-// SetCodecMuted keeps the codec path silent while Bluetooth or HDMI is the active output, even if the volume rocker runs while they are connected.
-func (a *Audio) SetCodecMuted(on bool) { a.codecMuted.Store(on) }
+// VolumeLevel reports the volume on the 0-10 scale the menus use.
+func (a *Audio) VolumeLevel() int { return min(10, (a.volume()+5)/10) }
 
-// ReapplyVolume pushes the current level back to the mixer, used after the codec path is re-enabled following a Bluetooth/HDMI route.
-func (a *Audio) ReapplyVolume() {
-	a.mu.Lock()
-	ctrl := a.mixerControl
-	v := a.volume
-	if ctrl != "" {
-		select {
-		case <-a.volCh:
-		default:
-		}
-		a.volCh <- v
-	}
-	a.mu.Unlock()
-}
+// AddVolume moves the volume by delta percent, clamped to 0-100, and shows the
+// volume pill when the level actually moved. It reports whether it did.
+func (a *Audio) AddVolume(delta int) bool { return a.setVolume(a.volume()+delta, true) }
 
-// SetVolume updates the audio volume (0-100) and synchronizes with the ALSA mixer.
-func (a *Audio) SetVolume(val int) {
+// setVolume applies val (0-100) to the mixer and the saved settings. Only a
+// user-facing move shows the pill: boot restore and route changes stay silent,
+// so they never flash an OSD the player did not ask for.
+func (a *Audio) setVolume(val int, announce bool) bool {
 	val = max(0, min(100, val))
 
 	a.mu.Lock()
-	a.volume = val
+	changed := a.volumeLevel != val
+	a.volumeLevel = val
 	ctrl := a.mixerControl
 	settings := a.settings
 	if ctrl != "" {
@@ -257,7 +249,15 @@ func (a *Audio) SetVolume(val int) {
 			s.Volume = new(val)
 		})
 	}
+	if announce && changed && a.notify != nil {
+		a.notify(HardwareNotice(IconVolume, "Volume", val, 100))
+	}
+	return changed
 }
+
+// setCodecMuted keeps the codec path silent while Bluetooth or HDMI is the
+// active output, even if the volume rocker runs while they are connected.
+func (a *Audio) setCodecMuted(on bool) { a.codecMuted.Store(on) }
 
 // volumeWorker applies coalesced volume levels to the mixer. It reads a.mixerControl without the mutex: probeAudioMixer sets it once during initialization, before the worker starts, and it is never written again.
 func (a *Audio) volumeWorker() {
@@ -298,42 +298,6 @@ func (a *Audio) applyMixerVolume(v int) {
 	_ = exec.Command("amixer", "-q", "sset", "Speaker Amp", "mute").Run()
 }
 
-// VolumeLevel reports the volume on the 0-10 scale the menus use.
-func (a *Audio) VolumeLevel() int {
-	return min(10, (a.Volume()+5)/10)
-}
-
-// SetVolumeLevel sets the volume from the 0-10 menu scale and shows the volume pill.
-func (a *Audio) SetVolumeLevel(level int) {
-	a.SetVolume(max(0, min(10, level)) * 10)
-	a.notifyVolume()
-}
-
-// AdjustVolume steps the audio volume up or down by 5% and shows the volume pill.
-func (a *Audio) AdjustVolume(increase bool) {
-	step := 5
-	if !increase {
-		step = -5
-	}
-	a.SetVolume(a.Volume() + step)
-	a.notifyVolume()
-}
-
-// notifyVolume shows the volume OSD pill. Only the user-facing mutators above
-// call it; SetVolume stays silent so boot restore and route changes do not
-// flash the pill.
-func (a *Audio) notifyVolume() {
-	if a.notify != nil {
-		a.notify(NoticeOptions{
-			Icon:      IconVolume,
-			Title:     "Volume",
-			Value:     a.Volume(),
-			Max:       100,
-			Placement: noticeTopLeft,
-		})
-	}
-}
-
 // probeAudioMixer discovers the mixer control via amixer. The card layout differs between the supported SoCs (Line Out on H700, Master on RK3566), so try the known controls in order rather than pinning one per board. The audible level comes from the Pulse sink when it is up; the raw control's percentage is the fallback.
 func (a *Audio) probeAudioMixer() {
 	if out, err := exec.Command("amixer", "scontrols").Output(); err == nil {
@@ -347,7 +311,7 @@ func (a *Audio) probeAudioMixer() {
 	}
 	if v, ok := a.pulse.volume(); ok {
 		a.mu.Lock()
-		a.volume = v
+		a.volumeLevel = v
 		a.mu.Unlock()
 		return
 	}
@@ -355,7 +319,7 @@ func (a *Audio) probeAudioMixer() {
 		if out, err := exec.Command("amixer", "sget", a.mixerControl).Output(); err == nil {
 			if v, ok := parseAmixerPercent(string(out)); ok {
 				a.mu.Lock()
-				a.volume = v
+				a.volumeLevel = v
 				a.mu.Unlock()
 			}
 		}
@@ -517,10 +481,11 @@ func (a *Audio) applyRoute() {
 	for _, s := range codecOutputs[route] {
 		amixer(codec, "sset", s[0], s[1])
 	}
-	a.SetCodecMuted(route == AudioRouteBluetooth || route == AudioRouteHDMI)
+	a.setCodecMuted(route == AudioRouteBluetooth || route == AudioRouteHDMI)
 	if route == AudioRouteSpeakers || route == AudioRouteHeadphones {
-		// Re-apply the user's level to the codec path that just resumed.
-		a.ReapplyVolume()
+		// Re-apply the user's level to the codec path that just resumed:
+		// setting it again is all a "reapply" ever was.
+		a.setVolume(a.volume(), false)
 	}
 
 	if err := a.pulse.route(route, btAddr); err != nil {

@@ -20,15 +20,33 @@ type Frame struct {
 	RGBA   []byte
 }
 
-// VideoConverter converts raw Libretro framebuffers into RGBA frames.
+// convertFrame expands a raw Libretro framebuffer into an RGBA frame in dst,
+// which must hold width*height*4 bytes.
 //
 // Cores hand us 16-bit or 32-bit pixels; Ebiten only accepts 8-bit RGBA, so a
 // conversion is unavoidable (minarch and Ludo avoid it by uploading the native
 // format to GL). The tables turn the 16-bit expand into one lookup and one
 // 32-bit store per pixel; the previous per-channel bit-twiddling cost ~2.3 ms
 // per frame on the handheld, which was a sixth of the frame budget.
-type VideoConverter struct {
-	rgba []byte
+func convertFrame(dest []byte, frameData unsafe.Pointer, width, height, pitch int, pixelFormat uint32) Frame {
+	if frameData == nil || width <= 0 || height <= 0 || pitch <= 0 {
+		return Frame{}
+	}
+
+	sourceBytes := unsafe.Slice((*byte)(frameData), height*pitch)
+
+	switch pixelFormat {
+	case PixelFormatRGB565:
+		lutOnce.Do(buildRGBATables)
+		convert16Bit(dest, sourceBytes, width, height, pitch, &rgba565)
+	case PixelFormatXRGB8888:
+		convertXRGB8888(dest, sourceBytes, width, height, pitch)
+	case PixelFormat0RGB1555:
+		lutOnce.Do(buildRGBATables)
+		convert16Bit(dest, sourceBytes, width, height, pitch, &rgba1555)
+	}
+
+	return Frame{Width: width, Height: height, RGBA: dest[:width*height*4]}
 }
 
 var (
@@ -51,47 +69,6 @@ func buildRGBATables() {
 		g = uint32(v>>5) & 0x1F
 		b = uint32(v) & 0x1F
 		rgba1555[v] = expand5(r) | expand5(g)<<8 | expand5(b)<<16 | 0xFF000000
-	}
-}
-
-// Convert converts raw core framebuffer data into standard 32-bit RGBA format, reusing the converter's scratch buffer. The result is only valid until the next conversion; callers that hand the pixels across goroutines use convertInto with a buffer they own.
-func (vc *VideoConverter) Convert(frameData unsafe.Pointer, width, height, pitch int, pixelFormat uint32) Frame {
-	if frameData == nil || width <= 0 || height <= 0 || pitch <= 0 {
-		return Frame{}
-	}
-
-	neededBytes := width * height * 4
-	if len(vc.rgba) < neededBytes {
-		vc.rgba = make([]byte, neededBytes)
-	}
-	return vc.convertInto(vc.rgba[:neededBytes], frameData, width, height, pitch, pixelFormat)
-}
-
-// convertInto converts into dst, which must hold width*height*4 bytes.
-func (vc *VideoConverter) convertInto(dest []byte, frameData unsafe.Pointer, width, height, pitch int, pixelFormat uint32) Frame {
-	if frameData == nil || width <= 0 || height <= 0 || pitch <= 0 {
-		return Frame{}
-	}
-
-	sourceBytes := unsafe.Slice((*byte)(frameData), height*pitch)
-
-	if pixelFormat == PixelFormatRGB565 || pixelFormat == PixelFormat0RGB1555 {
-		lutOnce.Do(buildRGBATables)
-	}
-
-	switch pixelFormat {
-	case PixelFormatRGB565:
-		convert16Bit(dest, sourceBytes, width, height, pitch, &rgba565)
-	case PixelFormatXRGB8888:
-		convertXRGB8888(dest, sourceBytes, width, height, pitch)
-	case PixelFormat0RGB1555:
-		convert16Bit(dest, sourceBytes, width, height, pitch, &rgba1555)
-	}
-
-	return Frame{
-		Width:  width,
-		Height: height,
-		RGBA:   dest[:width*height*4],
 	}
 }
 
@@ -135,161 +112,58 @@ func convertXRGB8888(dest, sourceBytes []byte, width, height, pitch int) {
 	}
 }
 
-// frameQueue hands converted frames from the emulation goroutine to the
-// presenter without sharing a buffer. Three slots cover the three states a
-// frame can be in: being filled, waiting for the display, and referenced by a
-// GPU upload that completes at the end of the frame.
+// frameBuffer takes converted frames from the emulation goroutine to the
+// presenter. The producer converts into two ping-pong buffers, never into the
+// published one, so a conversion can never tear a thumbnail taken from it; the
+// presenter swaps the finished buffer into the published frame and only then
+// uploads it to the GPU.
 //
-// The producer never waits: when the display falls behind, the waiting
-// frame is replaced by the newer one, so the presenter always shows the newest
-// image and one slow core frame costs a repeated picture instead of a stall.
-type frameQueue struct {
-	mu    sync.Mutex
-	slots [3]Frame
-	write int // slot being filled by the producer, -1 when idle
-	ready int // newest complete frame, -1 when none
-	held  int // slot the presenter is showing, -1 when none
+// The producer never waits: a frame the display has not collected yet is
+// overwritten, so the presenter always shows the newest image and one slow core
+// frame costs a repeated picture instead of a stall.
+type frameBuffer struct {
+	mu      sync.Mutex
+	pending Frame    // newest complete frame, waiting for the presenter
+	frame   Frame    // the frame the presenter currently shows
+	scratch [2]Frame // producer-private ping-pong buffers
+	next    int
 }
 
-func newFrameQueue() *frameQueue {
-	return &frameQueue{write: -1, ready: -1, held: -1}
-}
-
-// Begin reserves a buffer of at least width*height*4 bytes and returns its slot.
-func (q *frameQueue) Begin(width, height int) (int, []byte) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	slot := -1
-	for i := range q.slots {
-		if i != q.held && i != q.write && i != q.ready {
-			slot = i
-			break
-		}
-	}
-	if slot < 0 {
-		// The presenter has not collected the previous frame yet: replace it
-		// rather than waiting for the display.
-		for i := range q.slots {
-			if i != q.held && i != q.write {
-				slot = i
-				break
-			}
-		}
-	}
-	if slot < 0 {
-		return -1, nil
-	}
-
+// begin returns the producer's buffer for a width×height frame.
+func (b *frameBuffer) begin(width, height int) []byte {
 	need := width * height * 4
-	if cap(q.slots[slot].RGBA) < need {
-		q.slots[slot].RGBA = make([]byte, need)
-	} else {
-		q.slots[slot].RGBA = q.slots[slot].RGBA[:need]
+	if cap(b.scratch[b.next].RGBA) < need {
+		b.scratch[b.next].RGBA = make([]byte, need)
 	}
-	q.write = slot
-	return slot, q.slots[slot].RGBA
+	return b.scratch[b.next].RGBA[:need]
 }
 
-// End publishes the frame filled into slot.
-func (q *frameQueue) End(slot, width, height int) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if slot < 0 || q.write != slot {
-		return
-	}
-	q.slots[slot].Width = width
-	q.slots[slot].Height = height
-	q.ready = slot
-	q.write = -1
+// end publishes the frame the producer just converted.
+func (b *frameBuffer) end(f Frame) {
+	b.mu.Lock()
+	b.pending = f
+	b.mu.Unlock()
+	b.next ^= 1
 }
 
-// Take returns the newest complete frame and releases the one previously shown.
-func (q *frameQueue) Take() (Frame, bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.ready < 0 {
+// take hands the newest frame to the presenter and releases the previous one.
+func (b *frameBuffer) take() (Frame, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pending.RGBA == nil {
 		return Frame{}, false
 	}
-	q.held = q.ready
-	q.ready = -1
-	return q.slots[q.held], true
+	b.frame, b.pending = b.pending, Frame{}
+	return b.frame, true
 }
 
-// Capture returns a private copy of the frame the presenter is showing. Used by the screenshot action, which must not race the producer reusing a slot.
-func (q *frameQueue) Capture() (Frame, bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.held < 0 {
-		return Frame{}, false
-	}
-	f := q.slots[q.held]
-	n := f.Width * f.Height * 4
-	if f.Width <= 0 || f.Height <= 0 || len(f.RGBA) < n {
-		return Frame{}, false
-	}
-	return Frame{Width: f.Width, Height: f.Height, RGBA: append([]byte(nil), f.RGBA[:n]...)}, true
-}
-
-// FrameRenderer handles drawing video frames to the Ebitengine screen. The
-// session attaches its Effects, which own the scaling mode, overlays and bezel.
-type FrameRenderer struct {
-	cachedImage *ebiten.Image
-	effects     *Effects
-}
-
-// Upload copies a converted frame into the GPU-side image.
-func (r *FrameRenderer) Upload(frame Frame) {
-	if frame.Width <= 0 || frame.Height <= 0 || len(frame.RGBA) < frame.Width*frame.Height*4 {
-		return
-	}
-	if r.cachedImage == nil || r.cachedImage.Bounds().Dx() != frame.Width || r.cachedImage.Bounds().Dy() != frame.Height {
-		r.cachedImage = ebiten.NewImage(frame.Width, frame.Height)
-	}
-	r.cachedImage.WritePixels(frame.RGBA)
-}
-
-// Present draws the uploaded frame through the session's effects. A renderer without effects falls back to plain aspect-fit scaling.
-func (r *FrameRenderer) Present(screen *ebiten.Image, aspectRatio float64) {
-	if r.cachedImage == nil {
-		return
-	}
-
-	if r.effects != nil {
-		r.effects.Draw(screen, r.cachedImage, aspectRatio)
-		return
-	}
-
-	sb := screen.Bounds()
-	cw, ch := float64(r.cachedImage.Bounds().Dx()), float64(r.cachedImage.Bounds().Dy())
-
-	ar := aspectRatio
-	if ar <= 0 {
-		ar = cw / ch
-	}
-
-	// The aspect override reshapes the effective source size; fitRect finds
-	// the letterboxed box, and the real frame stretches over it.
-	effW := int(ch*ar + 0.5)
-	scale, ox, oy := fitRect(effW, int(ch), sb.Dx(), sb.Dy(), fitContain)
-	boxW, boxH := float64(effW)*scale, ch*scale
-
-	opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
-	opts.GeoM.Scale(boxW/cw, boxH/ch)
-	opts.GeoM.Translate(float64(sb.Min.X)+float64(ox), float64(sb.Min.Y)+float64(oy))
-
-	screen.DrawImage(r.cachedImage, opts)
-}
-
-// HasFrame reports whether an upload has happened.
-func (r *FrameRenderer) HasFrame() bool { return r.cachedImage != nil }
-
-// Close releases the GPU texture backing the cached frame.
-func (r *FrameRenderer) Close() {
-	if r.cachedImage != nil {
-		r.cachedImage.Deallocate()
-		r.cachedImage = nil
-	}
+// shown returns the frame the presenter is showing. Callers copy what they
+// need under the same lock, e.g. writeThumbnail, so the producer's ping-pong
+// buffers cannot overwrite a thumbnail half-way through.
+func (b *frameBuffer) shown() Frame {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.frame
 }
 
 // --- Display domain ---

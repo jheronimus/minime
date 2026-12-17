@@ -151,10 +151,6 @@ func bootCards() *CardManager {
 	bootProfile("cards.probe.begin")
 	cards.Probe()
 	bootProfile("cards.probe.done")
-	// One-time upgrade from the flat "<title>.st<N>" layout; a no-op once run.
-	for _, card := range cards.Cards() {
-		migrateSavestateLayout(card.SaveDir())
-	}
 	return cards
 }
 

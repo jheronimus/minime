@@ -192,16 +192,16 @@ func (b *Browser) Close() error {
 	return nil
 }
 
-// inputOwner reports the repeat profile the app's button arbiter should use
-// while the browser owns input: the resume prompt is modal (edge-only) while
-// the grid and game editor scroll with auto-repeat.
-func (b *Browser) inputOwner() uiOwner {
+// RepeatDirs reports the auto-repeat the app's button arbiter should apply while
+// the browser owns input: the resume prompt is modal (no repeat) while the grid
+// and game editor scroll.
+func (b *Browser) RepeatDirs() uint32 {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if b.prompt != nil {
-		return uiOwnerDialog
+		return 0
 	}
-	return uiOwnerList
+	return uiRepeatDirs
 }
 
 // SetHDMIMode switches between the handheld carousel and the TV grid.
