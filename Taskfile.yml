@@ -155,11 +155,6 @@ tasks:
           fi
         fi
 
-  bench:
-    desc: Run Go benchmarks with memory stats
-    cmds:
-      - go test -run='^$' -bench=. -benchmem ./launcher
-
   sloc:
     desc: Count production Go SLOC in launcher/ (excludes tests, blanks, comments)
     cmds:
