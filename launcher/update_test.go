@@ -211,18 +211,18 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	m.upd.pending = &Update{Available: true, Board: "h700", DownloadURL: srv.URL, AssetSize: 1}
 	m.upd.mu.Unlock()
 	m.updOverlay = updConfirm
-	m.cur().cursor = 0
+	m.cur().sel = 0
 
 	// A on "Install & Reboot" switches to the dedicated progress screen.
-	if act := m.updateConfirm(1 << DeviceIDJoypadA); act != MenuResultNone {
-		t.Fatalf("expected MenuResultNone, got %v", act)
+	if act := m.updateConfirm(1 << DeviceIDJoypadA); act != signalNone {
+		t.Fatalf("expected signalNone, got %v", act)
 	}
 	if m.updOverlay != updProgress || !m.isBusy() {
 		t.Fatalf("expected progress overlay with install in flight, overlay=%v busy=%v", m.updOverlay, m.isBusy())
 	}
 
 	// Input is locked on the progress screen: nothing navigates or cancels.
-	if act := m.Update(0); act != MenuResultNone {
+	if act := m.Update(0); act != signalNone {
 		t.Fatalf("progress screen must swallow input, got %v", act)
 	}
 	if m.updOverlay != updProgress {
@@ -246,7 +246,7 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	}
 
 	// Cancel returns to main and clears the flow.
-	if act := m.updateConfirm(1 << DeviceIDJoypadB); act != MenuResultNone || m.updOverlay != updNone || m.page != menuPageMain {
+	if act := m.updateConfirm(1 << DeviceIDJoypadB); act != signalNone || m.updOverlay != updNone || m.page != menuPageMain {
 		t.Fatalf("expected back on main, page=%v overlay=%v act=%v", m.page, m.updOverlay, act)
 	}
 }

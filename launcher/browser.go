@@ -26,16 +26,12 @@ type Browser struct {
 	mu     sync.RWMutex
 	roots  []string // mirrors lib roots; tests set it directly
 	games  []GameEntry
-	grid   uiGrid
+	shelf  MenuList // the library: ListGrid on TV, ListCarousel handheld
 	status string
 
 	// edit owns the per-game editor while it is open; the browser does not
 	// navigate while it is up.
 	edit *gameEdit
-
-	// Carousel slide animation: cursor position the strip is gliding from.
-	slideFrom  int
-	slideStart time.Time
 
 	// hdmi switches the launcher to the TV grid layout: a 3×3 page of cards
 	// with row/column rollover instead of the horizontal carousel.
@@ -123,7 +119,7 @@ func (b *Browser) refreshGames() {
 	games := b.lib.Games()
 	b.mu.Lock()
 	b.games = games
-	b.grid.Clamp(len(games))
+	b.shelf.Clamp(len(games))
 	b.focusPendingLocked()
 	b.mu.Unlock()
 }
@@ -173,7 +169,7 @@ func (b *Browser) focusPendingLocked() {
 	}
 	for i, g := range b.games {
 		if g.Root == f.Root && g.System == f.System && strings.EqualFold(g.Title, f.Title) {
-			b.grid.cursor = i
+			b.shelf.sel = i
 			b.pendingFocus = nil
 			return
 		}
@@ -207,9 +203,11 @@ func (b *Browser) inputOwner() uiOwner {
 func (b *Browser) SetHDMIMode(on bool) {
 	b.mu.Lock()
 	b.hdmi = on
-	b.grid.cols = 0
+	b.shelf.cols = 0
+	b.shelf.kind = ListCarousel
 	if on {
-		b.grid.cols = gridColumns
+		b.shelf.kind = ListGrid
+		b.shelf.cols = gridColumns
 	}
 	b.mu.Unlock()
 	if b.lib != nil {
@@ -251,8 +249,8 @@ func (b *Browser) update(pressed uint32) *LaunchRequest {
 	}
 
 	// A finished slide renders its resting frame once, then the cache takes over.
-	if !b.slideStart.IsZero() && time.Since(b.slideStart) >= slideDuration {
-		b.slideStart = time.Time{}
+	if b.slideSettled() {
+		b.shelf.slideAt = time.Time{}
 		b.invalidate()
 	}
 
@@ -263,29 +261,26 @@ func (b *Browser) update(pressed uint32) *LaunchRequest {
 	if len(b.games) == 0 {
 		return nil
 	}
-	prev, nav := b.grid.Update(pressed, len(b.games))
-	if nav {
+	prev := b.shelf.sel
+	if b.shelf.Move(pressed) {
 		b.status = ""
 		// The user took over steering; the boot focus no longer applies.
 		b.pendingFocus = nil
-		// Carousel only: slideFrom is nudged one card past the opposite end
-		// on a wrap so the strip still glides the right way.
-		if !b.hdmi && len(b.games) > 1 && prev != b.grid.cursor {
+		// Carousel only: the glide starts one card past the opposite end on a
+		// wrap, so the strip still travels the short way round.
+		if !b.hdmi && len(b.games) > 1 {
 			n := len(b.games)
-			b.slideFrom = prev
-			b.slideStart = time.Now()
-			if b.grid.cursor == n-1 && prev == 0 {
-				b.slideFrom = n
-			} else if b.grid.cursor == 0 && prev == n-1 {
-				b.slideFrom = -1
+			b.shelf.slideFrom = prev
+			b.shelf.slideAt = time.Now()
+			if b.shelf.sel == n-1 && prev == 0 {
+				b.shelf.slideFrom = n
+			} else if b.shelf.sel == 0 && prev == n-1 {
+				b.shelf.slideFrom = -1
 			}
 		}
-	}
-
-	if b.grid.cursor != prev {
 		b.sfx.PlayCard()
 	}
-	g := b.games[b.grid.cursor]
+	g := b.games[b.shelf.sel]
 	// Start launches immediately, A launches, and Select opens the game
 	// options menu.
 	if pressed&(1<<DeviceIDJoypadStart) != 0 {
@@ -329,7 +324,7 @@ func (b *Browser) updatePrompt(pressed uint32) *LaunchRequest {
 	case dialogConfirmed:
 		b.sfx.PlayEnter()
 		b.prompt = nil
-		if p.dlg.Selected == 0 {
+		if p.dlg.sel == 0 {
 			p.req.Slot = p.slot
 		}
 		return p.req
@@ -399,7 +394,7 @@ func (b *Browser) rescan() {
 	b.mu.Lock()
 	if err == nil {
 		b.games = games
-		b.grid.Clamp(len(games))
+		b.shelf.Clamp(len(games))
 		b.focusPendingLocked()
 	}
 	b.mu.Unlock()
@@ -432,7 +427,7 @@ func (b *Browser) Draw(dst *ebiten.Image) bool {
 	// Transient screens (options, prompt, slide) draw every frame straight to
 	// the screen and keep dirty latched, so the first settled frame re-renders
 	// instead of blitting a canvas that never saw them.
-	if b.edit != nil || b.prompt != nil || !b.slideStart.IsZero() {
+	if b.edit != nil || b.prompt != nil || !b.shelf.slideAt.IsZero() {
 		b.invalidate()
 		b.themeVer = themeVersion.Load()
 		b.render(dst, w, h)
@@ -442,7 +437,7 @@ func (b *Browser) Draw(dst *ebiten.Image) bool {
 	// transient screens (options, prompt, slide) draw every frame straight to
 	// the screen and keep the version moving, so the first settled frame
 	// re-renders the canvas instead of blitting one that never saw them.
-	if b.edit != nil || b.prompt != nil || !b.slideStart.IsZero() {
+	if b.edit != nil || b.prompt != nil || !b.shelf.slideAt.IsZero() {
 		b.invalidate()
 		b.themeVer = themeVersion.Load()
 		b.render(dst, w, h)
@@ -509,11 +504,7 @@ func (b *Browser) render(dst *ebiten.Image, w, h int) {
 		return
 	}
 
-	if b.hdmi {
-		b.drawGrid(dst, w, h)
-	} else {
-		b.drawCarousel(dst, w, h)
-	}
+	b.drawGames(dst, w, h)
 	if b.prompt != nil {
 		b.prompt.dlg.draw(dst)
 	}
@@ -526,120 +517,33 @@ const (
 	gridRows    = 3
 )
 
-// cardOptions builds the ThumbnailOptions every library card shares: the
-// scraped art with its wheel logo once decoded, the wheel-titled placeholder
-// until then.
-func cardOptions(g GameEntry, slot *artSlot, focused bool) ThumbnailOptions {
-	opts := ThumbnailOptions{
-		Scrim:     true,
-		Title:     g.Title,
-		Focused:   focused,
-		StyleSeed: g.System + "\x00" + g.Title,
-	}
+// artMedia builds the Media for one game card: the scraped art and logo once
+// decoded, empty until then.
+func artMedia(g GameEntry, slot *artSlot) Media {
 	if slot != nil && slot.state == artReady {
-		opts.Image = slot.img
-		opts.Logo = slot.logo
+		return Media{Image: slot.img, Logo: slot.logo}
 	}
-	opts.WheelTitle = opts.Logo == nil
-	return opts
+	return Media{}
 }
 
-// drawGrid renders the HDMI launcher page: a 3×3 card grid with the focused card ringed in the accent color. The cursor selects the page implicitly.
-func (b *Browser) drawGrid(screen *ebiten.Image, w, h int) {
-	const (
-		margin = 22
-		gap    = 14
-		bottom = 54 // key hint band
-	)
-	availW := w - 2*margin - (gridColumns-1)*gap
-	availH := h - margin - bottom - (gridRows-1)*gap
-	cardW := availW / gridColumns
-	cardH := availH / gridRows
-	if cardW <= 0 || cardH <= 0 {
-		return
+// gameItems builds one row per game for the browser lists.
+func (b *Browser) gameItems() []MenuItem {
+	items := make([]MenuItem, len(b.games))
+	for i, g := range b.games {
+		items[i] = MenuItem{name: g.Title, media: artMedia(g, b.ensureArt(g, nil, 0, 0))}
 	}
-
-	perPage := gridColumns * gridRows
-	start := (b.grid.cursor / perPage) * perPage
-	end := min(len(b.games), start+perPage)
-
-	near := make(map[string]bool, 3*perPage)
-	var adjacent []int
-	for _, pageStart := range []int{start - perPage, start, start + perPage} {
-		if pageStart < 0 || pageStart >= len(b.games) {
-			continue
-		}
-		for i := pageStart; i < min(len(b.games), pageStart+perPage); i++ {
-			near[artKey(b.games[i])] = true
-			if pageStart != start {
-				adjacent = append(adjacent, i)
-			}
-		}
-	}
-
-	for i := start; i < end; i++ {
-		idx := i - start
-		row, col := idx/gridColumns, idx%gridColumns
-		x := margin + col*(cardW+gap)
-		y := margin + row*(cardH+gap)
-		g := b.games[i]
-		slot := b.ensureArt(g, near, cardW, cardH)
-		drawThumbnail(screen, image.Rect(x, y, x+cardW, y+cardH), cardOptions(g, slot, i == b.grid.cursor))
-	}
-
-	// Prefetch the adjacent pages while this one is on screen, so pressing
-	// next shows completed cards instead of decoding nine images live.
-	for _, i := range adjacent {
-		b.ensureArt(b.games[i], near, cardW, cardH)
-	}
+	return items
 }
 
-// slideDuration is the carousel glide time between cursor positions.
-const slideDuration = 150 * time.Millisecond
+// slideSettled reports whether the carousel glide has finished.
+func (b *Browser) slideSettled() bool {
+	return !b.shelf.slideAt.IsZero() && time.Since(b.shelf.slideAt) >= slideDuration
+}
 
-// drawCarousel renders the flat horizontal carousel (mockup 01): a full-bleed center card with the adjacent library peeking from the screen edges, each card showing its scraped art under a scrim and title.
-func (b *Browser) drawCarousel(screen *ebiten.Image, w, h int) {
-	const gap = 48
-	cardW := w * 68 / 100
-	cardH := h * 70 / 100
-	cardY := h * 15 / 100
-	unit := cardW + gap
-	cx := (w - cardW) / 2
-
-	// Slide animation: the strip glides from the previous cursor position,
-	// easing out over 150ms. The remaining offset decays from the full
-	// old-position shift to zero, so the strip settles exactly on the cursor.
-	slideUnits := 0.0
-	if !b.slideStart.IsZero() {
-		p := min(1.0, float64(time.Since(b.slideStart))/float64(slideDuration))
-		slideUnits = float64(b.slideFrom-b.grid.cursor) * (1 - p) * (1 - p)
-	}
-
-	near := make(map[string]bool, 8)
-	for i := b.grid.cursor - 2; i <= b.grid.cursor+2; i++ {
-		if i >= 0 && i < len(b.games) {
-			near[artKey(b.games[i])] = true
-		}
-	}
-
-	for off := -1; off <= 1; off++ {
-		i := b.grid.cursor + off
-		if i < 0 || i >= len(b.games) {
-			continue
-		}
-		g := b.games[i]
-		slot := b.ensureArt(g, near, cardW, cardH)
-		x := cx + off*unit - int(slideUnits*float64(unit))
-		drawThumbnail(screen, image.Rect(x, cardY, x+cardW, cardY+cardH), cardOptions(g, slot, off == 0))
-	}
-
-	// Preload the next art in the scroll direction.
-	if i := b.grid.cursor + 2; i < len(b.games) {
-		b.ensureArt(b.games[i], near, cardW, cardH)
-	}
-	if i := b.grid.cursor - 2; i >= 0 {
-		b.ensureArt(b.games[i], near, cardW, cardH)
-	}
+// drawGames paints the library through the shared art-list renderer.
+func (b *Browser) drawGames(dst *ebiten.Image, w, h int) {
+	b.shelf.SetItems(b.gameItems())
+	b.shelf.Draw(dst, image.Rect(0, 0, w, h))
 }
 
 // ensureArt returns the artwork slot for a game through the library's decode
@@ -680,10 +584,8 @@ func artKey(g GameEntry) string {
 // of its own beyond navigation and domain calls.
 
 // geScreen identifies one screen of the game editor flow.
-type geScreen int
-
 const (
-	geScreenEdit geScreen = iota
+	geScreenEdit = iota
 	geScreenVersion
 	geScreenCore
 	geScreenMatches
@@ -702,8 +604,7 @@ type gameEdit struct {
 	romsDir string
 	scraper *Scraper
 
-	pageNav[geScreen]
-	pages []uiPage // one per geScreen: heading, rows, cursor, layout, scroll
+	ListStack
 
 	status string // transient message shown in place of the key hints
 
@@ -725,38 +626,38 @@ type gameEdit struct {
 // newGameEdit opens the editor for g.
 func newGameEdit(g GameEntry, scraper *Scraper) *gameEdit {
 	ge := &gameEdit{
-		game:    g,
-		rec:     libraryRecord(g.RomsDir(), g.System, g.Title),
-		cores:   AvailableCores(g.System),
-		romsDir: g.RomsDir(),
-		scraper: scraper,
-		pages:   make([]uiPage, geScreenCount),
+		game:      g,
+		rec:       libraryRecord(g.RomsDir(), g.System, g.Title),
+		cores:     AvailableCores(g.System),
+		romsDir:   g.RomsDir(),
+		scraper:   scraper,
+		ListStack: NewListStack(geScreenCount),
 	}
-	ge.pages[geScreenEdit].title = g.Title
-	ge.pages[geScreenVersion].title = "Version"
-	ge.pages[geScreenCore].title = "Core"
-	ge.pages[geScreenMatches].title = "Search Results"
-	ge.pages[geScreenPreview].title = "Match"
-	ge.pages[geScreenDelete].title = "Delete Game"
-	for i := range ge.pages {
-		ge.pages[i].layout = listCard
+	ge.lists[geScreenEdit].title = g.Title
+	ge.lists[geScreenVersion].title = "Version"
+	ge.lists[geScreenCore].title = "Core"
+	ge.lists[geScreenMatches].title = "Search Results"
+	ge.lists[geScreenPreview].title = "Match"
+	ge.lists[geScreenDelete].title = "Delete Game"
+	for i := range ge.lists {
+		ge.lists[i].kind = ListCard
 	}
 	ge.page = geScreenEdit
 	return ge
 }
 
 // cur returns the screen on screen; its embedded list owns that screen's rows.
-func (ge *gameEdit) cur() *uiPage { return &ge.pages[ge.page] }
+func (ge *gameEdit) cur() *MenuList { return ge.Cur() }
 
 // enterPage pushes the current screen for B to unwind to.
-func (ge *gameEdit) enterPage(p geScreen) {
-	ge.enter(p)
+func (ge *gameEdit) enterPage(p int) {
+	ge.Enter(int(p))
 	ge.status = ""
 }
 
 // backToParent pops to the screen that opened the current one (the editor at the top level).
 func (ge *gameEdit) backToParent() {
-	ge.back(geScreenEdit)
+	ge.Back(geScreenEdit)
 	ge.status = ""
 }
 
@@ -790,13 +691,13 @@ func (ge *gameEdit) items() []MenuItem {
 	for i, kind := range rows {
 		switch kind {
 		case geRowVersion:
-			items[i] = MenuItem{label: "Version", value: ge.game.Versions[ge.currentVersionIndex()].Label, chevron: true}
+			items[i] = MenuItem{name: "Version", value: ge.game.Versions[ge.currentVersionIndex()].Label, chevron: true}
 		case geRowCore:
-			items[i] = MenuItem{label: "Core", value: coreDisplayName(ge.chosenCore()), chevron: true}
+			items[i] = MenuItem{name: "Core", value: coreDisplayName(ge.chosenCore()), chevron: true}
 		case geRowRescrape:
-			items[i] = MenuItem{label: "Rescrape"}
+			items[i] = MenuItem{name: "Rescrape"}
 		case geRowDelete:
-			items[i] = MenuItem{label: "Delete", destructive: true}
+			items[i] = MenuItem{name: "Delete", destructive: true}
 		}
 	}
 	return items
@@ -805,7 +706,7 @@ func (ge *gameEdit) items() []MenuItem {
 func (ge *gameEdit) versionItems() []MenuItem {
 	items := make([]MenuItem, len(ge.game.Versions))
 	for i, v := range ge.game.Versions {
-		items[i] = MenuItem{label: v.Label}
+		items[i] = MenuItem{name: v.Label}
 	}
 	return items
 }
@@ -815,7 +716,7 @@ func (ge *gameEdit) coreItems() []MenuItem {
 	chosen := ge.chosenCore()
 	for i, c := range ge.cores {
 		on := c == chosen
-		items[i] = MenuItem{label: coreDisplayName(c), checked: &on}
+		items[i] = MenuItem{name: coreDisplayName(c), checked: on}
 	}
 	return items
 }
@@ -823,7 +724,7 @@ func (ge *gameEdit) coreItems() []MenuItem {
 func (ge *gameEdit) matchItems() []MenuItem {
 	items := make([]MenuItem, len(ge.matches))
 	for i, mt := range ge.matches {
-		items[i] = MenuItem{label: mt.Name, value: mt.Value()}
+		items[i] = MenuItem{name: mt.Name, value: mt.Value()}
 	}
 	return items
 }
@@ -940,21 +841,17 @@ func (ge *gameEdit) updateEdit(b *Browser, pressed uint32) {
 	switch ge.rows()[ge.cur().Cursor()] {
 	case geRowVersion:
 		ge.enterPage(geScreenVersion)
-		ge.pages[geScreenVersion].cursor = ge.currentVersionIndex()
+		ge.lists[geScreenVersion].sel = ge.currentVersionIndex()
 	case geRowCore:
 		ge.enterPage(geScreenCore)
-		ge.pages[geScreenCore].cursor = ge.currentCoreIndex()
+		ge.lists[geScreenCore].sel = ge.currentCoreIndex()
 	case geRowRescrape:
 		ge.kb = &oskPrompt{}
 		ge.kb.open(ge.scrapeOSK(ge.game.Title))
 		ge.kbReopen = nil
 	case geRowDelete:
-		ge.confirm = &dialog{
-			Title:    "Delete game",
-			Body:     "Removes the ROM and its artwork. Savestates are kept.",
-			Actions:  []string{"Cancel", "Delete"},
-			Selected: 0,
-		}
+		dlg := newDialog("Delete game", "Removes the ROM and its artwork. Savestates are kept.", "Cancel", "Delete")
+		ge.confirm = &dlg
 		ge.enterPage(geScreenDelete)
 	}
 }
@@ -1027,8 +924,7 @@ func (ge *gameEdit) updatePreview(b *Browser, pressed uint32) {
 				}
 				ge.rec = libraryRecord(ge.romsDir, ge.game.System, ge.game.Title)
 				b.sfx.PlayEnter()
-				ge.parents = ge.parents[:0]
-				ge.page = geScreenEdit
+				ge.Reset(geScreenEdit)
 				ge.status = ""
 			})
 		}()
@@ -1046,7 +942,7 @@ func (ge *gameEdit) updateDelete(b *Browser, pressed uint32) {
 		ge.confirm = nil
 		ge.backToParent()
 	case dialogConfirmed:
-		if ge.confirm.Selected != 1 {
+		if ge.confirm.sel != 1 {
 			b.sfx.PlayBack()
 			ge.backToParent()
 			return
@@ -1079,7 +975,7 @@ func (ge *gameEdit) startSearch(b *Browser, value string) {
 	ge.status = ""
 	ge.searching = true
 	ge.enterPage(geScreenMatches)
-	ge.pages[geScreenMatches].Reset()
+	ge.Cur().Reset()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	go func() {
 		defer cancel()
@@ -1179,127 +1075,72 @@ func (ge *gameEdit) deleteGame(settings *SettingsStore) error {
 func (ge *gameEdit) draw(screen *ebiten.Image, w, h int, thumb *artSlot) {
 	if ge.kb != nil {
 		ge.kb.drawPage(screen, theme.bg)
-	} else {
-		switch ge.page {
-		case geScreenEdit:
-			ge.drawOptionPage(screen, w, h, len(ge.rows()), ge.game.System, thumb, ge.items())
-		case geScreenVersion:
-			ge.drawVersion(screen, w, h, thumb)
-		case geScreenCore:
-			ge.drawOptionPage(screen, w, h, len(ge.cores), ge.game.System+" · Core", thumb, ge.coreItems())
-		case geScreenMatches:
-			ge.drawMatches(screen, w, h, thumb)
-		case geScreenPreview:
-			ge.drawPreview(screen, w, h)
-		case geScreenDelete:
-			ge.drawDelete(screen)
-		}
-	}
-	ge.drawFooter(screen, w, h)
-}
-
-// drawCard paints the modal with the game header and returns the rect its rows are drawn in.
-func (ge *gameEdit) drawCard(screen *ebiten.Image, w, h, rowH, rowCount int, subtitle string, thumb *artSlot) image.Rectangle {
-	const panelW = 420
-	headerH := 84
-	panelH := headerH + rowCount*rowH + 12
-	x := (w - panelW) / 2
-	y := (h - panelH) / 2
-	drawModal(screen, image.Rect(x, y, x+panelW, y+panelH))
-
-	opts := ThumbnailOptions{Filter: ebiten.FilterLinear}
-	if thumb != nil && thumb.state == artReady && thumb.img != nil {
-		opts.Image = thumb.img
-	} else {
-		opts.Emblem = true
-	}
-	drawThumbnail(screen, image.Rect(x+20, y+16, x+72, y+68), opts)
-	drawText(screen, ge.game.Title, float64(x+88), float64(y+18),
-		TextOptions{Size: textTitle, Weight: weightSemiBold})
-	drawText(screen, subtitle, float64(x+88), float64(y+22+int(textHeight("Ay", textTitle, weightSemiBold))),
-		TextOptions{Size: textSmall, Color: theme.textMuted})
-	drawSurface(screen, image.Rect(x+20, y+76, x+panelW-20, y+77), SurfaceOptions{Radius: 0, Fill: theme.border})
-	return image.Rect(x, y+headerH, x+panelW, y+headerH+rowCount*rowH)
-}
-
-// drawRows renders the card header plus the screen's row list.
-func (ge *gameEdit) drawRows(screen *ebiten.Image, w, h int, rowH, rowCount int, subtitle string, thumb *artSlot, items []MenuItem) {
-	r := ge.drawCard(screen, w, h, rowH, rowCount, subtitle, thumb)
-	page := ge.cur()
-	page.SetItems(items)
-	page.Draw(screen, r)
-}
-
-// drawOptionPage renders a picker screen: the card header plus up to
-// Capacity visible rows of items.
-func (ge *gameEdit) drawOptionPage(screen *ebiten.Image, w, h int, count int, subtitle string, thumb *artSlot, items []MenuItem) {
-	const rowH = 44
-	visible := min(count, ge.cur().Capacity(h-200))
-	ge.drawRows(screen, w, h, rowH, visible, subtitle, thumb, items)
-}
-
-func (ge *gameEdit) drawVersion(screen *ebiten.Image, w, h int, thumb *artSlot) {
-	subtitle := fmt.Sprintf("%s · %d versions", ge.game.System, len(ge.game.Versions))
-	ge.drawOptionPage(screen, w, h, len(ge.game.Versions), subtitle, thumb, ge.versionItems())
-}
-
-func (ge *gameEdit) drawMatches(screen *ebiten.Image, w, h int, thumb *artSlot) {
-	const rowH = 44
-	if ge.searching {
-		r := ge.drawCard(screen, w, h, rowH, 1, "Searching…", thumb)
-		drawRow(screen, image.Rect(r.Min.X+16, r.Min.Y, r.Max.X-16, r.Min.Y+rowH-8),
-			RowOptions{Label: "Searching ScreenScraper…", Filled: true})
+		ge.drawHints(screen, h)
 		return
 	}
-	subtitle := fmt.Sprintf("%s · %d results", ge.game.System, len(ge.matches))
-	ge.drawOptionPage(screen, w, h, len(ge.matches), subtitle, thumb, ge.matchItems())
+
+	page := ge.cur()
+	page.media = artMedia(ge.game, thumb)
+	page.subtitle = ge.subtitle()
+
+	switch ge.page {
+	case geScreenPreview:
+		drawModal(screen, image.Rect(0, 0, w, h))
+		drawMedia(screen, image.Rect((w-360)/2, (h-h*55/100)/2-10, (w-360)/2+360, (h-h*55/100)/2-10+h*55/100),
+			Media{Image: ge.previewBG, Logo: ge.previewLogo}, ge.chosen.Name, "", true, false)
+		drawRow(screen, image.Rect(24, h-96, w-24, h-56),
+			MenuItem{name: ge.chosen.Name, value: ge.chosen.Value()}, false, rowStyle{centered: true})
+	case geScreenDelete:
+		if ge.confirm != nil {
+			ge.confirm.draw(screen)
+		}
+	default:
+		page.SetItems(ge.pageItems())
+		page.Draw(screen, screen.Bounds())
+	}
+	ge.drawHints(screen, h)
 }
 
-func (ge *gameEdit) drawPreview(screen *ebiten.Image, w, h int) {
-	drawModal(screen, image.Rect(0, 0, w, h))
-
-	const cardW = 360
-	cardH := h * 55 / 100
-	x := (w - cardW) / 2
-	y := (h-cardH)/2 - 10
-	opts := ThumbnailOptions{
-		Image:      ge.previewBG,
-		Logo:       ge.previewLogo,
-		WheelTitle: ge.previewLogo == nil,
-		Emblem:     ge.previewBG == nil,
-		Scrim:      true,
-		Focused:    true,
-		Filter:     ebiten.FilterLinear,
+// subtitle is the card header's second line: what the screen is showing.
+func (ge *gameEdit) subtitle() string {
+	switch ge.page {
+	case geScreenVersion:
+		return fmt.Sprintf("%s · %d versions", ge.game.System, len(ge.game.Versions))
+	case geScreenCore:
+		return ge.game.System + " · Core"
+	case geScreenMatches:
+		if ge.searching {
+			return ge.game.System + " · Searching…"
+		}
+		return fmt.Sprintf("%s · %d results", ge.game.System, len(ge.matches))
 	}
-	drawThumbnail(screen, image.Rect(x, y, x+cardW, y+cardH), opts)
-
-	titleY := y + cardH + 14
-	drawText(screen, ge.chosen.Name, float64(w/2), float64(titleY),
-		TextOptions{Size: textTitle, Weight: weightSemiBold, Align: alignCenter})
-	drawText(screen, ge.chosen.Value(), float64(w/2), float64(titleY+6+int(textHeight("Ay", textTitle, weightSemiBold))),
-		TextOptions{Size: textSmall, Color: theme.textMuted, Align: alignCenter})
-
-	if ge.previewLoading {
-		drawText(screen, "Saving…", float64(w/2), float64(h-70), TextOptions{Size: textSmall, Color: theme.textMuted, Align: alignCenter})
-	}
+	return ge.game.System
 }
 
-func (ge *gameEdit) drawDelete(screen *ebiten.Image) {
-	if ge.confirm != nil {
-		ge.confirm.draw(screen)
+// pageItems is the row set the current screen shows.
+func (ge *gameEdit) pageItems() []MenuItem {
+	switch ge.page {
+	case geScreenVersion:
+		return ge.versionItems()
+	case geScreenCore:
+		return ge.coreItems()
+	case geScreenMatches:
+		if ge.searching {
+			return []MenuItem{{name: "Searching ScreenScraper…"}}
+		}
+		return ge.matchItems()
 	}
+	return ge.items()
 }
 
-// drawFooter paints the screen's key hints, or the pending status message.
-func (ge *gameEdit) drawFooter(screen *ebiten.Image, w, h int) {
+// drawHints paints the screen's key hints, or the pending status message.
+func (ge *gameEdit) drawHints(screen *ebiten.Image, h int) {
 	if ge.status != "" {
 		drawStatusLine(screen, h, ge.status)
 		return
 	}
-	var hints []barItem
+	hints := []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
 	switch ge.page {
-	case geScreenEdit, geScreenVersion, geScreenCore, geScreenMatches:
-		hints = []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
 	case geScreenPreview:
 		hints = []barItem{{Badge: "X", Text: "Set"}, {Badge: "B", Text: "Back"}}
 	case geScreenDelete:

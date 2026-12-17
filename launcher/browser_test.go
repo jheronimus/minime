@@ -141,7 +141,7 @@ func TestBrowserFocusesLastGame(t *testing.T) {
 	focusedTitle := func() string {
 		b.mu.RLock()
 		defer b.mu.RUnlock()
-		return b.games[b.grid.cursor].Title
+		return b.games[b.shelf.sel].Title
 	}
 
 	setLast(&LastGame{Root: cardRoot, System: "gb", Title: "Beta"})
