@@ -172,6 +172,62 @@ func (p *Power) AdjustBrightness(increase bool) {
 // point it at a fake device tree.
 var backlightGlob = "/sys/class/backlight/*"
 
+// --- GPU clock ---
+
+// gpuDevfreqGlob matches the GPU's devfreq device; a var so tests can point it
+// at a fake device tree.
+var gpuDevfreqGlob = "/sys/class/devfreq/*.gpu"
+
+// gpuClock remembers the governors a held clock replaced, so releasing it puts
+// back what was there instead of guessing at a default.
+var gpuClock struct {
+	mu      sync.Mutex
+	held    bool
+	restore map[string]string // governor path -> governor to restore
+}
+
+// HeldGPUClock pins the GPU at its maximum frequency for the duration of a
+// session and restores the previous governor afterwards. It is not reference
+// counted: the launcher runs one session at a time.
+//
+// Why pin rather than let devfreq decide: the only governor a Panfrost GPU
+// offers is simple_ondemand, which samples busy time over a 50 ms window and
+// scales from the floor frequency upwards. Emulation is a burst of draws per
+// frame with the GPU idle between them, so the sample reads as idle and the
+// clock only rises after a frame that already needed it. That keeps the GPU on
+// a tile-setup-rate limit for the frames that matter.
+func HeldGPUClock(on bool) {
+	gpuClock.mu.Lock()
+	defer gpuClock.mu.Unlock()
+
+	dirs, _ := filepath.Glob(gpuDevfreqGlob)
+	switch {
+	case on && !gpuClock.held:
+		gpuClock.restore = make(map[string]string, len(dirs))
+		for _, dir := range dirs {
+			path := filepath.Join(dir, "governor")
+			prev, err := readTrimmed(path)
+			if err != nil {
+				continue
+			}
+			if err := os.WriteFile(path, []byte("performance\n"), 0644); err != nil {
+				fmt.Fprintf(os.Stderr, "gpu clock: pin %s: %v\n", dir, err)
+				continue
+			}
+			gpuClock.restore[path] = prev
+		}
+		gpuClock.held = len(gpuClock.restore) > 0
+	case !on && gpuClock.held:
+		for path, prev := range gpuClock.restore {
+			if err := os.WriteFile(path, []byte(prev+"\n"), 0644); err != nil {
+				fmt.Fprintf(os.Stderr, "gpu clock: restore %s: %v\n", path, err)
+			}
+		}
+		gpuClock.restore = nil
+		gpuClock.held = false
+	}
+}
+
 // probeBacklight discovers the backlight device. The chosen path is fixed during initialization and immutable afterwards, so SetBrightness may read it under the state mutex alone.
 func (p *Power) probeBacklight() {
 	entries, err := filepath.Glob(backlightGlob)

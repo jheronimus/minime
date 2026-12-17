@@ -51,6 +51,7 @@ var ssRegions = []string{"wor", "us", "eu", "jp"}
 var systemScreenscraperIDs = map[string]int{
 	"32x":    19,  // Sega 32X
 	"arcade": 75,  // Arcade (FBNeo)
+	"dc":     23,  // Dreamcast
 	"fc":     3,   // NES / Famicom
 	"gb":     9,   // Game Boy
 	"gba":    12,  // Game Boy Advance
