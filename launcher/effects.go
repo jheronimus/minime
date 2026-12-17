@@ -206,7 +206,7 @@ func (e *Effects) Options() []CoreOption {
 	if e.cfg.Scaling == ScalingNative {
 		opts = append(opts, CoreOption{
 			Key:         "scale",
-			Label:       "Scale Factor",
+			Label:       "Scale factor",
 			Value:       strconv.Itoa(e.cfg.Scale),
 			Default:     "0",
 			Description: "Force the integer multiple used by Native scaling.\nAuto picks the largest that fits the screen.",
@@ -223,7 +223,7 @@ func (e *Effects) Options() []CoreOption {
 	opts = append(opts,
 		CoreOption{
 			Key:         "effect",
-			Label:       "Screen Effect",
+			Label:       "Screen effect",
 			Value:       string(e.cfg.Effect),
 			Default:     "",
 			Description: "Grid simulates an LCD pixel grid.\nScanlines simulate CRT lines.\nEffects look best with Native scaling.",

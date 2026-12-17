@@ -283,10 +283,10 @@ func (v *Video) pollHDMI() {
 	v.SetHDMIMode(next)
 	if v.deps.Notify != nil {
 		if next {
-			v.deps.Notify(NoticeOptions{Icon: IconCheck, Title: "HDMI Connected",
+			v.deps.Notify(NoticeOptions{Icon: IconCheck, Title: "HDMI connected",
 				Subtitle: "720p · Internal screen off", Placement: noticeTopLeft})
 		} else {
-			v.deps.Notify(NoticeOptions{Title: "HDMI Disconnected", Placement: noticeTopLeft})
+			v.deps.Notify(NoticeOptions{Title: "HDMI disconnected", Placement: noticeTopLeft})
 		}
 	}
 	if v.deps.Reexec != nil {

@@ -105,7 +105,7 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
-	wantSystem := []string{"Wi-Fi", "Bluetooth", "Interface", "Check for updates", "Power Off"}
+	wantSystem := []string{"Wi-Fi", "Bluetooth", "Interface", "Check for updates", "Power off"}
 	if len(sysItems) != len(wantSystem) {
 		t.Fatalf("expected %d system rows, got %+v", len(wantSystem), sysItems)
 	}
@@ -148,7 +148,7 @@ func TestMenuContextSwitching(t *testing.T) {
 		t.Fatalf("expected menu to close on Quit Game")
 	}
 
-	// Power Off is a launcher entry: the in-game menu only leaves the game.
+	// Power off is a launcher entry: the in-game menu only leaves the game.
 	m.Open(false, "")
 	m.cur().sel = 4
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != signalPoweroff {
@@ -365,7 +365,7 @@ func TestMenuDiskPage(t *testing.T) {
 	m.SetDiscs(&stubDiscs{count: 1})
 	m.Open(true, "Test")
 	for _, it := range m.mainItems() {
-		if it.name == "Switch Disc" {
+		if it.name == "Switch disc" {
 			t.Fatal("single-disc game must not offer a swap entry")
 		}
 	}
@@ -376,7 +376,7 @@ func TestMenuDiskPage(t *testing.T) {
 	items := m.mainItems()
 	diskRow := -1
 	for i, it := range items {
-		if it.name == "Switch Disc" {
+		if it.name == "Switch disc" {
 			diskRow = i
 			if it.value != "1/3" {
 				t.Fatalf("expected tray value 1/3, got %q", it.value)
@@ -414,7 +414,7 @@ func TestMenuDiskPage(t *testing.T) {
 	m.Open(true, "Test")
 	items = m.mainItems()
 	for i, it := range items {
-		if it.name == "Switch Disc" {
+		if it.name == "Switch disc" {
 			if it.value != "2/3" {
 				t.Fatalf("expected tray value 2/3 after the swap, got %q", it.value)
 			}
@@ -486,7 +486,7 @@ func TestMenuAccountsPage(t *testing.T) {
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != signalNone || m.page != menuPageInterface {
 		t.Fatalf("expected interface page, got page=%v act=%v", m.page, act)
 	}
-	m.cur().sel = 2 // Theme, Interface Sounds, Scraper account
+	m.cur().sel = 2 // Theme, Interface sounds, Scraper account
 	if act := m.updateInterface(1 << DeviceIDJoypadA); act != signalNone || m.page != menuPageAccounts {
 		t.Fatalf("expected accounts page, got page=%v act=%v", m.page, act)
 	}

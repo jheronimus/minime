@@ -400,9 +400,11 @@ func (b *Browser) artFor(g GameEntry) *artSlot {
 }
 
 // Draw renders the browser into dst, which reports whether dst was written.
-// The retained canvas is re-rendered only when the view changed, and blitted
-// only when present says the frame is worth showing: an idle launcher writes
-// nothing, so Ebiten skips the buffer swap and sleeps a refresh interval.
+// The retained canvas is re-rendered only when the view changed. A stale
+// canvas is always redrawn and blitted, because the screen may hold a frame
+// from before the change (a game that has just exited); only a current canvas
+// waits for present, so an idle launcher still writes nothing and Ebiten
+// skips the buffer swap.
 func (b *Browser) Draw(dst *ebiten.Image, present bool) bool {
 	if b.lib != nil {
 		b.lib.DrainArt()
@@ -432,9 +434,6 @@ func (b *Browser) Draw(dst *ebiten.Image, present bool) bool {
 		return true
 	}
 	b.settleGlide()
-	if !present && b.canvas != nil {
-		return false
-	}
 
 	resize := b.canvas == nil || b.canvas.Bounds().Dx() != w || b.canvas.Bounds().Dy() != h
 	themeChanged := b.themeVer != themeVersion.Load()
@@ -450,6 +449,11 @@ func (b *Browser) Draw(dst *ebiten.Image, present bool) bool {
 		b.themeVer = themeVersion.Load()
 		b.render(b.canvas, w, h)
 		b.canvasVer = version
+	} else if !present {
+		// The canvas is current and nothing asked to present it, so the screen
+		// still holds the last presented frame. Declining here keeps an idle
+		// launcher from paying for a buffer swap.
+		return false
 	}
 	dst.DrawImage(b.canvas, nil)
 	return true
@@ -665,9 +669,9 @@ func newGameEdit(g GameEntry, scraper *Scraper) *gameEdit {
 	ge.lists[geScreenEdit].title = g.Title
 	ge.lists[geScreenVersion].title = "Version"
 	ge.lists[geScreenCore].title = "Core"
-	ge.lists[geScreenMatches].title = "Search Results"
+	ge.lists[geScreenMatches].title = "Search results"
 	ge.lists[geScreenPreview].title = "Match"
-	ge.lists[geScreenDelete].title = "Delete Game"
+	ge.lists[geScreenDelete].title = "Delete game"
 	for i := range ge.lists {
 		ge.lists[i].kind = ListCard
 	}

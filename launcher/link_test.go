@@ -11,15 +11,15 @@ import (
 
 func TestWiFiNotice(t *testing.T) {
 	// Crossing onto a network names it; dropping off names the old one.
-	if n, ok := wifiNotice("", "Home-5G"); !ok || n.Title != "Wi-Fi Connected" || n.Subtitle != "Home-5G" {
+	if n, ok := wifiNotice("", "Home-5G"); !ok || n.Title != "Wi-Fi connected" || n.Subtitle != "Home-5G" {
 		t.Fatalf("connect = %+v ok=%v, want a connected notice for Home-5G", n, ok)
 	}
-	if n, ok := wifiNotice("Home-5G", ""); !ok || n.Title != "Wi-Fi Disconnected" || n.Subtitle != "Home-5G" {
+	if n, ok := wifiNotice("Home-5G", ""); !ok || n.Title != "Wi-Fi disconnected" || n.Subtitle != "Home-5G" {
 		t.Fatalf("disconnect = %+v ok=%v, want a disconnected notice for Home-5G", n, ok)
 	}
 
 	// Roaming between networks counts as one connect, not disconnect+connect.
-	if n, ok := wifiNotice("Home-5G", "CoffeeShop"); !ok || n.Title != "Wi-Fi Connected" {
+	if n, ok := wifiNotice("Home-5G", "CoffeeShop"); !ok || n.Title != "Wi-Fi connected" {
 		t.Fatalf("roam = %+v ok=%v, want a connected notice", n, ok)
 	}
 
@@ -65,11 +65,11 @@ func TestBluetoothDeviceNotice(t *testing.T) {
 	pad := BluetoothDevice{Address: "aa", Name: "Pad", Kind: BTKindGamepad}
 
 	n, ok := btDeviceNotice(true, pods)
-	if !ok || n.Title != "Bluetooth Connected" || n.Subtitle != "Pods · "+BTKindAudio.String() {
+	if !ok || n.Title != "Bluetooth connected" || n.Subtitle != "Pods · "+BTKindAudio.String() {
 		t.Fatalf("audio connect = %+v ok=%v", n, ok)
 	}
 	n, ok = btDeviceNotice(false, pods)
-	if !ok || n.Title != "Bluetooth Disconnected" || n.Subtitle != "Pods" {
+	if !ok || n.Title != "Bluetooth disconnected" || n.Subtitle != "Pods" {
 		t.Fatalf("audio disconnect = %+v ok=%v", n, ok)
 	}
 
@@ -90,7 +90,7 @@ func TestBluezPublishDeviceDiff(t *testing.T) {
 	c.publishDeviceDiff([]BluetoothDevice{
 		{Address: "bb", Name: "Pods", Kind: BTKindAudio, Connected: true},
 	})
-	if len(notices) != 1 || notices[0].Title != "Bluetooth Connected" {
+	if len(notices) != 1 || notices[0].Title != "Bluetooth connected" {
 		t.Fatalf("first refresh = %+v, want one connected notice", notices)
 	}
 
@@ -108,7 +108,7 @@ func TestBluezPublishDeviceDiff(t *testing.T) {
 	c.publishDeviceDiff([]BluetoothDevice{
 		{Address: "aa", Name: "Pad", Kind: BTKindGamepad, Connected: true},
 	})
-	if len(notices) != 1 || notices[0].Title != "Bluetooth Disconnected" || notices[0].Subtitle != "Pods" {
+	if len(notices) != 1 || notices[0].Title != "Bluetooth disconnected" || notices[0].Subtitle != "Pods" {
 		t.Fatalf("device swap = %+v, want one disconnected notice for Pods", notices)
 	}
 	if !reflect.DeepEqual(c.prevConnected, []BluetoothDevice{{Address: "aa", Name: "Pad", Kind: BTKindGamepad, Connected: true}}) {

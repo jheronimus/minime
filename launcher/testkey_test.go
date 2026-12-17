@@ -9,7 +9,7 @@ func TestMenuKeyTesterLauncherOnly(t *testing.T) {
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != signalNone || m.page != menuPageInterface {
 		t.Fatalf("expected interface page, page=%v act=%v", m.page, act)
 	}
-	m.cur().sel = 3 // Key Tester, below Theme, Interface Sounds and Scraper account
+	m.cur().sel = 3 // Key tester, below Theme, Interface sounds and Scraper account
 	if act := m.updateInterface(1 << DeviceIDJoypadA); act != signalNone || m.page != menuPageKeyTest {
 		t.Fatalf("expected key tester page, page=%v act=%v", m.page, act)
 	}
@@ -28,7 +28,7 @@ func TestMenuKeyTesterLauncherOnly(t *testing.T) {
 	// the Interface page it now lives on is not reachable from a game.
 	m.Open(true, "Test")
 	for _, it := range m.mainItems() {
-		if it.name == "Interface" || it.name == "Key Tester" {
+		if it.name == "Interface" || it.name == "Key tester" {
 			t.Fatal("key tester must not appear in the in-game menu")
 		}
 	}

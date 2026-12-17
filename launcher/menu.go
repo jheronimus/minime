@@ -28,7 +28,7 @@ import (
 func newMenuStack() ListStack {
 	st := NewListStack(menuPageCount)
 	titles := map[int]string{
-		menuPageMain:         "System Menu",
+		menuPageMain:         "System menu",
 		menuPageOptions:      "Options",
 		menuPageWiFi:         "Wi-Fi",
 		menuPageBT:           "Bluetooth",
@@ -36,7 +36,7 @@ func newMenuStack() ListStack {
 		menuPageEffects:      "Effects",
 		menuPageAccounts:     "Scraper account",
 		menuPageInterface:    "Interface",
-		menuPageKeyTest:      "Key Tester",
+		menuPageKeyTest:      "Key tester",
 	}
 	for page, title := range titles {
 		st.lists[page].title = title
@@ -323,7 +323,7 @@ func NewMenu(cfg MenuConfig) *Menu {
 		dispatch:   newDispatcher(),
 	}
 	m.upd = NewUpdater(m.dispatch.post, m.setStatus, m.setBusy)
-	m.updDlg = newDialog("System Update", "", "Install & Reboot", "Cancel")
+	m.updDlg = newDialog("System update", "", "Install & reboot", "Cancel")
 	return m
 }
 
@@ -337,7 +337,7 @@ func (m *Menu) Open(inGame bool, title string) {
 	m.open = true
 	m.inGame = inGame
 	if title == "" {
-		title = "System Menu"
+		title = "System menu"
 	}
 	m.lists[menuPageMain].title = title
 	// A fresh menu starts every page at the top; within a session the pages
@@ -509,7 +509,7 @@ func (m *Menu) volumeItem() MenuItem {
 		level = m.audio.VolumeLevel()
 	}
 	return MenuItem{
-		name:  "Sound Volume",
+		name:  "Sound volume",
 		value: strconv.Itoa(level),
 		open:  func() Signal { m.changeVolume(1); return signalNone },
 		cycle: m.changeVolume,
@@ -564,7 +564,7 @@ func (m *Menu) mainItems() []MenuItem {
 		// never show it.
 		if n := m.diskCount(); n > 1 {
 			items = append(items, MenuItem{
-				name:  "Switch Disc",
+				name:  "Switch disc",
 				value: fmt.Sprintf("%d/%d", m.currentDisk(n)+1, n),
 				open:  func() Signal { m.sfx.PlayEnter(); m.enterDisks(); return signalNone },
 			})
@@ -581,7 +581,7 @@ func (m *Menu) mainItems() []MenuItem {
 		{name: "Bluetooth", value: m.bluetoothValue(), open: m.openBT},
 		{name: "Interface", open: func() Signal { m.enterPage(menuPageInterface); return signalNone }},
 		{name: "Check for updates", open: func() Signal { m.sfx.PlayEnter(); m.startUpdateCheck(); return signalNone }},
-		{name: "Power Off", destructive: true, open: func() Signal { m.sfx.PlayBack(); m.Close(); return signalPoweroff }},
+		{name: "Power off", destructive: true, open: func() Signal { m.sfx.PlayBack(); m.Close(); return signalPoweroff }},
 	}
 	if m.controllersConnected() {
 		// Keep the controller-only entry next to the other system settings,
@@ -716,11 +716,11 @@ func (m *Menu) requestConfirm(slot int, load, resumeAfter bool) {
 	m.ssConfirmResume = resumeAfter
 	m.ssConfirmLoad = load
 	if load {
-		m.ssConfirm = newDialog("Load Save State?",
+		m.ssConfirm = newDialog("Load save state?",
 			fmt.Sprintf("Slot %d will replace the current game.\nProgress since it was saved will be lost.", slot+1),
 			"Load", "Cancel")
 	} else {
-		m.ssConfirm = newDialog("Overwrite Save?",
+		m.ssConfirm = newDialog("Overwrite save?",
 			fmt.Sprintf("Slot %d already has a save state.", slot+1),
 			"Overwrite", "Cancel")
 	}
@@ -941,13 +941,13 @@ func (m *Menu) interfaceItems() []MenuItem {
 			cycle: func(dir int) { m.cycleInterface(dir); m.sfx.PlayNav() },
 		},
 		{
-			name:  "Interface Sounds",
+			name:  "Interface sounds",
 			value: soundsVal,
 			open:  func() Signal { m.toggleInterfaceSounds(); return signalNone },
 			cycle: func(int) { m.toggleInterfaceSounds() },
 		},
 		{name: "Scraper account", value: m.accountsValue(), open: func() Signal { m.enterAccounts(); return signalNone }},
-		{name: "Key Tester", open: func() Signal { m.enterKeyTest(); return signalNone }},
+		{name: "Key tester", open: func() Signal { m.enterKeyTest(); return signalNone }},
 	}
 }
 
@@ -1005,8 +1005,8 @@ func (m *Menu) accountsItems() []MenuItem {
 		pass = strings.Repeat("*", min(len(p), 20))
 	}
 	return []MenuItem{
-		{name: "ScreenScraper Login", value: user, open: func() Signal { m.askScreenscraperUser(); return signalNone }},
-		{name: "ScreenScraper Password", value: pass, open: func() Signal { m.askScreenscraperPassword(); return signalNone }},
+		{name: "ScreenScraper login", value: user, open: func() Signal { m.askScreenscraperUser(); return signalNone }},
+		{name: "ScreenScraper password", value: pass, open: func() Signal { m.askScreenscraperPassword(); return signalNone }},
 	}
 }
 
@@ -1025,7 +1025,7 @@ func (m *Menu) updateAccounts(pressed uint32) Signal {
 func (m *Menu) askScreenscraperUser() {
 	st := m.settings.Snapshot()
 	m.openOSK(oskRequest{
-		heading: "ScreenScraper Login",
+		heading: "ScreenScraper login",
 		initial: stringDeref(st.ScreenscraperUser),
 		submit:  m.saveScreenscraperUser,
 	})
@@ -1035,7 +1035,7 @@ func (m *Menu) askScreenscraperUser() {
 func (m *Menu) askScreenscraperPassword() {
 	st := m.settings.Snapshot()
 	m.openOSK(oskRequest{
-		heading: "ScreenScraper Password",
+		heading: "ScreenScraper password",
 		initial: stringDeref(st.ScreenscraperPassword),
 		masked:  true,
 		submit:  m.saveScreenscraperPassword,
@@ -1105,7 +1105,7 @@ func powerToggleItem(label string, powered, scanning bool) MenuItem {
 	if powered {
 		value = "On"
 		if scanning {
-			value = "On (Scanning...)"
+			value = "On (scanning...)"
 		}
 	}
 	return MenuItem{name: label, value: value, fixed: true}
@@ -1371,9 +1371,9 @@ func (m *Menu) updateGameSettings(pressed uint32) Signal {
 	}
 	if len(m.gs.draft) > 0 && pressed&(1<<DeviceIDJoypadB) != 0 {
 		m.gs.saveAsk = true
-		m.gs.save = newDialog("Save Settings",
+		m.gs.save = newDialog("Save settings",
 			"Apply these settings to this game only, or always for this core?\nAlways applies to every game and system using this emulator.",
-			"This Game", "Always")
+			"This game", "Always")
 		m.sfx.PlayEnter()
 		return signalNone
 	}
@@ -1573,7 +1573,7 @@ func (m *Menu) enterDisks() {
 		return
 	}
 	m.trayOpen = true
-	m.tray = MenuList{title: "Switch Disc", kind: ListDialog, maxRows: 6}
+	m.tray = MenuList{title: "Switch disc", kind: ListDialog, maxRows: 6}
 	m.tray.sel = m.currentDisk(n)
 }
 
@@ -1746,7 +1746,7 @@ func drawMenuStatus(screen *ebiten.Image, h int, st string) {
 // cardTitle is the heading drawn at the top-left of the menu.
 func (m *Menu) cardTitle() string {
 	if m.updOverlay == updProgress {
-		return "Updating System"
+		return "Updating system"
 	}
 	return m.cur().title
 }

@@ -372,7 +372,7 @@ func (p *Power) checkLowBattery() {
 			}
 			if p.deps.Notify != nil {
 				p.deps.Notify(NoticeOptions{
-					Title:     "Battery Low",
+					Title:     "Battery low",
 					Subtitle:  subtitle,
 					Placement: noticeTopCenter,
 					Duration:  lowBatteryDeadline,

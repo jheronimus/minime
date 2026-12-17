@@ -73,9 +73,9 @@ func NewWiFiService(notify func(NoticeOptions)) WiFiBackend {
 func wifiNotice(prev, next string) (NoticeOptions, bool) {
 	switch {
 	case next != "" && next != prev:
-		return NoticeOptions{Icon: IconWifi, Title: "Wi-Fi Connected", Subtitle: next, Placement: noticeTopLeft}, true
+		return NoticeOptions{Icon: IconWifi, Title: "Wi-Fi connected", Subtitle: next, Placement: noticeTopLeft}, true
 	case next == "" && prev != "":
-		return NoticeOptions{Icon: IconWifiOff, Title: "Wi-Fi Disconnected", Subtitle: prev, Placement: noticeTopLeft}, true
+		return NoticeOptions{Icon: IconWifiOff, Title: "Wi-Fi disconnected", Subtitle: prev, Placement: noticeTopLeft}, true
 	}
 	return NoticeOptions{}, false
 }
@@ -87,11 +87,11 @@ func btDeviceNotice(connected bool, d BluetoothDevice) (NoticeOptions, bool) {
 	}
 	if connected {
 		return NoticeOptions{
-			Icon: IconBluetoothConnected, Tint: noticeNeutral, Title: "Bluetooth Connected",
+			Icon: IconBluetoothConnected, Tint: noticeNeutral, Title: "Bluetooth connected",
 			Subtitle: d.Name + " · " + d.Kind.String(), Placement: noticeTopLeft,
 		}, true
 	}
-	return NoticeOptions{Icon: IconBluetoothOff, Tint: noticeNeutral, Title: "Bluetooth Disconnected", Subtitle: d.Name, Placement: noticeTopLeft}, true
+	return NoticeOptions{Icon: IconBluetoothOff, Tint: noticeNeutral, Title: "Bluetooth disconnected", Subtitle: d.Name, Placement: noticeTopLeft}, true
 }
 
 // diffBluetoothDevices reports the device transitions between two connected sets, keyed by address when present and name otherwise.

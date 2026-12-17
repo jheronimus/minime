@@ -439,13 +439,13 @@ func (is *InputService) notifyControllers() {
 	is.mu.Unlock()
 	for _, c := range connected {
 		is.notify(NoticeOptions{
-			Icon: IconBluetoothConnected, Tint: noticeNeutral, Title: "Controller Connected",
+			Icon: IconBluetoothConnected, Tint: noticeNeutral, Title: "Controller connected",
 			Subtitle: fmt.Sprintf("%s · Player %d", c.Name, c.Port+1), Placement: noticeTopLeft,
 		})
 	}
 	for _, c := range disconnected {
 		is.notify(NoticeOptions{
-			Icon: IconBluetoothOff, Tint: noticeNeutral, Title: "Controller Disconnected",
+			Icon: IconBluetoothOff, Tint: noticeNeutral, Title: "Controller disconnected",
 			Subtitle: c.Name, Placement: noticeTopLeft,
 		})
 	}

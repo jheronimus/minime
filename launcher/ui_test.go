@@ -74,6 +74,27 @@ func TestUseTheme(t *testing.T) {
 	}
 }
 
+func TestAlignBaseline(t *testing.T) {
+	const rowH = 44
+	const labelSize, labelW = textBody + 2, float64(weightSemiBold)
+	const valueSize, valueW = textSmall, float64(weightRegular)
+
+	// Box centering leaves the smaller value run ~1.5px above the label.
+	labelBase := float64(vcenterY(0, rowH, labelSize, labelW)) + textFace(labelSize, labelW).Metrics().HAscent
+	oldBase := float64(vcenterY(0, rowH, valueSize, valueW)) + textFace(valueSize, valueW).Metrics().HAscent
+	if labelBase-oldBase < 1 {
+		t.Fatalf("expected box centering to misalign the runs, delta=%v", labelBase-oldBase)
+	}
+
+	// alignBaseline puts them on one baseline, to within the rounding to a
+	// whole starting y that drawText takes.
+	base := float64(alignBaseline(0, rowH, valueSize, valueW, labelSize, labelW)) +
+		textFace(valueSize, valueW).Metrics().HAscent
+	if d := math.Abs(base - labelBase); d > 1 {
+		t.Fatalf("alignBaseline delta = %v, want within 1px of the label baseline", d)
+	}
+}
+
 func TestThemeIndexByName(t *testing.T) {
 	// Removed palette names (e.g. "DMG" persisted by older builds) fall back
 	// to the default Light palette.
@@ -359,7 +380,7 @@ func TestOSDVisibility(t *testing.T) {
 	}
 
 	// An explicit duration overrides the default window.
-	o.show(NoticeOptions{Title: "State Saved", Duration: 3 * time.Second})
+	o.show(NoticeOptions{Title: "State saved", Duration: 3 * time.Second})
 	now = now.Add(2 * time.Second)
 	if !o.visible() {
 		t.Fatal("osd expired before the explicit duration")
