@@ -144,9 +144,9 @@ func (m *CardManager) loop() {
 		if m.notify != nil && state != dataCardNeedsFormat {
 			n := NoticeOptions{Placement: noticeTopLeft}
 			if state == dataCardMounted {
-				n.Icon, n.Title, n.Subtitle = IconCheck, "SD Card Mounted", device
+				n.Icon, n.Title, n.Subtitle = IconCheck, "SD card mounted", device
 			} else {
-				n.Title = "SD Card Removed"
+				n.Title = "SD card removed"
 			}
 			m.notify(n)
 		}

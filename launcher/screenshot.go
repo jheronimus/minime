@@ -94,7 +94,7 @@ func (a *app) takeScreenshot() {
 	path, err := a.session.Screenshot()
 	if err != nil {
 		a.osd.show(NoticeOptions{
-			Title:     "Screenshot Failed",
+			Title:     "Screenshot failed",
 			Subtitle:  err.Error(),
 			Placement: noticeTopLeft,
 		})
@@ -102,7 +102,7 @@ func (a *app) takeScreenshot() {
 	}
 	a.osd.show(NoticeOptions{
 		Icon:      IconCheck,
-		Title:     "Screenshot Saved",
+		Title:     "Screenshot saved",
 		Subtitle:  filepath.Base(filepath.Dir(path)) + "/" + filepath.Base(path),
 		Placement: noticeTopLeft,
 	})
@@ -123,12 +123,12 @@ func (a *app) captureSystemScreenshot(screen *ebiten.Image) {
 		err = writeScreenshotPNG(path, Frame{Width: w, Height: h, RGBA: pixels})
 	}
 	if err != nil {
-		a.osd.show(NoticeOptions{Title: "Screenshot Failed", Subtitle: err.Error(), Placement: noticeTopLeft})
+		a.osd.show(NoticeOptions{Title: "Screenshot failed", Subtitle: err.Error(), Placement: noticeTopLeft})
 		return
 	}
 	a.osd.show(NoticeOptions{
 		Icon:      IconCheck,
-		Title:     "Screenshot Saved",
+		Title:     "Screenshot saved",
 		Subtitle:  filepath.Base(path),
 		Placement: noticeTopLeft,
 	})

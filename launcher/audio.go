@@ -495,7 +495,7 @@ func (a *Audio) applyRoute() {
 		a.mu.Unlock()
 	}
 	if toast && a.notify != nil {
-		a.notify(NoticeOptions{Icon: IconVolume, Title: "Audio Output", Subtitle: route.String(), Placement: noticeTopLeft})
+		a.notify(NoticeOptions{Icon: IconVolume, Title: "Audio output", Subtitle: route.String(), Placement: noticeTopLeft})
 	}
 }
 

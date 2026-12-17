@@ -213,7 +213,7 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	m.updOverlay = updConfirm
 	m.cur().sel = 0
 
-	// A on "Install & Reboot" switches to the dedicated progress screen.
+	// A on "Install & reboot" switches to the dedicated progress screen.
 	if act := m.updateConfirm(1 << DeviceIDJoypadA); act != signalNone {
 		t.Fatalf("expected signalNone, got %v", act)
 	}

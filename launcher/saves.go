@@ -1274,7 +1274,7 @@ func (a *app) saveStateSlot() {
 	}
 	if err := a.pausedForTouch(func() error { return a.session.SaveStateSlot(slot) }); err != nil {
 		a.osd.show(NoticeOptions{
-			Title:     "Save Failed",
+			Title:     "Save failed",
 			Subtitle:  err.Error(),
 			Placement: noticeTopLeft,
 		})
@@ -1282,7 +1282,7 @@ func (a *app) saveStateSlot() {
 	}
 	a.osd.show(NoticeOptions{
 		Icon:      IconCheck,
-		Title:     "State Saved",
+		Title:     "State saved",
 		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
 		Placement: noticeTopLeft,
 	})
@@ -1293,7 +1293,7 @@ func (a *app) loadStateSlot() {
 	slot := a.session.NewestStateSlot()
 	if slot < 0 {
 		a.osd.show(NoticeOptions{
-			Title:     "No Save States",
+			Title:     "No save states",
 			Placement: noticeTopLeft,
 		})
 		return
@@ -1308,7 +1308,7 @@ func (a *app) loadStateSlot() {
 	}
 	if err := a.pausedForTouch(func() error { return a.session.LoadState(slot) }); err != nil {
 		a.osd.show(NoticeOptions{
-			Title:     "Load Failed",
+			Title:     "Load failed",
 			Subtitle:  err.Error(),
 			Placement: noticeTopLeft,
 		})
@@ -1316,7 +1316,7 @@ func (a *app) loadStateSlot() {
 	}
 	a.osd.show(NoticeOptions{
 		Icon:      IconCheck,
-		Title:     "State Loaded",
+		Title:     "State loaded",
 		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
 		Placement: noticeTopLeft,
 	})
@@ -1330,7 +1330,7 @@ func (a *app) cycleSaveSlot(dir int) {
 	slot := (a.session.ActiveStateSlot() + dir + count) % count
 	a.session.SetActiveStateSlot(slot)
 	a.osd.show(NoticeOptions{
-		Title:     "Save Slot",
+		Title:     "Save slot",
 		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
 		Placement: noticeBottomCenter,
 	})

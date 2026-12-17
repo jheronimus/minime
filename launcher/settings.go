@@ -262,9 +262,9 @@ func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 	if prompt == nil {
 		return false, nil
 	}
-	title := "Newer Settings on TF2"
+	title := "Newer settings on TF2"
 	if fresh {
-		title = "Settings Found on TF2"
+		title = "Settings found on TF2"
 	}
 	dir, delta := "newer", age
 	if delta < 0 {

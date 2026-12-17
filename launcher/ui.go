@@ -339,7 +339,9 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it MenuItem, sel bool, st row
 			drawIcon(dst, IconChevronRight, image.Rect(vx-12, rc-6, vx, rc+6), IconOptions{Color: valueColor})
 			vx -= 16
 		}
-		drawText(dst, it.value, float64(vx), float64(vcenterY(r.Min.Y, h, textSmall, weightRegular)),
+		// The value sits on the label's baseline, not on its own box center.
+		drawText(dst, it.value, float64(vx),
+			float64(alignBaseline(r.Min.Y, h, textSmall, weightRegular, size, weight)),
 			TextOptions{Size: textSmall, Color: valueColor, Align: alignRight})
 	}
 	ix := vx
@@ -1309,6 +1311,16 @@ func drawLabelDirect(dst *ebiten.Image, s string, x, y float64, o TextOptions, c
 // vcenterY returns the line-box top y that vertically centers size/weight text in a boxH tall band starting at y.
 func vcenterY(y, boxH int, size, weight float64) int {
 	return y + (boxH-int(textHeight("Ay", size, weight)))/2
+}
+
+// alignBaseline returns the line-box top y that puts size/weight text on the
+// same baseline as reference text already centered in the same band. Box
+// centering is size-relative, so a smaller run of text centered on its own
+// sits a pixel or two above a larger one beside it; sharing a baseline keeps
+// a row's label and its value on one line.
+func alignBaseline(y, boxH int, size, weight float64, refSize, refWeight float64) int {
+	delta := textFace(refSize, refWeight).Metrics().HAscent - textFace(size, weight).Metrics().HAscent
+	return vcenterY(y, boxH, refSize, refWeight) + int(math.Round(delta))
 }
 
 // ellipsizeText shortens s to fit maxW on one line, ending with an ellipsis when text had to be dropped.

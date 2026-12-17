@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/hajimehoshi/ebiten/v2"
 )
 
 func mustWriteFile(t *testing.T, path, content string) {
@@ -160,6 +162,29 @@ func TestBrowserFocusesLastGame(t *testing.T) {
 	b.lib.rescan()
 	if got := focusedTitle(); got != "Gamma" {
 		t.Fatalf("late focus = %q, want Gamma", got)
+	}
+}
+
+// TestBrowserDrawRepaintsStaleCanvas pins the handoff after a game exits: the
+// app invalidates the browser and presents a frame whose screen still holds
+// the last game frame, so a stale canvas must be redrawn and blitted even when
+// the frame itself is not worth presenting. Only a current canvas may idle.
+func TestBrowserDrawRepaintsStaleCanvas(t *testing.T) {
+	b := &Browser{shelf: MenuList{kind: ListCarousel}}
+	dst := ebiten.NewImage(640, 480)
+
+	b.invalidate()
+	if !b.Draw(dst, false) {
+		t.Fatal("a stale canvas must be redrawn and blitted even without a present")
+	}
+	if b.canvasVer != b.version.Load() {
+		t.Fatalf("canvas still stale after Draw: canvasVer=%d version=%d", b.canvasVer, b.version.Load())
+	}
+
+	// With the canvas current and nothing to present, the browser writes
+	// nothing so Ebiten can skip the buffer swap.
+	if b.Draw(dst, false) {
+		t.Fatal("a current canvas should idle when the frame is not presented")
 	}
 }
 

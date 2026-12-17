@@ -484,7 +484,7 @@ func (a *app) closeSession() {
 	// leaving a game never loses progress that was not saved by hand.
 	if err := a.session.SaveOnQuit(); err != nil {
 		a.osd.show(NoticeOptions{
-			Title:     "Save Failed",
+			Title:     "Save failed",
 			Subtitle:  err.Error(),
 			Placement: noticeTopLeft,
 		})
@@ -527,7 +527,7 @@ func (a *app) toggleMenu() {
 		}
 		return
 	}
-	title := "System Menu"
+	title := "System menu"
 	if a.session != nil {
 		a.session.Pause()
 		// The menu owns the paused state while it is open.
@@ -758,7 +758,7 @@ func (a *app) update() error {
 			}
 			a.osd.show(NoticeOptions{
 				Icon:      IconCheck,
-				Title:     "Disc Inserted",
+				Title:     "Disc inserted",
 				Subtitle:  fmt.Sprintf("Disc %d", a.menu.SwappedDisc()),
 				Placement: noticeTopLeft,
 			})
@@ -912,7 +912,7 @@ func (a *app) Layout(w, h int) (int, int) {
 func (a *app) raiseFormatPrompt() {
 	a.cardPrompted = true
 	a.dialog = &dialog{}
-	*a.dialog = newDialog("TF2 Is Not FAT32",
+	*a.dialog = newDialog("TF2 is not FAT32",
 		"Format it as a Minime TF2 card?\nEverything on it will be erased.",
 		"Format", "Cancel")
 	a.dialog.onAnswer = func(choice int) {
@@ -950,7 +950,7 @@ func (a *app) promptSettingsSync(d SyncDecision) bool {
 func (a *app) confirmSettingsAdoption() {
 	_ = a.settings.Reload()
 	a.dialog = &dialog{}
-	*a.dialog = newDialog("Settings Applied", "Reboot the device to take effect?", "Reboot", "Later")
+	*a.dialog = newDialog("Settings applied", "Reboot the device to take effect?", "Reboot", "Later")
 	a.dialog.onAnswer = func(choice int) {
 		if choice == 0 {
 			a.requestRestart()
