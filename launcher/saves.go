@@ -977,7 +977,12 @@ const stateSizeProbeFrames = 60
 // stateSize returns the cached serialized state size, re-probing the core when the cache expires.
 func (fc *FrameController) stateSize() int {
 	if fc.sizeProbe <= 0 {
+		first := fc.cachedStateSize == 0
 		fc.cachedStateSize = int(fc.core.SerializeSize())
+		if first {
+			fmt.Fprintf(os.Stderr, "rewind: state size %d bytes, cadence %d frames\n",
+				fc.cachedStateSize, rewindCadence(fc.cachedStateSize))
+		}
 		fc.sizeProbe = stateSizeProbeFrames
 	}
 	fc.sizeProbe--
@@ -987,6 +992,13 @@ func (fc *FrameController) stateSize() int {
 // rewindCadence returns the capture spacing for the current state size. A capture serializes the whole machine state on the emulation thread, so a large-state core (mGBA, PCSX) pays several milliseconds every cadence; the default 16 frames turned that into a visible hitch. Widening the spacing trades rewind granularity for a steady frame rate.
 func rewindCadence(size int) int {
 	switch {
+	case size >= 16<<20:
+		// A core like flycast serializes tens of megabytes per capture (37 MB
+		// measured for Dreamcast), which shows up as a measurable drop in frame
+		// rate. Widening the spacing keeps rewind usable at ~1.5s granularity
+		// instead of spending the frame budget on history nobody scrubs at
+		// frame precision.
+		return rewindCadenceFrames * 6
 	case size >= 4<<20:
 		return rewindCadenceFrames * 3
 	case size >= 1<<20:

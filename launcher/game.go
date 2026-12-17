@@ -658,9 +658,37 @@ func (s *GameSession) Options() []CoreOption {
 	return opts
 }
 
-// optionValue returns the saved override for key, or the core's default. It runs while the core declares its options, so load-time reads already see user values instead of only the live menu changes.
+// coreOptionDefaults are values minime prefers over what a core declares for
+// itself. A core ships defaults tuned for a desktop, where its render target is
+// free; on this SoC each pixel of a hardware-rendering core's output has to be
+// copied out through uncached memory every frame, so resolution is the single
+// most expensive thing a core can ask for.
+var coreOptionDefaults = map[string]map[string]string{
+	"flycast": {
+		// Dreamcast renders at 640x480 by default. The panel is 640x480, so half
+		// resolution is upscaled to the same size while the per-pixel readback
+		// cost roughly quarters: measured 31 fps at 640x480 against 52 at
+		// 320x240 on Rez.
+		"reicast_internal_resolution": "320x240",
+
+		// Skip a frame when the render queue is still busy. Measured a real
+		// gain only on scenes that are CPU-bound inside the core: Crazy Taxi
+		// 18.9 -> 22.4 fps, Sonic Adventure 18.0 -> 18.9. "more" measured the
+		// same as "some", so the gentler setting is the default.
+		"reicast_auto_skip_frame": "some",
+	},
+}
+
+// optionValue returns the value the core should see for key: the user's saved
+// override, else minime's own preference for this core, else the core's default. It runs while the core declares its options, so load-time reads already see user values instead of only the live menu changes.
 func (s *GameSession) optionValue(key, def string) string {
-	if val, ok := s.persistedOptions[key]; ok && val != def {
+	if val, ok := s.persistedOptions[key]; ok {
+		if val != def {
+			s.optionsChanged = true
+		}
+		return val
+	}
+	if val, ok := coreOptionDefaults[s.coreName][key]; ok && val != def {
 		s.optionsChanged = true
 		return val
 	}
