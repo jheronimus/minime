@@ -280,7 +280,6 @@ func (s *ListStack) root(page int) { s.stack = s.stack[:0]; s.page = page }
 // rowStyle is how one row is painted. The list kind decides it; a screen
 // never sets one.
 type rowStyle struct {
-	large    bool
 	filled   bool
 	centered bool
 	onScrim  bool
@@ -294,10 +293,7 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it MenuItem, sel bool, st row
 	}
 	const padX = 16
 	h := r.Dy()
-	size, weight := textBody, float64(weightRegular)
-	if st.large {
-		size, weight = textBody+2, weightSemiBold
-	}
+	size, weight := textBody+2, float64(weightSemiBold)
 
 	var fill color.RGBA
 	switch {
@@ -455,10 +451,10 @@ func drawList(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 				w += int(textWidth(v, textSmall, weightRegular)) + 26
 			}
 			row.Max.X = min(row.Max.X, row.Min.X+max(w, 168))
-			drawRow(dst, row, l.items[i], i == l.sel, rowStyle{large: true, onScrim: true})
+			drawRow(dst, row, l.items[i], i == l.sel, rowStyle{onScrim: true})
 		case ListCard:
 			inset := image.Rect(row.Min.X+16, row.Min.Y, row.Max.X-16, row.Max.Y)
-			drawRow(dst, inset, l.items[i], i == l.sel, rowStyle{filled: true})
+			drawRow(dst, inset, l.items[i], i == l.sel, rowStyle{filled: true, onScrim: true})
 		default:
 			drawRow(dst, row, l.items[i], i == l.sel, rowStyle{onScrim: true})
 		}
@@ -544,7 +540,7 @@ func drawDialog(dst *ebiten.Image, l *MenuList) {
 	for i := l.start; i < len(l.items) && i < l.start+maxRows; i++ {
 		ty := cy + (i-l.start)*(rowH+rowGap)
 		drawRow(dst, image.Rect(x+inset, ty, x+panelW-inset, ty+rowH), l.items[i],
-			i == l.sel, rowStyle{centered: true, large: true, filled: true})
+			i == l.sel, rowStyle{centered: true, filled: true})
 	}
 }
 

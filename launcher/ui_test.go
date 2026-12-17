@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -377,5 +378,158 @@ func TestCPUFontMatchesEbitenSplashMetrics(t *testing.T) {
 	}
 	if lit == 0 {
 		t.Fatal("cpu.draw produced no non-transparent pixels")
+	}
+}
+func TestOSDVisibility(t *testing.T) {
+	now := time.Unix(0, 0)
+	o := osd{now: func() time.Time { return now }}
+
+	// The zero value renders nothing.
+	if o.visible() {
+		t.Fatal("zero-value osd visible")
+	}
+
+	// show opens a visibility window; it closes after osdVisibleFor.
+	o.show(NoticeOptions{Title: "Volume", Value: 50, Max: 100})
+	if !o.visible() {
+		t.Fatal("osd not visible after show")
+	}
+	now = now.Add(osdVisibleFor)
+	if o.visible() {
+		t.Fatal("osd still visible past the window")
+	}
+
+	// Showing again after expiry reopens the window.
+	o.show(NoticeOptions{Title: "Brightness", Value: 7, Max: 10})
+	if !o.visible() {
+		t.Fatal("osd not visible after re-show")
+	}
+	if o.opts.Title != "Brightness" || o.opts.Value != 7 || o.opts.Max != 10 {
+		t.Fatalf("osd fields = %q %d/%d", o.opts.Title, o.opts.Value, o.opts.Max)
+	}
+
+	// An explicit duration overrides the default window.
+	o.show(NoticeOptions{Title: "State Saved", Duration: 3 * time.Second})
+	now = now.Add(2 * time.Second)
+	if !o.visible() {
+		t.Fatal("osd expired before the explicit duration")
+	}
+	now = now.Add(time.Second)
+	if o.visible() {
+		t.Fatal("osd still visible past the explicit duration")
+	}
+}
+
+// --- MenuList model ---
+
+func TestMenuListNavigation(t *testing.T) {
+	l := MenuList{items: make([]MenuItem, 5)}
+	if !l.moveCursorIn(1 << DeviceIDJoypadDown) {
+		t.Fatal("Down did not move")
+	}
+	if l.sel != 1 {
+		t.Fatalf("sel = %d, want 1", l.sel)
+	}
+	// Wraps at either end.
+	l.moveCursorIn(1 << DeviceIDJoypadUp)
+	if l.sel != 0 {
+		t.Fatalf("sel = %d, want 0", l.sel)
+	}
+	l.moveCursorIn(1 << DeviceIDJoypadUp)
+	if l.sel != 4 {
+		t.Fatalf("sel = %d, want wrap to 4", l.sel)
+	}
+	l.moveCursorIn(1 << DeviceIDJoypadDown)
+	if l.sel != 0 {
+		t.Fatalf("sel = %d, want wrap to 0", l.sel)
+	}
+}
+
+func TestMenuListClampTracksItems(t *testing.T) {
+	l := MenuList{items: make([]MenuItem, 4)}
+	l.sel = 3
+	l.SetItems(make([]MenuItem, 2))
+	if l.sel != 1 {
+		t.Fatalf("sel = %d, want clamp to 1", l.sel)
+	}
+	l.SetItems(nil)
+	if l.sel != 0 {
+		t.Fatalf("sel = %d, want 0 on empty", l.sel)
+	}
+}
+
+func TestCarouselMoveUsesLeftRight(t *testing.T) {
+	l := MenuList{kind: ListCarousel, items: make([]MenuItem, 3)}
+	// Up and Down must not move a carousel.
+	if l.Move(1 << DeviceIDJoypadDown) {
+		t.Fatal("Down moved a carousel")
+	}
+	if !l.Move(1<<DeviceIDJoypadRight) || l.sel != 1 {
+		t.Fatalf("Right sel = %d, want 1", l.sel)
+	}
+	// A carousel ignores vertical input but a grid does not.
+	g := MenuList{kind: ListGrid, cols: 3, items: make([]MenuItem, 9)}
+	if !g.Move(1<<DeviceIDJoypadDown) || g.sel != 3 {
+		t.Fatalf("grid Down sel = %d, want 3", g.sel)
+	}
+}
+
+func TestGlideConvergesAndIsFrameRateIndependent(t *testing.T) {
+	l := MenuList{gliding: true, glide: 0, sel: 1}
+	// Many small steps must land on the cursor and report settled.
+	for range 600 {
+		if !l.Glide(time.Second / 60) {
+			break
+		}
+	}
+	if l.gliding || math.Abs(l.glide-1) > 1e-9 {
+		t.Fatalf("glide did not settle: glide=%v gliding=%v", l.glide, l.gliding)
+	}
+
+	// One long step must not overshoot past the target.
+	m := MenuList{gliding: true, glide: 0, sel: 3}
+	m.Glide(2 * time.Second)
+	if m.glide > 3+1e-9 {
+		t.Fatalf("glide overshot: %v", m.glide)
+	}
+}
+
+func TestGlideToTakesShortWayRound(t *testing.T) {
+	// Stepping forward past the end (0 -> n-1) arrives from the right.
+	l := MenuList{sel: 4}
+	l.GlideTo(0, 5)
+	if l.glide <= 4 {
+		t.Fatalf("forward wrap glide = %v, want > 4", l.glide)
+	}
+	// Stepping backward past the start (n-1 -> 0) arrives from the left.
+	l = MenuList{sel: 0}
+	l.GlideTo(4, 5)
+	if l.glide >= 0 {
+		t.Fatalf("backward wrap glide = %v, want < 0", l.glide)
+	}
+}
+
+func TestVisibleWindowFollowsGlide(t *testing.T) {
+	l := MenuList{kind: ListCarousel, items: make([]MenuItem, 10)}
+	l.sel, l.glide = 5, 5
+	from, to := l.visible(len(l.items))
+	if from != 4 || to != 7 {
+		t.Fatalf("visible = [%d,%d), want [4,7)", from, to)
+	}
+	// Mid-glide the strip sits between cards: the window follows the animated
+	// position, not the cursor, so art is requested for what is drawn.
+	l.glide = 6.4
+	from, to = l.visible(len(l.items))
+	if from != 5 || to != 8 {
+		t.Fatalf("mid-glide visible = [%d,%d), want [5,8)", from, to)
+	}
+}
+
+func TestDialogScrollsToCursor(t *testing.T) {
+	d := newDialog("Discs", "", "1", "2", "3", "4", "5", "6", "7", "8")
+	d.maxRows = 6
+	d.sel = 7
+	if d.Selected().name != "8" {
+		t.Fatalf("Selected = %q, want the last action", d.Selected().name)
 	}
 }

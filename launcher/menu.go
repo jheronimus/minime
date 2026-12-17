@@ -863,11 +863,9 @@ func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle, sa
 	if info.Exists {
 		caption = fmt.Sprintf("Slot %d · %s ago", m.ssSlot+1, describeAge(time.Since(info.ModTime)))
 	}
-	if img := m.stateThumb(m.ssSlot); img != nil {
-		drawMedia(screen, r, Media{Image: img}, "", caption, true, true)
-	} else {
-		drawRow(screen, r, MenuItem{name: caption, value: "Empty", fixed: true}, false, rowStyle{filled: true, onScrim: true})
-	}
+	// A slot with no thumbnail still occupies the card's box, so the preview
+	// keeps its geometry and the caption reads as the title.
+	drawMedia(screen, r, Media{Image: m.stateThumb(m.ssSlot)}, caption, "", true, true)
 	drawPageDots(screen, (r.Min.X+r.Max.X)/2, r.Max.Y+12, m.slotCount(save), m.ssSlot, true)
 }
 

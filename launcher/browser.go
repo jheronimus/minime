@@ -414,22 +414,24 @@ func (b *Browser) Draw(dst *ebiten.Image) bool {
 	w := dst.Bounds().Dx()
 	h := dst.Bounds().Dy()
 
-	// Advanced before deciding whether to redraw: the strip reports whether it
-	// is still catching up, which keeps the view rendering for the glide.
-	if b.shelf.Glide(b.frameDt()) {
-		b.invalidate()
+	// Transient screens and a moving carousel draw straight to the screen.
+	// The retained canvas is only written by the settled path below, so the
+	// frame the glide ends on has to re-render it or the next frame blits a
+	// canvas from before the scroll.
+	transient := b.edit != nil || b.prompt != nil
+	if !transient && b.shelf.kind == ListCarousel {
+		b.shelf.Glide(b.frameDt())
+		transient = b.shelf.gliding
 	}
-
-	// Transient screens (options, prompt, slide) draw every frame straight to
-	// the screen, so the first settled frame re-renders the canvas instead of
-	// blitting one that never saw them.
-	if b.edit != nil || b.prompt != nil || b.shelf.gliding {
+	if transient {
+		// canvasVer is deliberately left stale: the canvas never saw this
+		// frame, so the settled path below must rewrite it before blitting.
 		b.invalidate()
 		b.themeVer = themeVersion.Load()
 		b.render(dst, w, h)
-		b.canvasVer = b.version.Load()
 		return true
 	}
+	b.settleGlide()
 
 	resize := b.canvas == nil || b.canvas.Bounds().Dx() != w || b.canvas.Bounds().Dy() != h
 	themeChanged := b.themeVer != themeVersion.Load()
@@ -523,6 +525,14 @@ func (b *Browser) syncItems() {
 		b.shelf.items[i] = MenuItem{name: g.Title}
 	}
 	b.shelf.Clamp(len(b.games))
+}
+
+// settleGlide snaps the strip to the cursor once it has stopped moving, so a
+// canvas rendered after a scroll is drawn at the final position.
+func (b *Browser) settleGlide() {
+	if !b.shelf.gliding {
+		b.shelf.glide = float64(b.shelf.sel)
+	}
 }
 
 // frameDt is the time since the last Draw, clamped so a long stall does not

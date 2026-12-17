@@ -82,8 +82,7 @@ type (
 	}
 
 	cCoreOptionsIntl struct {
-		us    *CoreOptionDefinition
-		local *CoreOptionDefinition
+		us *CoreOptionDefinition
 	}
 
 	cCoreOptionDisplay struct {
@@ -111,16 +110,6 @@ type (
 
 	cLogCallback struct {
 		log uintptr
-	}
-
-	cPerfCallback struct {
-		getTimeUsec    uintptr
-		getCPUFeatures uintptr
-		getPerfCounter uintptr
-		perfRegister   uintptr
-		perfStart      uintptr
-		perfStop       uintptr
-		perfLog        uintptr
 	}
 )
 
@@ -505,7 +494,6 @@ type (
 	audioSampleBatchFunc func([]byte, int32) int32
 	inputPollFunc        func()
 	inputStateFunc       func(uint, uint32, uint, uint) int16
-	getTimeUsecFunc      func() int64
 )
 
 var (
@@ -515,7 +503,6 @@ var (
 	audioSampleBatch audioSampleBatchFunc
 	inputPoll        inputPollFunc
 	inputState       inputStateFunc
-	getTimeUsec      getTimeUsecFunc
 
 	// Registered once so purego's fixed callback table is never exhausted across core reloads.
 	callbacksOnce      sync.Once
@@ -525,7 +512,6 @@ var (
 	cbInputState       uintptr
 	cbAudioSample      uintptr
 	cbAudioSampleBatch uintptr
-	cbGetTimeUsec      uintptr
 	cbLogCallback      uintptr
 	cStringPool        [][]byte
 	cStringPoolMu      sync.Mutex
@@ -539,7 +525,6 @@ func initCallbacks() {
 		cbInputState = purego.NewCallback(coreInputState)
 		cbAudioSample = purego.NewCallback(coreAudioSample)
 		cbAudioSampleBatch = purego.NewCallback(coreAudioSampleBatch)
-		cbGetTimeUsec = purego.NewCallback(coreGetTimeUsec)
 		cbLogCallback = purego.NewCallback(coreLogCallback)
 	})
 }
@@ -650,7 +635,6 @@ func (core *Core) UnloadHandle() {
 	audioSampleBatch = nil
 	inputPoll = nil
 	inputState = nil
-	getTimeUsec = nil
 
 	cStringPoolMu.Lock()
 	cStringPool = nil
@@ -776,13 +760,6 @@ func (core *Core) SetInputState(f inputStateFunc) {
 	core.retroSetInputState(cbInputState)
 }
 
-// BindPerfCallback binds f to the perf callback get_time_usec.
-func (core *Core) BindPerfCallback(data unsafe.Pointer, f getTimeUsecFunc) {
-	getTimeUsec = f
-	cb := (*cPerfCallback)(data)
-	cb.getTimeUsec = cbGetTimeUsec
-}
-
 // BindLogCallback installs the no-op log trampoline into the callback struct a core passes via GET_LOG_INTERFACE. retro_log_printf_t is variadic, so a purego frontend cannot format the message; see coreLogCallback.
 func (core *Core) BindLogCallback(data unsafe.Pointer) {
 	(*cLogCallback)(data).log = cbLogCallback
@@ -837,13 +814,6 @@ func coreAudioSampleBatch(buf unsafe.Pointer, frames uintptr) uintptr {
 	}
 	slice := unsafe.Slice((*byte)(buf), int(frames)*4)
 	return uintptr(audioSampleBatch(slice, int32(frames))) / 4
-}
-
-func coreGetTimeUsec() uintptr {
-	if getTimeUsec == nil {
-		return 0
-	}
-	return uintptr(getTimeUsec())
 }
 
 // coreLogCallback is a no-op: retro_log_printf_t is variadic, which purego callbacks cannot express, so the fixed prefix (level, format string) is all a Go callee can receive. Cores like fceumm call log_cb unconditionally, so the pointer must still be valid.
