@@ -23,11 +23,13 @@ import (
 type Browser struct {
 	lib *GameLibrary // nil in tests; the view then uses games directly
 
-	mu     sync.RWMutex
-	roots  []string // mirrors lib roots; tests set it directly
-	games  []GameEntry
-	shelf  MenuList // the library: ListGrid on TV, ListCarousel handheld
-	status string
+	mu       sync.RWMutex
+	roots    []string // mirrors lib roots; tests set it directly
+	games    []GameEntry
+	shelf    MenuList        // the library: ListGrid on TV, ListCarousel handheld
+	near     map[string]bool // reused art window; rebuilt per frame, never reallocated
+	lastDraw time.Time
+	status   string
 
 	// edit owns the per-game editor while it is open; the browser does not
 	// navigate while it is up.
@@ -90,7 +92,10 @@ func NewBrowser(cfg BrowserConfig) *Browser {
 		dispatch: newDispatcher(),
 		sfx:      cfg.Sounds,
 		scraper:  cfg.Scraper,
+		near:     make(map[string]bool, 16),
 	}
+	b.shelf.kind = ListCarousel
+	b.shelf.cols = gridColumns
 	b.lib = NewGameLibrary(cfg.Root)
 	b.lib.SetNotify(func() {
 		b.refreshGames()
@@ -203,11 +208,9 @@ func (b *Browser) inputOwner() uiOwner {
 func (b *Browser) SetHDMIMode(on bool) {
 	b.mu.Lock()
 	b.hdmi = on
-	b.shelf.cols = 0
 	b.shelf.kind = ListCarousel
 	if on {
 		b.shelf.kind = ListGrid
-		b.shelf.cols = gridColumns
 	}
 	b.mu.Unlock()
 	if b.lib != nil {
@@ -248,12 +251,6 @@ func (b *Browser) update(pressed uint32) *LaunchRequest {
 		return b.updatePrompt(pressed)
 	}
 
-	// A finished slide renders its resting frame once, then the cache takes over.
-	if b.slideSettled() {
-		b.shelf.slideAt = time.Time{}
-		b.invalidate()
-	}
-
 	if pressed != 0 {
 		b.invalidate()
 	}
@@ -269,14 +266,7 @@ func (b *Browser) update(pressed uint32) *LaunchRequest {
 		// Carousel only: the glide starts one card past the opposite end on a
 		// wrap, so the strip still travels the short way round.
 		if !b.hdmi && len(b.games) > 1 {
-			n := len(b.games)
-			b.shelf.slideFrom = prev
-			b.shelf.slideAt = time.Now()
-			if b.shelf.sel == n-1 && prev == 0 {
-				b.shelf.slideFrom = n
-			} else if b.shelf.sel == 0 && prev == n-1 {
-				b.shelf.slideFrom = -1
-			}
+			b.shelf.GlideTo(prev, len(b.games))
 		}
 		b.sfx.PlayCard()
 	}
@@ -424,20 +414,16 @@ func (b *Browser) Draw(dst *ebiten.Image) bool {
 	w := dst.Bounds().Dx()
 	h := dst.Bounds().Dy()
 
-	// Transient screens (options, prompt, slide) draw every frame straight to
-	// the screen and keep dirty latched, so the first settled frame re-renders
-	// instead of blitting a canvas that never saw them.
-	if b.edit != nil || b.prompt != nil || !b.shelf.slideAt.IsZero() {
+	// Advanced before deciding whether to redraw: the strip reports whether it
+	// is still catching up, which keeps the view rendering for the glide.
+	if b.shelf.Glide(b.frameDt()) {
 		b.invalidate()
-		b.themeVer = themeVersion.Load()
-		b.render(dst, w, h)
-		return true
 	}
 
-	// transient screens (options, prompt, slide) draw every frame straight to
-	// the screen and keep the version moving, so the first settled frame
-	// re-renders the canvas instead of blitting one that never saw them.
-	if b.edit != nil || b.prompt != nil || !b.shelf.slideAt.IsZero() {
+	// Transient screens (options, prompt, slide) draw every frame straight to
+	// the screen, so the first settled frame re-renders the canvas instead of
+	// blitting one that never saw them.
+	if b.edit != nil || b.prompt != nil || b.shelf.gliding {
 		b.invalidate()
 		b.themeVer = themeVersion.Load()
 		b.render(dst, w, h)
@@ -526,24 +512,58 @@ func artMedia(g GameEntry, slot *artSlot) Media {
 	return Media{}
 }
 
-// gameItems builds one row per game for the browser lists.
-func (b *Browser) gameItems() []MenuItem {
-	items := make([]MenuItem, len(b.games))
-	for i, g := range b.games {
-		items[i] = MenuItem{name: g.Title, media: artMedia(g, b.ensureArt(g, nil, 0, 0))}
+// syncItems keeps the shelf's rows in step with the game list, rebuilding the
+// names only when the library changes — not once per frame.
+func (b *Browser) syncItems() {
+	if len(b.shelf.items) == len(b.games) {
+		return
 	}
-	return items
+	b.shelf.items = make([]MenuItem, len(b.games))
+	for i, g := range b.games {
+		b.shelf.items[i] = MenuItem{name: g.Title}
+	}
+	b.shelf.Clamp(len(b.games))
 }
 
-// slideSettled reports whether the carousel glide has finished.
-func (b *Browser) slideSettled() bool {
-	return !b.shelf.slideAt.IsZero() && time.Since(b.shelf.slideAt) >= slideDuration
+// frameDt is the time since the last Draw, clamped so a long stall does not
+// fling the carousel strip across the screen.
+func (b *Browser) frameDt() time.Duration {
+	now := time.Now()
+	dt := now.Sub(b.lastDraw)
+	b.lastDraw = now
+	return min(max(dt, 0), 50*time.Millisecond)
 }
 
-// drawGames paints the library through the shared art-list renderer.
+// drawGames paints the library through the shared art-list renderer. It also
+// owns the art window: the cards the cursor can reach stay decoded, the rest
+// are free to evict.
 func (b *Browser) drawGames(dst *ebiten.Image, w, h int) {
-	b.shelf.SetItems(b.gameItems())
+	cardW, cardH := cardSize(b.shelf.kind, w, h)
+	b.syncItems()
+
+	// The window the renderer draws, plus one card either side so a step has
+	// its neighbour decoded before it slides in. Only these cards are touched
+	// per frame; the rest keep the art they already had.
+	from, to := b.shelf.visible(len(b.games))
+	from, to = max(0, from-1), min(len(b.games), to+1)
+
+	clear(b.near)
+	for i := from; i < to; i++ {
+		b.near[artKey(b.games[i])] = true
+	}
+	for i := from; i < to; i++ {
+		b.shelf.items[i].media = artMedia(b.games[i], b.ensureArt(b.games[i], b.near, cardW, cardH))
+	}
 	b.shelf.Draw(dst, image.Rect(0, 0, w, h))
+}
+
+// cardSize is the card box an art list lays out at this view size.
+func cardSize(kind MenuKind, w, h int) (int, int) {
+	if kind == ListGrid {
+		r := gridBounds(w, h)
+		return r.Dx() / max(1, gridColumns), r.Dy() / gridRows
+	}
+	return w * 68 / 100, h * 70 / 100
 }
 
 // ensureArt returns the artwork slot for a game through the library's decode

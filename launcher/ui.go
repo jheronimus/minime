@@ -110,21 +110,21 @@ type MenuItem struct {
 // MenuList is one screen: a heading, the rows it shows, and the cursor and
 // scroll window those rows move in.
 type MenuList struct {
-	title     string
-	subtitle  string
-	body      string // ListDialog: the message above the actions
-	kind      MenuKind
-	media     Media                                      // the screen's own header art (game editor, rescraper)
-	empty     string                                     // centered line when there are no items
-	extra     func(dst *ebiten.Image, r image.Rectangle) // page-specific chrome under the list
-	cols      int                                        // MenuGrid: cards per row
-	slideFrom int                                        // MenuCarousel: cursor the strip is gliding from
-	slideAt   time.Time                                  // MenuCarousel: when that glide started
-	maxRows   int                                        // MenuDialog: actions visible before they scroll
-	items     []MenuItem
-	sel       int // selected row
-	start     int // first row of the scroll window
-	end       int // one past the last row of the scroll window
+	title    string
+	subtitle string
+	body     string // ListDialog: the message above the actions
+	kind     MenuKind
+	media    Media                                      // the screen's own header art (game editor, rescraper)
+	empty    string                                     // centered line when there are no items
+	extra    func(dst *ebiten.Image, r image.Rectangle) // page-specific chrome under the list
+	cols     int                                        // MenuGrid: cards per row
+	glide    float64                                    // MenuCarousel: where the strip sits, in cards
+	gliding  bool                                       // MenuCarousel: the strip is still catching up
+	maxRows  int                                        // MenuDialog: actions visible before they scroll
+	items    []MenuItem
+	sel      int // selected row
+	start    int // first row of the scroll window
+	end      int // one past the last row of the scroll window
 }
 
 // SetItems swaps the rows and keeps the cursor and window in range.
@@ -569,8 +569,57 @@ func drawCard(dst *ebiten.Image, l *MenuList) image.Rectangle {
 	return image.Rect(x, y+headerH, x+panelW, y+headerH+len(l.items)*rowH)
 }
 
-// slideDuration is the carousel glide time between cursor positions.
-const slideDuration = 150 * time.Millisecond
+// glideTau is how quickly the carousel strip catches up to the cursor. A
+// fixed time constant keeps the motion frame-rate independent and lets a
+// held arrow retarget the strip mid-flight instead of restarting it.
+const glideTau = 55 * time.Millisecond
+
+// Glide advances the carousel strip toward the cursor by one frame. It
+// reports whether the strip is still moving, so the view keeps redrawing.
+func (l *MenuList) Glide(dt time.Duration) bool {
+	target := float64(l.sel)
+	if !l.gliding {
+		l.glide = target
+		return false
+	}
+	k := 1 - math.Exp(-dt.Seconds()/glideTau.Seconds())
+	l.glide += (target - l.glide) * k
+	if math.Abs(target-l.glide) < 0.002 {
+		l.glide, l.gliding = target, false
+		return false
+	}
+	return true
+}
+
+// GlideTo moves the strip to the cursor, taking the short way round when the
+// cursor wraps past either end of the list.
+func (l *MenuList) GlideTo(prev, n int) {
+	target := float64(l.sel)
+	if !l.gliding {
+		l.glide = float64(prev)
+	}
+	switch {
+	case l.sel == n-1 && prev == 0:
+		l.glide = target + 1 // arrive from the right
+	case l.sel == 0 && prev == n-1:
+		l.glide = target - 1 // arrive from the left
+	}
+	l.gliding = true
+}
+
+// visible is the item range the view currently draws: three cards around the
+// cursor on a carousel, one grid page on the TV.
+func (l *MenuList) visible(n int) (from, to int) {
+	if l.kind == ListGrid {
+		per := max(1, l.cols) * max(1, gridRows)
+		start := (l.sel / per) * per
+		return start, min(n, start+per)
+	}
+	// The carousel draws around the strip's animated position, which trails the
+	// cursor mid-glide; request art for what is actually on screen.
+	base := int(math.Round(l.glide))
+	return max(0, base-1), min(n, base+2)
+}
 
 // drawArtList paints an art list into r: a column grid for MenuGrid, the
 // full-bleed sliding strip for MenuCarousel.
@@ -579,9 +628,7 @@ func drawArtList(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 		drawCarousel(dst, l, r)
 		return
 	}
-	// The TV grid leaves the bottom band to the key hints.
-	r.Max.Y -= 54
-	r = r.Inset(22)
+	r = gridBounds(r.Dx(), r.Dy())
 	cols := max(1, l.cols)
 	rows := max(1, gridRows)
 	cellW, cellH := r.Dx()/cols, r.Dy()/rows
@@ -596,6 +643,12 @@ func drawArtList(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 	}
 }
 
+// gridBounds insets a view for the TV card grid: the key-hint band along the
+// bottom and an even margin around the cards.
+func gridBounds(w, h int) image.Rectangle {
+	return image.Rect(0, 0, w, h-54).Inset(22)
+}
+
 // drawCarousel paints the centre card and its two neighbours, gliding from
 // the cursor it last sat on.
 func drawCarousel(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
@@ -605,19 +658,15 @@ func drawCarousel(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 	cx := r.Min.X + (r.Dx()-cardW)/2
 	cardY := r.Min.Y + r.Dy()*15/100
 
-	slide := 0.0
-	if !l.slideAt.IsZero() {
-		p := min(1.0, float64(time.Since(l.slideAt))/float64(slideDuration))
-		slide = float64(l.slideFrom-l.sel) * (1 - p) * (1 - p) * float64(unit)
-	}
+	base := int(math.Round(l.glide))
 	for off := -1; off <= 1; off++ {
-		i := l.sel + off
+		i := base + off
 		if i < 0 || i >= len(l.items) {
 			continue
 		}
-		x := cx + off*unit + int(slide)
+		x := cx + int((float64(i)-l.glide)*float64(unit))
 		drawMedia(dst, image.Rect(x, cardY, x+cardW, cardY+cardH),
-			l.items[i].media, l.items[i].name, "", off == 0, false)
+			l.items[i].media, l.items[i].name, "", i == l.sel, false)
 	}
 }
 
