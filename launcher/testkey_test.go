@@ -3,7 +3,7 @@ package main
 import "testing"
 
 func TestMenuKeyTesterLauncherOnly(t *testing.T) {
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 	m.Open(false, "")
 	m.cur().cursor = 2 // Interface
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || m.page != menuPageInterface {

@@ -101,7 +101,7 @@ func TestOSKCoversAllPrintableASCII(t *testing.T) {
 }
 
 func TestMenuContextSwitching(t *testing.T) {
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
@@ -172,12 +172,12 @@ func TestMenuGameSettingsPage(t *testing.T) {
 		},
 		{Key: "locked", Label: "Locked", Default: "on", Value: "on"},
 	}}
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 	m.SetCoreOptions(backend)
 	m.Open(true, "Test")
 
 	// Without a backend bound, selecting Core Options must not enter the page.
-	plain := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	plain := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 	plain.Open(true, "Test")
 	plain.cur().cursor = 3 // Options
 	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || plain.page != menuPageOptions {
@@ -306,7 +306,7 @@ func TestMenuCloseDropsCoreOptionDraft(t *testing.T) {
 		{Key: "region", Label: "Region", Default: "auto", Value: "auto",
 			Choices: []CoreOptionChoice{{Value: "auto"}, {Value: "pal"}}},
 	}}
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 	m.SetCoreOptions(backend)
 	m.Open(true, "Test")
 	m.enterGameSettings()
@@ -341,7 +341,7 @@ func (s *stubDiscs) SwapDisk(index int) error {
 }
 
 func TestMenuDiskPage(t *testing.T) {
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 
 	// Single-disc games never get a tray entry.
 	m.SetDiscs(&stubDiscs{count: 1})
@@ -460,8 +460,7 @@ func TestCoreOptionsPersistence(t *testing.T) {
 func TestMenuAccountsPage(t *testing.T) {
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	scraper := &Scraper{queued: make(chan struct{}, 1)}
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
-	m.BindAccounts(settings, scraper)
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth(), Settings: settings, Scraper: scraper})
 	m.Open(false, "")
 
 	// The Interface page hosts the Scraper account entry.
@@ -532,8 +531,7 @@ func TestMenuAccountsPage(t *testing.T) {
 
 func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
-	m.BindAccounts(settings, nil)
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth(), Settings: settings})
 	m.Open(false, "")
 	m.page = menuPageAccounts
 	m.cur().cursor = 0
@@ -551,7 +549,7 @@ func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 }
 
 func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 	m.Open(false, "")
 	m.page = menuPageWiFi
 	m.openOSK(m.wifiOSK(WiFiNetwork{SSID: "CoffeeShop"}, ""))
@@ -608,11 +606,11 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 	}
 	slots[0] = SavestateSlot{Slot: 0, Exists: true, ModTime: time.Now()}
 	backend := &stubSavestates{slots: slots, active: 1}
-	m := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 	m.SetSavestates(backend)
 
 	// Save without a backend is inert instead of panicking.
-	plain := NewMenu(nil, nil, newStubWiFi(), newStubBluetooth())
+	plain := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth()})
 	plain.Open(true, "Test")
 	plain.cur().cursor = 1 // Save
 	if act := plain.updateMain(1 << DeviceIDJoypadA); act != MenuResultNone || !plain.IsOpen() {

@@ -416,30 +416,6 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	return s, nil
 }
 
-// Run executes the emulation loop until the user exits or an error occurs.
-func (s *GameSession) Run() error {
-	defer func() {
-		_ = s.Close()
-	}()
-
-	w, h := defaultWidth, defaultHeight
-	if s.video != nil {
-		w, h = s.video.PanelSize()
-	}
-
-	ebiten.SetWindowTitle("Minime")
-	ebiten.SetWindowSize(w, h)
-	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
-	// The app loop only presents; the core paces itself on its own goroutine.
-	ebiten.SetTPS(ebiten.SyncWithFPS)
-	s.Start()
-
-	if err := ebiten.RunGame(s); err != nil && !errors.Is(err, ebiten.Termination) {
-		return fmt.Errorf("game loop: %w", err)
-	}
-	return nil
-}
-
 // Effects exposes the session's video effects to the menu.
 func (s *GameSession) Effects() *Effects { return s.effects }
 

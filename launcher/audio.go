@@ -108,6 +108,11 @@ type Audio struct {
 
 	// wake pokes the loop for an immediate re-route on a jack switch.
 	wake chan struct{}
+
+	// pulse is the sound server connection: sink volume, the route's sink and
+	// this process's stream moves. It dials lazily and degrades to no-ops, so
+	// a launcher that starts before PipeWire still comes up.
+	pulse pulseServer
 }
 
 // NewAudio initializes the audio output device, the mixer and the persisted volume level. The launcher may start before PipeWire, so callers retry when this fails instead of failing the whole boot.
@@ -143,14 +148,17 @@ func NewAudio(settings *SettingsStore, notify func(NoticeOptions)) (*Audio, erro
 	// codec; re-enable it before the first interface sound, then make the
 	// launcher's saved level authoritative over PipeWire's own restore.
 	unmuteCodecOutputs()
-	applyPulseSinkVolume(settings)
+	a.applySavedSinkVolume()
 	a.restoreVolume()
 	return a, nil
 }
 
-// Close terminates the volume worker. Safe to call more than once.
+// Close terminates the volume worker and drops the sound server connection. Safe to call more than once.
 func (a *Audio) Close() error {
-	a.closeOnce.Do(func() { close(a.stopCh) })
+	a.closeOnce.Do(func() {
+		close(a.stopCh)
+		a.pulse.close()
+	})
 	a.wg.Wait()
 	return nil
 }
@@ -269,8 +277,9 @@ func (a *Audio) volumeWorker() {
 // applyMixerVolume applies one level to the audible output. PipeWire owns the hardware volume while its Pulse server is up — the raw mixer controls it exposes either do not track the sink or are overwritten — so the sink gets the level first; the raw mixer writes stay as the fallback for setups without the Pulse compatibility layer.
 func (a *Audio) applyMixerVolume(v int) {
 	if v > 0 {
-		_ = exec.Command("pactl", "set-sink-mute", "@DEFAULT_SINK@", "0").Run()
-		_ = exec.Command("pactl", "set-sink-volume", "@DEFAULT_SINK@", strconv.Itoa(v)+"%").Run()
+		// The sound server is authoritative when it is up; the amixer writes
+		// below stay as the fallback, so a server error is not fatal here.
+		_ = a.pulse.setVolume(v)
 		_ = exec.Command("amixer", "-q", "sset", a.mixerControl, strconv.Itoa(v)+"%", "unmute").Run()
 		_ = exec.Command("amixer", "-q", "sset", "DAC", "unmute").Run()
 		_ = exec.Command("amixer", "-q", "sset", "Speaker", "unmute").Run()
@@ -280,7 +289,7 @@ func (a *Audio) applyMixerVolume(v int) {
 	// still pass audio through DAC and Speaker at their last gain, which is
 	// the audible residue at level 0. Drive every stage down and switch it
 	// off.
-	_ = exec.Command("pactl", "set-sink-mute", "@DEFAULT_SINK@", "1").Run()
+	_ = a.pulse.setMuted(true)
 	_ = exec.Command("amixer", "-q", "sset", a.mixerControl, "0%").Run()
 	_ = exec.Command("amixer", "-q", "sset", a.mixerControl, "mute").Run()
 	_ = exec.Command("amixer", "-q", "sset", "DAC", "0%").Run()
@@ -336,7 +345,7 @@ func (a *Audio) probeAudioMixer() {
 			}
 		}
 	}
-	if v, ok := pulseSinkVolume(); ok {
+	if v, ok := a.pulse.volume(); ok {
 		a.mu.Lock()
 		a.volume = v
 		a.mu.Unlock()
@@ -353,16 +362,7 @@ func (a *Audio) probeAudioMixer() {
 	}
 }
 
-// pulseSinkVolume reports the default sink's volume percentage, or ok=false when the Pulse server is unreachable.
-func pulseSinkVolume() (int, bool) {
-	out, err := exec.Command("pactl", "get-sink-volume", "@DEFAULT_SINK@").Output()
-	if err != nil {
-		return 0, false
-	}
-	return parseAmixerPercent(string(out))
-}
-
-// parseAmixerPercent reads the leading "[NN%]" of an amixer/pactl volume line.
+// parseAmixerPercent reads the leading "[NN%]" of an amixer volume line.
 func parseAmixerPercent(out string) (int, bool) {
 	_, rest, ok := strings.Cut(out, "[")
 	pct, _, found := strings.Cut(rest, "%]")
@@ -390,16 +390,19 @@ func unmuteCodecOutputs() {
 	}
 }
 
-// applyPulseSinkVolume makes the launcher's saved volume authoritative after PipeWire has restored its own sink level. PipeWire owns the hardware volume control, so writing amixer before it starts is overwritten.
-func applyPulseSinkVolume(settings *SettingsStore) {
+// applySavedSinkVolume makes the launcher's saved volume authoritative after PipeWire has restored its own sink level. PipeWire owns the hardware volume control, so writing amixer before it starts is overwritten.
+func (a *Audio) applySavedSinkVolume() {
 	vol := 100
-	if settings != nil {
-		if v := settings.Snapshot().Volume; v != nil {
+	if a.settings != nil {
+		if v := a.settings.Snapshot().Volume; v != nil {
 			vol = max(0, min(100, *v))
 		}
 	}
-	_ = exec.Command("pactl", "set-sink-mute", "@DEFAULT_SINK@", "0").Run()
-	_ = exec.Command("pactl", "set-sink-volume", "@DEFAULT_SINK@", fmt.Sprintf("%d%%", vol)).Run()
+	if vol == 0 {
+		_ = a.pulse.setMuted(true)
+		return
+	}
+	_ = a.pulse.setVolume(vol)
 }
 
 // --- Output route ---
@@ -520,7 +523,7 @@ func (a *Audio) applyRoute() {
 		a.ReapplyVolume()
 	}
 
-	if err := routePipeWireAudio(route, btAddr); err != nil {
+	if err := a.pulse.route(route, btAddr); err != nil {
 		fmt.Fprintf(os.Stderr, "audio: route to %s: %v\n", route, err)
 		a.mu.Lock()
 		a.hasApplied = false
@@ -529,95 +532,6 @@ func (a *Audio) applyRoute() {
 	if toast && a.notify != nil {
 		a.notify(NoticeOptions{Icon: IconVolume, Title: "Audio Output", Subtitle: route.String(), Placement: noticeTopLeft})
 	}
-}
-
-// routePipeWireAudio makes the selected sink the default and moves Minime's existing Pulse streams onto it. PipeWire owns the hardware graph, so this is the only operation needed when the output route changes.
-func routePipeWireAudio(route AudioRoute, btAddr string) error {
-	if _, err := exec.LookPath("pactl"); err != nil {
-		return fmt.Errorf("pactl unavailable: %w", err)
-	}
-	out, err := exec.Command("pactl", "list", "short", "sinks").Output()
-	if err != nil {
-		return fmt.Errorf("list sinks: %w", err)
-	}
-	sink := choosePipeWireSink(string(out), route, btAddr)
-	if sink == "" {
-		return fmt.Errorf("no %s sink", route)
-	}
-	if out, err := exec.Command("pactl", "set-default-sink", sink).CombinedOutput(); err != nil {
-		return fmt.Errorf("set default sink %q: %w (%s)", sink, err, strings.TrimSpace(string(out)))
-	}
-	for _, input := range minimeSinkInputs() {
-		if out, err := exec.Command("pactl", "move-sink-input", input, sink).CombinedOutput(); err != nil {
-			return fmt.Errorf("move sink input %s: %w (%s)", input, err, strings.TrimSpace(string(out)))
-		}
-	}
-	return nil
-}
-
-// choosePipeWireSink picks the PipeWire sink that matches the route. Bluetooth sinks are named bluez_output.<address with underscores>.<profile>; HDMI and analog sinks carry those words in their ALSA-derived names.
-func choosePipeWireSink(sinks string, route AudioRoute, btAddr string) string {
-	var bluezFallback string
-	addrPrefix := "bluez_output." + strings.ToLower(strings.ReplaceAll(btAddr, ":", "_"))
-	for line := range strings.SplitSeq(sinks, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		name := fields[1]
-		lower := strings.ToLower(name)
-		switch route {
-		case AudioRouteBluetooth:
-			if btAddr != "" && strings.HasPrefix(lower, addrPrefix) {
-				return name
-			}
-			if bluezFallback == "" && strings.Contains(lower, "bluez_output.") {
-				bluezFallback = name
-			}
-		case AudioRouteHDMI:
-			if strings.Contains(lower, "hdmi") {
-				return name
-			}
-		default:
-			if strings.Contains(lower, "bluez") || strings.Contains(lower, "hdmi") {
-				continue
-			}
-			return name
-		}
-	}
-	return bluezFallback
-}
-
-// minimeSinkInputs lists PipeWire's Pulse sink-input indexes owned by this process, so a route change moves the game and interface sounds together.
-func minimeSinkInputs() []string {
-	out, err := exec.Command("pactl", "list", "sink-inputs").Output()
-	if err != nil {
-		return nil
-	}
-	pid := fmt.Sprintf("application.process.id = \"%d\"", os.Getpid())
-	app := "application.name = \"minime\""
-	var inputs []string
-	var current string
-	matched := false
-	flush := func() {
-		if current != "" && matched {
-			inputs = append(inputs, current)
-		}
-	}
-	for line := range strings.SplitSeq(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "Sink Input #") {
-			flush()
-			current = strings.TrimSpace(strings.TrimPrefix(line, "Sink Input #"))
-			matched = false
-			continue
-		}
-		if strings.Contains(line, pid) || strings.Contains(line, app) {
-			matched = true
-		}
-	}
-	flush()
-	return inputs
 }
 
 // soundCards returns the codec card index and the HDMI card index, or -1.

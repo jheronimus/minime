@@ -61,27 +61,57 @@ type Browser struct {
 	dispatch dispatcher
 
 	// canvas caches the settled launcher frame so an idle Draw costs one
-	// blit instead of re-issuing every primitive's draw calls. dirty latches
-	// a re-render; it is atomic because watchers and the scraper mutate art
-	// state off the app goroutine.
-	canvas   *ebiten.Image
-	dirty    atomic.Bool
-	themeVer uint64
+	// blit instead of re-issuing every primitive's draw calls. version latches
+	// a re-render of that canvas; it is atomic because watchers and the
+	// scraper mutate art state off the app goroutine.
+	canvas  *ebiten.Image
+	version atomic.Uint64
+	// canvasVer is the version the canvas was last rendered at; app-goroutine
+	// only, like the canvas itself.
+	canvasVer uint64
+	themeVer  uint64
 }
 
-// NewBrowser scans romsDir and starts watching for filesystem changes.
-func NewBrowser(romsDir string) *Browser {
-	b := &Browser{
-		roots:    []string{romsDir},
-		dispatch: newDispatcher(),
+// BrowserConfig carries the launcher screen's dependencies. Root is the
+// primary ROM root; Roots overrides it when the cards domain has more than
+// one. Sounds, Scraper and Settings are optional so tests can build a view
+// with nothing around it.
+type BrowserConfig struct {
+	Root     string
+	Roots    []string
+	Sounds   *SoundEffects
+	Scraper  *Scraper
+	Settings *SettingsStore
+}
+
+// NewBrowser scans the configured roots and starts watching them for changes.
+func NewBrowser(cfg BrowserConfig) *Browser {
+	if len(cfg.Roots) > 0 {
+		cfg.Root = cfg.Roots[0]
 	}
-	b.lib = NewGameLibrary(romsDir)
+	b := &Browser{
+		roots:    []string{cfg.Root},
+		dispatch: newDispatcher(),
+		sfx:      cfg.Sounds,
+		scraper:  cfg.Scraper,
+	}
+	b.lib = NewGameLibrary(cfg.Root)
 	b.lib.SetNotify(func() {
 		b.refreshGames()
-		b.dirty.Store(true)
+		b.invalidate()
 	})
+	if len(cfg.Roots) > 1 {
+		b.roots = slices.Clone(cfg.Roots)
+		b.lib.SetRoots(cfg.Roots)
+	}
+	if cfg.Scraper != nil {
+		b.lib.SetScraper(cfg.Scraper)
+	}
 	b.games = b.lib.Games()
-	b.dirty.Store(true)
+	if cfg.Settings != nil {
+		b.SetSettings(cfg.Settings)
+	}
+	b.invalidate()
 	return b
 }
 
@@ -108,11 +138,6 @@ func (b *Browser) SetRoots(romsDirs []string) {
 	}
 }
 
-// SetSounds attaches the interface sounds played while resolving the launch prompt.
-func (b *Browser) SetSounds(sfx *SoundEffects) {
-	b.sfx = sfx
-}
-
 // SetSettings attaches the settings store: its persisted last game seeds the
 // boot focus, and the library clears the pointer when that game is removed.
 func (b *Browser) SetSettings(s *SettingsStore) {
@@ -130,7 +155,7 @@ func (b *Browser) SetSettings(s *SettingsStore) {
 		b.lib.SetSettings(s)
 	}
 	b.focusPending()
-	b.dirty.Store(true)
+	b.invalidate()
 }
 
 // focusPending moves the cursor onto the persisted last-played game once the
@@ -152,14 +177,6 @@ func (b *Browser) focusPendingLocked() {
 			b.pendingFocus = nil
 			return
 		}
-	}
-}
-
-// SetScraper attaches the background art scraper and enqueues the current library. Rescans made before this call skip scraping.
-func (b *Browser) SetScraper(s *Scraper) {
-	b.scraper = s
-	if b.lib != nil {
-		b.lib.SetScraper(s)
 	}
 }
 
@@ -202,7 +219,7 @@ func (b *Browser) SetHDMIMode(on bool) {
 			b.lib.SetArtLimit(8)
 		}
 	}
-	b.dirty.Store(true)
+	b.invalidate()
 }
 
 // SetStatus sets a brief status/error message shown at the bottom of the browser.
@@ -210,7 +227,7 @@ func (b *Browser) SetStatus(msg string) {
 	b.mu.Lock()
 	b.status = msg
 	b.mu.Unlock()
-	b.dirty.Store(true)
+	b.invalidate()
 }
 
 // Update processes navigation input and returns a LaunchRequest if a game is chosen. pressed is this frame's edge-detected buttons from the app's input arbiter.
@@ -236,11 +253,11 @@ func (b *Browser) update(pressed uint32) *LaunchRequest {
 	// A finished slide renders its resting frame once, then the cache takes over.
 	if !b.slideStart.IsZero() && time.Since(b.slideStart) >= slideDuration {
 		b.slideStart = time.Time{}
-		b.dirty.Store(true)
+		b.invalidate()
 	}
 
 	if pressed != 0 {
-		b.dirty.Store(true)
+		b.invalidate()
 	}
 
 	if len(b.games) == 0 {
@@ -386,7 +403,7 @@ func (b *Browser) rescan() {
 		b.focusPendingLocked()
 	}
 	b.mu.Unlock()
-	b.dirty.Store(true)
+	b.invalidate()
 }
 
 // artFor returns the artwork slot for the options flow's header thumbnail.
@@ -397,17 +414,11 @@ func (b *Browser) artFor(g GameEntry) *artSlot {
 	return b.lib.ArtFor(g, nil, 0, 0)
 }
 
-// Draw presents the launcher. The settled grid or carousel is cached in
-// canvas and blitted as a single image; the options flow, launch prompt and
-// slide animation redraw every frame, and any state change latches dirty for
-// one re-render.
 // Draw renders the browser into dst and reports whether dst was modified.
-// The retained canvas is only re-rendered when dirty, but it is blitted to dst
-// on every call that asks for it: force requests a blit even when nothing was
-// re-rendered, which callers need when an overlay makes the frame worth
-// presenting. Returning false lets Ebiten skip buffer swaps while the launcher
-// is idle.
-func (b *Browser) Draw(dst *ebiten.Image, force bool) bool {
+// The retained canvas is re-rendered only when the view changed; the settled
+// canvas is blitted whenever dst needs the frame written. Returning false
+// lets the app leave the frame unpresented while the launcher is idle.
+func (b *Browser) Draw(dst *ebiten.Image) bool {
 	if b.lib != nil {
 		b.lib.DrainArt()
 	}
@@ -422,16 +433,27 @@ func (b *Browser) Draw(dst *ebiten.Image, force bool) bool {
 	// the screen and keep dirty latched, so the first settled frame re-renders
 	// instead of blitting a canvas that never saw them.
 	if b.edit != nil || b.prompt != nil || !b.slideStart.IsZero() {
-		b.dirty.Store(true)
+		b.invalidate()
 		b.themeVer = themeVersion.Load()
 		b.render(dst, w, h)
 		return true
 	}
 
+	// transient screens (options, prompt, slide) draw every frame straight to
+	// the screen and keep the version moving, so the first settled frame
+	// re-renders the canvas instead of blitting one that never saw them.
+	if b.edit != nil || b.prompt != nil || !b.slideStart.IsZero() {
+		b.invalidate()
+		b.themeVer = themeVersion.Load()
+		b.render(dst, w, h)
+		b.canvasVer = b.version.Load()
+		return true
+	}
+
 	resize := b.canvas == nil || b.canvas.Bounds().Dx() != w || b.canvas.Bounds().Dy() != h
 	themeChanged := b.themeVer != themeVersion.Load()
-	dirty := b.dirty.Swap(false)
-	rendered := resize || themeChanged || dirty
+	version := b.version.Load()
+	rendered := resize || themeChanged || b.canvasVer != version
 	if rendered {
 		if resize {
 			if b.canvas != nil {
@@ -441,9 +463,7 @@ func (b *Browser) Draw(dst *ebiten.Image, force bool) bool {
 		}
 		b.themeVer = themeVersion.Load()
 		b.render(b.canvas, w, h)
-	}
-	if !rendered && !force {
-		return false
+		b.canvasVer = version
 	}
 	dst.DrawImage(b.canvas, nil)
 	return true
@@ -631,10 +651,12 @@ func (b *Browser) ensureArt(g GameEntry, near map[string]bool, thumbW, thumbH in
 	return b.lib.ArtFor(g, near, thumbW, thumbH)
 }
 
-// Invalidate requests a full canvas re-render on the next Draw.
-func (b *Browser) Invalidate() {
-	b.dirty.Store(true)
-}
+// Version counts published launcher states. The app compares it across
+// frames to decide whether the frame is worth presenting.
+func (b *Browser) Version() uint64 { return b.version.Load() }
+
+// invalidate marks the retained canvas stale so the next Draw re-renders it.
+func (b *Browser) invalidate() { b.version.Add(1) }
 
 // InvalidateArt drops the cached artwork for a game so the next Draw reloads it from disk. Called by the scraper when new art has landed.
 func (b *Browser) InvalidateArt(system, title string) {
