@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -922,25 +923,21 @@ var evdevBinds = map[uint16]uint32{
 }
 
 // evdevBindsXbox is the external-pad table: positional RetroPad mapping for a
-// pad with SNES ABXY labels. BTN_MODE (the guide button) still opens the menu
-// when the pad has one, but Select+X is the guaranteed path.
-var evdevBindsXbox = map[uint16]uint32{
-	544: DeviceIDJoypadUp, 103: DeviceIDJoypadUp,
-	545: DeviceIDJoypadDown, 108: DeviceIDJoypadDown,
-	546: DeviceIDJoypadLeft, 105: DeviceIDJoypadLeft,
-	547: DeviceIDJoypadRight, 106: DeviceIDJoypadRight,
-	305: DeviceIDJoypadA, 45: DeviceIDJoypadA, // right face, label A
-	304: DeviceIDJoypadB, 44: DeviceIDJoypadB, // bottom face, label B
-	307: DeviceIDJoypadX, 31: DeviceIDJoypadX, // top face, label X
-	308: DeviceIDJoypadY, 30: DeviceIDJoypadY, // left face, label Y
-	315: DeviceIDJoypadStart, 28: DeviceIDJoypadStart,
-	314: DeviceIDJoypadSelect, 14: DeviceIDJoypadSelect, 54: DeviceIDJoypadSelect, 158: DeviceIDJoypadSelect, 278: DeviceIDJoypadSelect,
-	310: DeviceIDJoypadL, 16: DeviceIDJoypadL,
-	311: DeviceIDJoypadR, 18: DeviceIDJoypadR,
-	312:     DeviceIDJoypadL2,
-	313:     DeviceIDJoypadR2,
-	keyMenu: ActionMenu,
-}
+// pad with SNES ABXY labels. Only the face buttons move — the physical X on an
+// Xbox-labelled pad is the left face button, which a positional RetroPad mapping
+// calls Y, and vice versa. BTN_MODE (the guide button) still opens the menu when
+// the pad has one, but Select+X is the guaranteed path.
+var evdevBindsXbox = func() map[uint16]uint32 {
+	binds := maps.Clone(evdevBinds)
+	for _, code := range []uint16{307, 308} {
+		binds[code] = map[uint32]uint32{
+			DeviceIDJoypadX: DeviceIDJoypadY,
+			DeviceIDJoypadY: DeviceIDJoypadX,
+		}[binds[code]]
+	}
+	delete(binds, keyMenuAlt) // this pad family has no separate menu key
+	return binds
+}()
 
 // WaitForPowerKey reports whether the power button is pressed on any evdev node before timeout. The charger-idle screen runs from the initramfs, before the input service exists, so it needs its own short listener: the power key is the only input it cares about.
 func WaitForPowerKey(timeout time.Duration) bool {
@@ -993,3 +990,69 @@ func WaitForPowerKey(timeout time.Duration) bool {
 		return false
 	}
 }
+
+// --- UI input ---
+
+// padState edge-detects the UI's button mask and auto-repeats a held direction.
+//
+// It is the one place button edges are derived: shortcuts read the raw per-node
+// masks, the UI reads this, and both sample the same device state, so a button
+// held through any handoff (menu, dialog, game edit, session end) never
+// re-fires as a fresh press.
+type padState struct {
+	prevMask    uint32
+	repeatDir   uint32
+	repeatStart time.Time
+	repeatLast  time.Time
+	now         func() time.Time // nil: time.Now
+}
+
+// poll returns this frame's presses and releases, injecting auto-repeat presses
+// for the first held button in dirs — the standard list-scroll feel, a 250ms
+// delay then every 60ms.
+func (p *padState) poll(mask uint32, dirs uint32) (pressed, released uint32) {
+	pressed = mask &^ p.prevMask
+	released = p.prevMask &^ mask
+	p.prevMask = mask
+
+	now := time.Now()
+	if p.now != nil {
+		now = p.now()
+	}
+	var dir uint32
+	for b := range 32 {
+		if dirs&(1<<b) != 0 && mask&(1<<b) != 0 {
+			dir = 1 << b
+			break
+		}
+	}
+	if dir == 0 {
+		p.repeatDir = 0
+		return pressed, released
+	}
+	if dir != p.repeatDir {
+		p.repeatDir = dir
+		p.repeatStart = now
+		p.repeatLast = now
+		return pressed, released
+	}
+	if now.Sub(p.repeatStart) >= 250*time.Millisecond && now.Sub(p.repeatLast) >= 60*time.Millisecond {
+		p.repeatLast = now
+		pressed |= dir
+	}
+	return pressed, released
+}
+
+// Presses releases any button padState still holds down. The UI drops its input
+// state whenever it is suppressed or unmounted, because the surface that acted
+// on a press may be gone when the button comes back up; without this, the next
+// surface would see a phantom release.
+func (p *padState) Presses(mask uint32) uint32 {
+	pressed, _ := p.poll(mask, 0)
+	return pressed
+}
+
+// uiRepeatDirs is the direction set a scrolling list auto-repeats. Device input
+// is the only place that knows about repeat timings; nothing else may assume a
+// frame rate.
+const uiRepeatDirs uint32 = 1<<DeviceIDJoypadUp | 1<<DeviceIDJoypadDown | 1<<DeviceIDJoypadLeft | 1<<DeviceIDJoypadRight

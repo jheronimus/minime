@@ -31,7 +31,7 @@ type app struct {
 	settings *SettingsStore
 	sfx      *SoundEffects
 	splash   *splashState
-	uiPoll   buttonRepeater
+	uiPoll   padState
 	osd      osd
 	showFPS  bool
 	// suppressUI drops one frame's buttons after a system chord consumed them
@@ -540,46 +540,22 @@ func (a *app) toggleMenu() {
 	a.menu.Open(a.session != nil, title)
 }
 
-// uiOwner identifies which surface consumes a frame's buttons; it selects the
-// auto-repeat profile. The tracker polls every frame regardless of owner, so
-// buttons held through any handoff (menu, dialog, game edit, session end)
-// stay edge-detected and can never leak as fresh presses — the role the old
-// per-screen repeaters and SeedInput calls played.
-type uiOwner uint8
-
-const (
-	uiOwnerNone   uiOwner = iota // gameplay, splash, shutdown: no UI consumer
-	uiOwnerDialog                // modal dialogs: edge-only, no auto-repeat
-	uiOwnerList                  // scrolling lists: all directions auto-repeat
-)
-
-// pollUI returns this frame's pressed buttons for owner, advancing r every
-// call — even for uiOwnerNone — so the edge state never goes stale. List
-// surfaces get held-direction auto-repeat; everything else is edge-only.
-func pollUI(r *buttonRepeater, mask uint32, owner uiOwner) uint32 {
-	if owner != uiOwnerList {
-		return r.poll(mask)
-	}
-	return r.poll(mask,
-		DeviceIDJoypadUp, DeviceIDJoypadDown, DeviceIDJoypadLeft, DeviceIDJoypadRight)
-}
-
-// uiOwner resolves which surface owns this frame's buttons, in the same
-// priority order update() routes them: dialogs, the menu, then the browser;
-// a session with no overlay consumes nothing (the core reads the published
-// port masks instead).
-func (a *app) uiOwner() uiOwner {
+// repeatDirs resolves how much auto-repeat the surface owning this frame's
+// buttons gets, in the same priority order update() routes them: dialogs, the
+// menu, then the browser. A session with no overlay consumes nothing — the core
+// reads the published port masks instead.
+func (a *app) repeatDirs() uint32 {
 	switch {
 	case a.dialog != nil:
-		return uiOwnerDialog
+		return 0
 	case a.menu != nil && a.menu.IsOpen():
-		return uiOwnerList
+		return uiRepeatDirs
 	case a.session != nil:
-		return uiOwnerNone
+		return 0
 	case a.browser != nil:
-		return a.browser.inputOwner()
+		return a.browser.RepeatDirs()
 	}
-	return uiOwnerNone
+	return 0
 }
 
 // pollInput publishes the port masks for the core, dispatches this frame's
@@ -594,10 +570,13 @@ func (a *app) pollInput() uint32 {
 	a.input.Publish()
 	a.pollGlobalHotkeys()
 
-	pressed := pollUI(&a.uiPoll, a.input.RawState(), a.uiOwner())
+	pressed, _ := a.uiPoll.poll(a.input.RawState(), a.repeatDirs())
 	if a.suppressUI {
+		// Drop this frame's buttons, including any edge still pending: the
+		// surface that acted on the press may not be the one still open.
 		a.suppressUI = false
-		pressed = 0
+		a.uiPoll.Presses(a.input.RawState())
+		return 0
 	}
 	return pressed
 }
@@ -629,7 +608,11 @@ func (a *app) pollGlobalHotkeys() {
 				a.showFPS = !a.showFPS
 			case ShortcutVolumeUp, ShortcutVolumeDown:
 				if a.audio != nil {
-					a.audio.AdjustVolume(ev == ShortcutVolumeUp)
+					step := 5
+					if ev == ShortcutVolumeDown {
+						step = -5
+					}
+					a.audio.AddVolume(step)
 				}
 			case ShortcutBrightnessUp, ShortcutBrightnessDown:
 				a.power.AdjustBrightness(ev == ShortcutBrightnessUp)
@@ -1059,16 +1042,13 @@ func (a *app) confirmSettingsAdoption() {
 	}
 }
 
-// applyCardChange refreshes the browser library and per-card save layout after the second slot changes.
+// applyCardChange refreshes the browser library after the second slot changes.
 func (a *app) applyCardChange() {
 	if a.cards == nil {
 		return
 	}
 	if a.browser != nil {
 		a.browser.SetRoots(a.cards.RomDirs())
-	}
-	for _, card := range a.cards.Cards() {
-		migrateSavestateLayout(card.SaveDir())
 	}
 	a.cardPrompted = false
 	a.settingsChecked = false

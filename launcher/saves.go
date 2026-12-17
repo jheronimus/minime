@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/pierrec/lz4/v4"
+	xdraw "golang.org/x/image/draw"
 )
 
 // Tuning constants follow the proven minarch defaults; they are fixed
@@ -566,47 +567,6 @@ func thumbnailPath(saveDir, title string, slot int) string {
 	return filepath.Join(gameSaveDir(saveDir, title), fmt.Sprintf("st%d.png", slot))
 }
 
-// migrateSavestateLayout moves states written by older builds, which kept them side by side in saves/ as "<title>.st<N>", into the per-game folders this build uses. Running it on every start is safe: a moved file leaves nothing to match, and an existing destination is never overwritten so a newer state wins.
-func migrateSavestateLayout(saveDir string) int {
-	entries, err := os.ReadDir(saveDir)
-	if err != nil {
-		return 0
-	}
-	moved := 0
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		thumb := strings.HasSuffix(name, ".png")
-		base := strings.TrimSuffix(name, ".png")
-		idx := strings.LastIndex(base, ".st")
-		if idx <= 0 {
-			continue
-		}
-		title, slot := base[:idx], base[idx+len(".st"):]
-		if !allDigits(slot) {
-			continue
-		}
-		dstName := "st" + slot
-		if thumb {
-			dstName += ".png"
-		}
-		dst := filepath.Join(gameSaveDir(saveDir, title), dstName)
-		if _, err := os.Stat(dst); err == nil {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			continue
-		}
-		if err := os.Rename(filepath.Join(saveDir, name), dst); err != nil {
-			continue
-		}
-		moved++
-	}
-	return moved
-}
-
 func allDigits(s string) bool {
 	if s == "" {
 		return false
@@ -817,27 +777,25 @@ func readStateFile(path string) ([]byte, error) {
 	return raw, nil
 }
 
-// scaleThumbnail downscales a rendered frame into a letterboxed thumbnail canvas with nearest-neighbor sampling.
+// scaleThumbnail letterboxes a rendered frame into the thumbnail canvas.
 func scaleThumbnail(f Frame) *image.RGBA {
 	if f.Width <= 0 || f.Height <= 0 || len(f.RGBA) < f.Width*f.Height*4 {
 		return nil
 	}
+	src := &image.RGBA{
+		Pix:    f.RGBA[:f.Width*f.Height*4],
+		Stride: f.Width * 4,
+		Rect:   image.Rect(0, 0, f.Width, f.Height),
+	}
 	img := image.NewRGBA(image.Rect(0, 0, thumbnailWidth, thumbnailHeight))
-	draw.Draw(img, img.Bounds(), image.NewUniform(color.RGBA{0, 0, 0, 255}), image.Point{}, draw.Src)
-
-	scale := min(float64(thumbnailWidth)/float64(f.Width), float64(thumbnailHeight)/float64(f.Height))
-	w := max(1, int(float64(f.Width)*scale))
-	h := max(1, int(float64(f.Height)*scale))
-	ox := (thumbnailWidth - w) / 2
-	oy := (thumbnailHeight - h) / 2
-	for y := range h {
-		sy := min(f.Height-1, int(float64(y)/scale))
-		src := f.RGBA[sy*f.Width*4:]
-		for x := range w {
-			sx := min(f.Width-1, int(float64(x)/scale))
-			off := sx * 4
-			img.SetRGBA(ox+x, oy+y, color.RGBA{src[off], src[off+1], src[off+2], 255})
-		}
+	draw.Draw(img, img.Bounds(), image.NewUniform(color.Black), image.Point{}, draw.Src)
+	scale, x, y := fitRect(f.Width, f.Height, thumbnailWidth, thumbnailHeight, fitContain)
+	dst := image.Rect(x, y, x+max(1, int(float64(f.Width)*scale)), y+max(1, int(float64(f.Height)*scale)))
+	xdraw.CatmullRom.Scale(img, dst, src, src.Bounds(), xdraw.Src, nil)
+	// Core frames are RGBX, so a thumbnail is opaque whatever alpha the
+	// scaler carried over from the source bytes.
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 0xFF
 	}
 	return img
 }
@@ -1121,8 +1079,8 @@ func (fc *FrameController) flushAudio() {
 
 // --- Savestate backend ---
 
-// ActiveSlot returns the slot shortcut saves write to: the first empty slot after the last used one.
-func (fc *FrameController) ActiveSlot() int {
+// ActiveStateSlot returns the slot shortcut saves write to: the first empty slot after the last used one.
+func (fc *FrameController) ActiveStateSlot() int {
 	// After deleting the highest slots, clamp the shortcut target to the first
 	// free index so a save never leaves a gap behind the last used slot.
 	if n := len(fc.Slots()); fc.activeSlot > n {
@@ -1131,30 +1089,30 @@ func (fc *FrameController) ActiveSlot() int {
 	return fc.activeSlot
 }
 
-// SetActiveSlot moves the shortcut save target, used by the save-slot cycle shortcuts. Slots are unlimited, so only a negative index is invalid.
-func (fc *FrameController) SetActiveSlot(slot int) {
+// SetActiveStateSlot moves the shortcut save target, used by the save-slot cycle shortcuts. Slots are unlimited, so only a negative index is invalid.
+func (fc *FrameController) SetActiveStateSlot(slot int) {
 	if slot < 0 {
 		return
 	}
 	fc.activeSlot = slot
 }
 
-// NewestSlot returns the most recently written existing slot, or -1 when the game has no savestates. Shortcut load restores it.
-func (fc *FrameController) NewestSlot() int {
+// NewestStateSlot returns the most recently written existing slot, or -1 when the game has no savestates. Shortcut load restores it.
+func (fc *FrameController) NewestStateSlot() int {
 	if newest := newestSavestate(fc.Slots()); newest != nil {
 		return newest.Slot
 	}
 	return -1
 }
 
-// SaveSavestate serializes the core into the active slot and captures a thumbnail, returning the slot used. The active slot then advances to the next empty one, so successive shortcut saves never overwrite a state.
-func (fc *FrameController) SaveSavestate() (int, error) {
-	slot := fc.ActiveSlot()
-	return slot, fc.SaveSavestateSlot(slot)
+// SaveState serializes the core into the active slot and captures a thumbnail, returning the slot used. The active slot then advances to the next empty one, so successive shortcut saves never overwrite a state.
+func (fc *FrameController) SaveState() (int, error) {
+	slot := fc.ActiveStateSlot()
+	return slot, fc.SaveStateSlot(slot)
 }
 
-// SaveSavestateSlot serializes the core into a specific slot, for menu saves where the user picked the slot. It never prompts for overwrite: the caller owns that decision.
-func (fc *FrameController) SaveSavestateSlot(slot int) error {
+// SaveStateSlot serializes the core into a specific slot, for menu saves where the user picked the slot. It never prompts for overwrite: the caller owns that decision.
+func (fc *FrameController) SaveStateSlot(slot int) error {
 	if slot < 0 {
 		return fmt.Errorf("savestate slot %d out of range", slot)
 	}
@@ -1176,8 +1134,8 @@ func (fc *FrameController) SaveSavestateSlot(slot int) error {
 	return nil
 }
 
-// LoadSavestate restores a slot into the core and resets the rewind buffer.
-func (fc *FrameController) LoadSavestate(slot int) error {
+// LoadState restores a slot into the core and resets the rewind buffer.
+func (fc *FrameController) LoadState(slot int) error {
 	if slot < 0 {
 		return fmt.Errorf("savestate slot %d out of range", slot)
 	}
@@ -1213,8 +1171,8 @@ func (fc *FrameController) LoadSavestate(slot int) error {
 	return nil
 }
 
-// DeleteSavestate removes a slot's state and thumbnail.
-func (fc *FrameController) DeleteSavestate(slot int) error {
+// DeleteState removes a slot's state and thumbnail.
+func (fc *FrameController) DeleteState(slot int) error {
 	if slot < 0 {
 		return fmt.Errorf("savestate slot %d out of range", slot)
 	}
@@ -1232,11 +1190,11 @@ func (fc *FrameController) DeleteSavestate(slot int) error {
 	return nil
 }
 
-// CompactSavestates renumbers the existing slots so they sit without holes,
+// CompactSlots renumbers the existing slots so they sit without holes,
 // like a stack: with slots 1, 2, 3 and 4, deleting 3 moves 4 into its place.
 // The menu calls it only after the user quits the pause menu, so the deleted
 // state stays visible while the menu is open.
-func (fc *FrameController) CompactSavestates() error {
+func (fc *FrameController) CompactSlots() error {
 	next := 0
 	for _, slot := range FindSavestates(fc.saveDir, fc.title) {
 		if !slot.Exists {

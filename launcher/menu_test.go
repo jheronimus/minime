@@ -21,7 +21,7 @@ func TestSettingsPersistence(t *testing.T) {
 	})
 
 	ps := &Audio{settings: s1}
-	ps.SetVolume(65)
+	ps.setVolume(65, false)
 
 	power := NewPower(PowerDeps{Settings: s1})
 	defer power.Close()
@@ -46,8 +46,8 @@ func TestSettingsPersistence(t *testing.T) {
 	ps2.restoreVolume()
 	power2 := NewPower(PowerDeps{Settings: s2})
 	defer power2.Close()
-	if ps2.Volume() != 65 || power2.Brightness() != 7 {
-		t.Fatalf("expected restored vol=65 bright=7, got %d/%d", ps2.Volume(), power2.Brightness())
+	if ps2.volume() != 65 || power2.Brightness() != 7 {
+		t.Fatalf("expected restored vol=65 bright=7, got %d/%d", ps2.volume(), power2.Brightness())
 	}
 }
 

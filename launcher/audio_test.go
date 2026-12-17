@@ -85,27 +85,55 @@ func TestChooseAudioRoutePriority(t *testing.T) {
 	}
 }
 
-func TestVolumeLevelScale(t *testing.T) {
-	ps := &Audio{}
+func TestVolumeStepsAndPill(t *testing.T) {
+	var shown []int
+	a := &Audio{volumeLevel: 100}
+	a.notify = func(o NoticeOptions) { shown = append(shown, o.Value) }
 
-	ps.SetVolumeLevel(0)
-	if got := ps.Volume(); got != 0 {
-		t.Fatalf("level 0 -> %d%%, want 0", got)
+	// The menu steps in 0-10 units, the rocker in percent: both land on the
+	// same percent level, and the 0-10 view rounds it.
+	if !a.AddVolume(-10) {
+		t.Fatal("a real move should report a change")
 	}
-	if got := ps.VolumeLevel(); got != 0 {
-		t.Fatalf("volume 0%% -> level %d, want 0", got)
+	if got := a.volume(); got != 90 {
+		t.Fatalf("after -10%% = %d%%, want 90", got)
 	}
-
-	ps.SetVolumeLevel(10)
-	if got := ps.Volume(); got != 100 {
-		t.Fatalf("level 10 -> %d%%, want 100", got)
-	}
-	if got := ps.VolumeLevel(); got != 10 {
-		t.Fatalf("volume 100%% -> level %d, want 10", got)
+	if got := a.VolumeLevel(); got != 9 {
+		t.Fatalf("90%% = level %d, want 9", got)
 	}
 
-	ps.SetVolumeLevel(15)
-	if got := ps.VolumeLevel(); got != 10 {
-		t.Fatalf("out-of-range level clamped to %d, want 10", got)
+	// A move that reaches the ceiling still counts; a move already at it is a
+	// no-op and stays silent.
+	if !a.AddVolume(10) {
+		t.Fatal("90%% -> 100%% should report a change")
+	}
+	if a.AddVolume(10) {
+		t.Fatal("clamped move should report no change")
+	}
+	if got := a.volume(); got != 100 {
+		t.Fatalf("clamped volume = %d%%, want 100", got)
+	}
+
+	// Only moves that actually change the level show the pill.
+	if len(shown) != 2 || shown[0] != 90 || shown[1] != 100 {
+		t.Fatalf("pill shown for %v, want [90 100]", shown)
+	}
+
+	// Boot restore and route changes are silent: no pill.
+	a.setVolume(0, false)
+	if len(shown) != 2 {
+		t.Fatalf("silent set showed %d pills, want 2", len(shown))
+	}
+	if a.VolumeLevel() != 0 {
+		t.Fatalf("level after 0%% = %d, want 0", a.VolumeLevel())
+	}
+
+	// A move below zero is clamped and therefore silent, and AddVolume needs
+	// neither a mixer control nor a settings store to answer.
+	if a.AddVolume(-5) {
+		t.Fatal("move below zero should report no change")
+	}
+	if got := a.volume(); got != 0 {
+		t.Fatalf("negative clamp = %d%%, want 0", got)
 	}
 }

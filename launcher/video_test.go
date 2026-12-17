@@ -47,10 +47,10 @@ func TestVideoConverterConvert(t *testing.T) {
 		},
 	}
 
-	var vc VideoConverter
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			frame := vc.Convert(unsafe.Pointer(&tt.src[0]), tt.width, tt.height, tt.pitch, tt.format)
+			dst := make([]byte, tt.width*tt.height*4)
+			frame := convertFrame(dst, unsafe.Pointer(&tt.src[0]), tt.width, tt.height, tt.pitch, tt.format)
 			if frame.Width != tt.width || frame.Height != tt.height {
 				t.Fatalf("got %dx%d, want %dx%d", frame.Width, frame.Height, tt.width, tt.height)
 			}
@@ -60,7 +60,46 @@ func TestVideoConverterConvert(t *testing.T) {
 		})
 	}
 
-	if got := vc.Convert(nil, 2, 2, 4, PixelFormatRGB565); got.Width != 0 || got.RGBA != nil {
+	dst := make([]byte, 16)
+	if got := convertFrame(dst, nil, 2, 2, 4, PixelFormatRGB565); got.Width != 0 || got.RGBA != nil {
 		t.Fatalf("expected empty Frame on nil data, got %+v", got)
+	}
+}
+
+// TestFrameBufferNeverTears pins the contract thumbnails and screenshots rely
+// on: the published frame is never a buffer the producer writes into, so a
+// reader that copies it under the lock always sees one whole frame.
+func TestFrameBufferNeverTears(t *testing.T) {
+	var b frameBuffer
+	for gen := range 4 {
+		buf := b.begin(2, 2)
+		for i := range buf {
+			buf[i] = byte(gen)
+		}
+		b.end(convertFrame(buf, unsafe.Pointer(&buf[0]), 2, 2, 8, PixelFormatXRGB8888))
+	}
+	if _, ok := b.take(); !ok {
+		t.Fatal("take should report the published frame")
+	}
+
+	shown := b.shown()
+	if len(shown.RGBA) == 0 {
+		t.Fatal("shown should report the presented frame")
+	}
+	// Converting into the producer's next buffer must not disturb the copy a
+	// reader already took from shown().
+	copyOfShown := append([]byte(nil), shown.RGBA...)
+	buf := b.begin(2, 2)
+	b.end(convertFrame(buf, unsafe.Pointer(&buf[0]), 2, 2, 8, PixelFormatXRGB8888))
+	if !bytes.Equal(shown.RGBA, copyOfShown) {
+		t.Fatal("a new conversion overwrote the frame the presenter shows")
+	}
+
+	var empty frameBuffer
+	if _, ok := empty.take(); ok {
+		t.Fatal("take on a fresh buffer should report nothing")
+	}
+	if empty.shown().RGBA != nil {
+		t.Fatal("shown on a fresh buffer should be empty")
 	}
 }

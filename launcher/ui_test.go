@@ -15,58 +15,6 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-func TestButtonRepeater(t *testing.T) {
-	now := time.Unix(0, 0)
-	r := buttonRepeater{now: func() time.Time { return now }}
-	const up = 1 << DeviceIDJoypadUp
-	const down = 1 << DeviceIDJoypadDown
-
-	// Edge detect: a held button reports once, not on every poll.
-	if got := r.poll(up, DeviceIDJoypadUp); got != up {
-		t.Fatalf("press = %d, want %d", got, up)
-	}
-	if got := r.poll(up, DeviceIDJoypadUp); got != 0 {
-		t.Fatalf("held button re-reported: %d", got)
-	}
-
-	// No repeat before the 250ms delay elapses.
-	now = now.Add(240 * time.Millisecond)
-	if got := r.poll(up, DeviceIDJoypadUp); got != 0 {
-		t.Fatal("repeat injected before the delay")
-	}
-
-	// After the delay, repeats come at the 60ms rate.
-	now = now.Add(20 * time.Millisecond) // 260ms total
-	if got := r.poll(up, DeviceIDJoypadUp); got != up {
-		t.Fatal("no repeat after the delay")
-	}
-	now = now.Add(50 * time.Millisecond)
-	if got := r.poll(up, DeviceIDJoypadUp); got != 0 {
-		t.Fatal("repeat injected before the rate interval")
-	}
-	now = now.Add(15 * time.Millisecond)
-	if got := r.poll(up, DeviceIDJoypadUp); got != up {
-		t.Fatal("no repeat at the rate interval")
-	}
-
-	// Release clears repeat state; re-press is a fresh edge.
-	now = now.Add(time.Second)
-	if got := r.poll(0); got != 0 {
-		t.Fatal("release reported a press")
-	}
-	if got := r.poll(down, DeviceIDJoypadUp, DeviceIDJoypadDown); got != down {
-		t.Fatalf("new direction edge = %d, want %d", got, down)
-	}
-	now = now.Add(100 * time.Millisecond)
-	if got := r.poll(down, DeviceIDJoypadUp, DeviceIDJoypadDown); got != 0 {
-		t.Fatal("new direction repeated before the delay")
-	}
-	now = now.Add(200 * time.Millisecond)
-	if got := r.poll(down, DeviceIDJoypadUp, DeviceIDJoypadDown); got != down {
-		t.Fatal("new direction never repeated")
-	}
-}
-
 func TestMoveCursor(t *testing.T) {
 	const up = 1 << DeviceIDJoypadUp
 	const left = 1 << DeviceIDJoypadLeft
@@ -419,6 +367,30 @@ func TestOSDVisibility(t *testing.T) {
 	now = now.Add(time.Second)
 	if o.visible() {
 		t.Fatal("osd still visible past the explicit duration")
+	}
+}
+
+// TestHardwareNoticeSharesPlacement pins the volume and brightness pills to one
+// affordance and one corner. They used to be built independently (in audio.go
+// and power.go) and had drifted to opposite corners; MinUI draws both with a
+// single pill in a single place, and so must we.
+func TestHardwareNoticeSharesPlacement(t *testing.T) {
+	vol := HardwareNotice(IconVolume, "Volume", 40, 100)
+	brt := HardwareNotice(IconSun, "Brightness", 4, 10)
+
+	if vol.Placement != brt.Placement {
+		t.Fatalf("volume at %d, brightness at %d: the hardware pill must share one corner",
+			vol.Placement, brt.Placement)
+	}
+	if vol.Placement != noticeTopRight {
+		t.Fatalf("hardware pill anchored at %d, want noticeTopRight", vol.Placement)
+	}
+	// Both are progress pills: a positive Max is what selects drawProgressNotice.
+	if vol.Max <= 0 || brt.Max <= 0 {
+		t.Fatalf("hardware notices must be progress pills, got Max %d/%d", vol.Max, brt.Max)
+	}
+	if vol.Icon == brt.Icon {
+		t.Fatal("the two settings must stay distinguishable by icon")
 	}
 }
 

@@ -24,9 +24,9 @@ func TestSessionTitleUsesDisplayName(t *testing.T) {
 // TestSessionCoreLoopStopsOnPause pins the threading contract the menu and the savestate backend rely on: while paused, no goroutine is running the core, so they may touch core state directly.
 func TestSessionCoreLoopStopsOnPause(t *testing.T) {
 	core := &stubCore{state: make([]byte, 64)}
-	s := &GameSession{title: "Loop", frames: newFrameQueue(), audioBuf: NewAudioBuffer()}
+	s := &GameSession{title: "Loop", audioBuf: NewAudioBuffer()}
 	s.fps = 60
-	s.frame = NewFrameController(FrameConfig{
+	s.FrameController = NewFrameController(FrameConfig{
 		Core: core, FPS: 60, Title: "Loop", SaveDir: t.TempDir(),
 		Snapshot: s.snapshot,
 	})

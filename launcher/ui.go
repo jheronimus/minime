@@ -1650,50 +1650,6 @@ func isBlackImage(img image.Image) bool {
 
 // --- Input helpers ---
 
-// buttonRepeater edge-detects button presses and auto-repeats a held
-// direction after 250ms, then every 60ms — the standard list-scroll feel.
-type buttonRepeater struct {
-	prevMask    uint32
-	repeatDir   uint32
-	repeatStart time.Time
-	repeatLast  time.Time
-	now         func() time.Time // nil: time.Now
-}
-
-// poll returns the pressed mask (edge-detected against the previous poll) with auto-repeat presses injected for the first held direction in dirs.
-func (r *buttonRepeater) poll(mask uint32, dirs ...uint32) (pressed uint32) {
-	pressed = mask & ^r.prevMask
-	r.prevMask = mask
-
-	nowFn := r.now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-	now := nowFn()
-	var dir uint32
-	for _, b := range dirs {
-		if mask&(1<<b) != 0 {
-			dir = 1 << b
-			break
-		}
-	}
-	if dir == 0 {
-		r.repeatDir = 0
-		return pressed
-	}
-	if dir != r.repeatDir {
-		r.repeatDir = dir
-		r.repeatStart = now
-		r.repeatLast = now
-		return pressed
-	}
-	if now.Sub(r.repeatStart) >= 250*time.Millisecond && now.Sub(r.repeatLast) >= 60*time.Millisecond {
-		r.repeatLast = now
-		pressed |= dir
-	}
-	return pressed
-}
-
 // moveCursor advances cursor by the pressed prev/next buttons, rolling over at either end of count entries. prev and next are DeviceIDJoypad* indices: lists pass Up/Down, the OSK's columns pass Left/Right.
 func moveCursor(cursor int, pressed uint32, count int, prev, next uint32) int {
 	if count <= 0 {
@@ -2188,6 +2144,20 @@ type NoticeOptions struct {
 	Max       int
 	Placement noticePlacement
 	Duration  time.Duration // 0: osdVisibleFor
+}
+
+// HardwareNotice describes one physical setting change — volume, brightness —
+// as the single progress pill both are drawn with, in the corner they share.
+// Volume and brightness are the same affordance with a different icon and
+// range, so one constructor keeps them from drifting into different corners.
+func HardwareNotice(icon IconName, title string, value, max int) NoticeOptions {
+	return NoticeOptions{
+		Icon:      icon,
+		Title:     title,
+		Value:     value,
+		Max:       max,
+		Placement: noticeTopRight,
+	}
 }
 
 // osd is the transient on-screen notice widget; the zero value renders

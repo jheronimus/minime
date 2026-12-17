@@ -454,7 +454,7 @@ func TestFindSavestates(t *testing.T) {
 
 // Deleting a middle slot leaves a hole until the menu closes; compaction then
 // moves the later states down and renumbers them like a stack.
-func TestCompactSavestates(t *testing.T) {
+func TestCompactSlots(t *testing.T) {
 	dir := t.TempDir()
 	title := "Stack Game"
 	for slot := range 4 {
@@ -471,15 +471,15 @@ func TestCompactSavestates(t *testing.T) {
 	fc := &FrameController{saveDir: dir, title: title}
 
 	// The menu deletes slot 2 and only quits afterwards.
-	if err := fc.DeleteSavestate(2); err != nil {
-		t.Fatalf("DeleteSavestate: %v", err)
+	if err := fc.DeleteState(2); err != nil {
+		t.Fatalf("DeleteState: %v", err)
 	}
 	if slots := FindSavestates(dir, title); !slots[3].Exists || slots[2].Exists {
 		t.Fatalf("expected the hole to stay while the menu is open: %+v", slots)
 	}
 
-	if err := fc.CompactSavestates(); err != nil {
-		t.Fatalf("CompactSavestates: %v", err)
+	if err := fc.CompactSlots(); err != nil {
+		t.Fatalf("CompactSlots: %v", err)
 	}
 	slots := FindSavestates(dir, title)
 	if len(slots) != 3 {
@@ -499,53 +499,6 @@ func TestCompactSavestates(t *testing.T) {
 	}
 	if fc.activeSlot != 3 {
 		t.Fatalf("expected the save target to follow the stack (3), got %d", fc.activeSlot)
-	}
-}
-
-// States from builds that kept them flat in saves/ move into the per-game folder once, and a newer state already in place is never overwritten.
-func TestMigrateSavestateLayout(t *testing.T) {
-	dir := t.TempDir()
-	legacy := []string{
-		"Belzebub (1.1).st0",
-		"Belzebub (1.1).st0.png",
-		"Sonic 1.0.st3",
-		"notes.txt",  // not a state
-		"Game.stX",   // not a slot
-		"orphan.st7", // moved even without a thumbnail
-	}
-	for _, name := range legacy {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("old"), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// A newer state already sits in the new layout and must win.
-	if err := writeStateFile(stateFilePath(dir, "Belzebub (1.1)", 0), []byte{1, 2}); err != nil {
-		t.Fatal(err)
-	}
-
-	if moved := migrateSavestateLayout(dir); moved != 3 {
-		t.Fatalf("expected 3 files moved, got %d", moved)
-	}
-	if _, err := os.Stat(stateFilePath(dir, "Sonic 1.0", 3)); err != nil {
-		t.Fatalf("Sonic state not migrated: %v", err)
-	}
-	if _, err := os.Stat(thumbnailPath(dir, "Belzebub (1.1)", 0)); err != nil {
-		t.Fatalf("thumbnail not migrated: %v", err)
-	}
-	if _, err := os.Stat(stateFilePath(dir, "orphan", 7)); err != nil {
-		t.Fatalf("state without a thumbnail not migrated: %v", err)
-	}
-	raw, err := readStateFile(stateFilePath(dir, "Belzebub (1.1)", 0))
-	if err != nil || string(raw) != "\x01\x02" {
-		t.Fatalf("migration overwrote the newer state: %q, %v", raw, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
-		t.Fatalf("unrelated file was moved: %v", err)
-	}
-
-	// Running it again finds nothing left to move.
-	if moved := migrateSavestateLayout(dir); moved != 0 {
-		t.Fatalf("expected an idempotent second run, moved %d", moved)
 	}
 }
 
@@ -576,13 +529,13 @@ func TestSavestateSlotRotation(t *testing.T) {
 		Core: core, Title: "Rotation Game", SaveDir: dir, Snapshot: snapshot,
 	})
 	defer fc.Close()
-	if fc.ActiveSlot() != 6 {
-		t.Fatalf("expected active slot 6 after newest st5, got %d", fc.ActiveSlot())
+	if fc.ActiveStateSlot() != 6 {
+		t.Fatalf("expected active slot 6 after newest st5, got %d", fc.ActiveStateSlot())
 	}
 
-	slot, err := fc.SaveSavestate()
+	slot, err := fc.SaveState()
 	if err != nil {
-		t.Fatalf("SaveSavestate: %v", err)
+		t.Fatalf("SaveState: %v", err)
 	}
 	if slot != 6 {
 		t.Fatalf("expected auto slot 6 after newest st5, got %d", slot)
@@ -594,28 +547,28 @@ func TestSavestateSlotRotation(t *testing.T) {
 		t.Fatalf("thumbnail missing: %v", err)
 	}
 
-	if slot, _ = fc.SaveSavestate(); slot != 7 {
+	if slot, _ = fc.SaveState(); slot != 7 {
 		t.Fatalf("expected auto slot 7, got %d", slot)
 	}
 	// Slots are unlimited: saving keeps extending past the previous highest.
 	end := slot + 4
 	for want := slot + 1; want < end; want++ {
-		if slot, err = fc.SaveSavestate(); err != nil || slot != want {
+		if slot, err = fc.SaveState(); err != nil || slot != want {
 			t.Fatalf("expected auto slot %d, got %d (err=%v)", want, slot, err)
 		}
 	}
 
 	// Loading restores the exact serialized bytes.
-	if err := fc.LoadSavestate(5); err != nil {
-		t.Fatalf("LoadSavestate: %v", err)
+	if err := fc.LoadState(5); err != nil {
+		t.Fatalf("LoadState: %v", err)
 	}
 	if core.unser == 0 {
 		t.Fatal("expected Unserialize call on load")
 	}
 
 	// Deleting removes both files.
-	if err := fc.DeleteSavestate(6); err != nil {
-		t.Fatalf("DeleteSavestate: %v", err)
+	if err := fc.DeleteState(6); err != nil {
+		t.Fatalf("DeleteState: %v", err)
 	}
 	if _, err := os.Stat(stateFilePath(dir, "Rotation Game", 6)); !os.IsNotExist(err) {
 		t.Fatal("state file still present after delete")
@@ -626,7 +579,7 @@ func TestSavestateSlotRotation(t *testing.T) {
 }
 
 // A state written by a core whose serialized size later changed cannot be restored; that must be reported as a layout mismatch, not the core's opaque retro_unserialize failure. A state written once the game had picked a smaller save type is shorter than a fresh session's core asks for; it loads padded, because the state itself records the save type. A state longer than the core can hold is refused.
-func TestLoadSavestateSizeTolerance(t *testing.T) {
+func TestLoadStateSizeTolerance(t *testing.T) {
 	dir := t.TempDir()
 	// A short state is padded up to the core's size and handed over intact.
 	//nolint:modernize // embedded fields have no elided form in struct literals
@@ -636,7 +589,7 @@ func TestLoadSavestateSizeTolerance(t *testing.T) {
 	}
 	fc := NewFrameController(FrameConfig{Core: short, Title: "Big Game", SaveDir: dir})
 	defer fc.Close()
-	if err := fc.LoadSavestate(1); err != nil {
+	if err := fc.LoadState(1); err != nil {
 		t.Fatalf("short state should load: %v", err)
 	}
 	if len(short.got) != 8 {
@@ -659,7 +612,7 @@ func TestLoadSavestateSizeTolerance(t *testing.T) {
 	}
 	fc2 := NewFrameController(FrameConfig{Core: core, Title: "Big Game", SaveDir: dir2})
 	defer fc2.Close()
-	err := fc2.LoadSavestate(1)
+	err := fc2.LoadState(1)
 	if err == nil {
 		t.Fatal("expected a size-mismatch error")
 	}
