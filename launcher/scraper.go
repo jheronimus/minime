@@ -23,7 +23,7 @@ import (
 
 // ScreenScraper API credentials. Every API v2 call identifies the frontend
 // with a developer account (registered by presenting the software on the
-// WebAPI forum) plus the per-user account entered in the Online accounts menu.
+// WebAPI forum) plus the per-user account entered in the ScreenScraper page.
 //
 // The developer pair is never committed. scripts/build-launcher.sh injects it
 // at link time (-ldflags -X) from repository secrets in CI. The scraper stays
@@ -444,7 +444,7 @@ func ssArtName(base, format string) string {
 
 // Scraper fetches box art for games from ScreenScraper in a single background
 // worker. It is a no-op until developer credentials are baked in and the user
-// configures an account in the Online accounts menu.
+// configures an account in the ScreenScraper page.
 type Scraper struct {
 	settings *SettingsStore
 	wifi     WiFiBackend
@@ -586,7 +586,7 @@ func (s *Scraper) drain() {
 			case errors.Is(err, ErrAPIClosed):
 				return
 			case errors.Is(err, ErrAuth):
-				s.report("ScreenScraper login failed — check Online accounts")
+				s.report("ScreenScraper login failed — check the ScreenScraper page")
 				return
 			default:
 				job.attempts++

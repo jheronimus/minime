@@ -473,6 +473,8 @@ func (b *Browser) render(dst *ebiten.Image, w, h int) {
 		return
 	}
 
+	b.drawGames(dst, w, h)
+
 	// Bottom status line or key hints.
 	if b.status != "" {
 		s := b.status
@@ -482,28 +484,9 @@ func (b *Browser) render(dst *ebiten.Image, w, h int) {
 		}
 		drawStatusLine(dst, h, s)
 	} else {
-		drawKeyHints(dst, 16, h-32, []barItem{
-			{Badge: "A", Text: "Play"},
-			{Badge: "SELECT", Text: "Edit"},
-			{Badge: "MENU", Text: "Settings"},
-		}, false)
+		drawKeyHints(dst, 16, h-32, b.shelf.FocusedHints(), false)
 	}
 
-	if len(b.games) == 0 {
-		titleSize := textTitle + 6
-		subtitleSize := textBody
-		messageHeight := textHeight("No games found", titleSize, weightSemiBold) +
-			8 + textHeight("Add games to roms/<system> to get started", subtitleSize, weightRegular)
-		y := float64((h - int(messageHeight)) / 2)
-		drawText(dst, "No games found", float64(w/2), y,
-			TextOptions{Size: titleSize, Weight: weightSemiBold, Color: theme.text, Align: alignCenter})
-		drawText(dst, "Add games to roms/<system> to get started", float64(w/2),
-			y+textHeight("No games found", titleSize, weightSemiBold)+8,
-			TextOptions{Size: subtitleSize, Color: theme.textMuted, Align: alignCenter})
-		return
-	}
-
-	b.drawGames(dst, w, h)
 	if b.prompt != nil {
 		b.prompt.dlg.draw(dst)
 	}
@@ -532,9 +515,16 @@ func (b *Browser) syncItems() {
 	if len(b.shelf.items) == len(b.games) && b.itemsGen == b.gamesGen {
 		return
 	}
+	// Every card advertises the same keys: A plays, Select edits the game's
+	// options, and Menu opens the launcher's system menu.
+	hints := []barItem{
+		{Badge: "A", Text: "Play"},
+		{Badge: "SELECT", Text: "Edit"},
+		{Badge: "MENU", Text: "Settings"},
+	}
 	b.shelf.items = make([]MenuItem, len(b.games))
 	for i, g := range b.games {
-		b.shelf.items[i] = MenuItem{name: g.Title}
+		b.shelf.items[i] = MenuItem{name: g.Title, hints: hints}
 	}
 	b.itemsGen = b.gamesGen
 	b.shelf.Clamp(len(b.games))
@@ -562,6 +552,7 @@ func (b *Browser) frameDt() time.Duration {
 // are free to evict.
 func (b *Browser) drawGames(dst *ebiten.Image, w, h int) {
 	cardW, cardH := cardSize(b.shelf.kind, w, h)
+	b.shelf.empty = "No games found\nAdd games to roms/<system> to get started"
 	b.syncItems()
 
 	// The window the renderer draws, plus one card either side so a step has
@@ -700,60 +691,50 @@ func (ge *gameEdit) backToParent() {
 	ge.status = ""
 }
 
-// geRow is one row of the editor's main screen: what it shows and what A
-// does with it, so the screen needs no tag for the host to switch on.
-type geRow struct {
-	item MenuItem
-	act  func()
-}
-
-// rows builds the editor rows: Version only for multi-version games, Core
-// only when several cores are installed for the system.
-func (ge *gameEdit) rows() []geRow {
-	var rows []geRow
+// editItems builds the editor's main rows: Version only for multi-version
+// games, Core only when several cores are installed for the system. Each row
+// carries the behaviour A runs, so the screen needs no tag to switch on.
+func (ge *gameEdit) editItems() []MenuItem {
+	var items []MenuItem
 	if len(ge.game.Versions) > 1 {
-		rows = append(rows, geRow{
-			item: MenuItem{name: "Version", value: ge.game.Versions[ge.currentVersionIndex()].Label, chevron: true},
-			act: func() {
+		items = append(items, MenuItem{
+			name:    "Version",
+			value:   ge.game.Versions[ge.currentVersionIndex()].Label,
+			chevron: true,
+			open: func() Signal {
 				ge.enterPage(geScreenVersion)
 				ge.lists[geScreenVersion].sel = ge.currentVersionIndex()
+				return signalNone
 			},
 		})
 	}
 	if len(ge.cores) > 1 {
-		rows = append(rows, geRow{
-			item: MenuItem{name: "Core", value: coreDisplayName(ge.chosenCore()), chevron: true},
-			act: func() {
+		items = append(items, MenuItem{
+			name:    "Core",
+			value:   coreDisplayName(ge.chosenCore()),
+			chevron: true,
+			open: func() Signal {
 				ge.enterPage(geScreenCore)
 				ge.lists[geScreenCore].sel = ge.currentCoreIndex()
+				return signalNone
 			},
 		})
 	}
-	return append(rows,
-		geRow{item: MenuItem{name: "Rescrape"}, act: func() {
+	return append(items,
+		MenuItem{name: "Rescrape", open: func() Signal {
 			ge.kb = &oskPrompt{}
 			ge.kb.open(ge.scrapeOSK(ge.game.Title))
 			ge.kbReopen = nil
+			return signalNone
 		}},
-		geRow{item: MenuItem{name: "Delete", destructive: true}, act: func() {
+		MenuItem{name: "Delete", destructive: true, open: func() Signal {
 			dlg := newDialog("Delete game", "Removes the ROM and its artwork. Savestates are kept.", "Cancel", "Delete")
 			ge.confirm = &dlg
 			ge.enterPage(geScreenDelete)
+			return signalNone
 		}},
 	)
 }
-
-// rowItems flattens rows into the list items a MenuList draws.
-func rowItems(rows []geRow) []MenuItem {
-	items := make([]MenuItem, len(rows))
-	for i := range rows {
-		items[i] = rows[i].item
-	}
-	return items
-}
-
-// items converts the editor rows into list items for drawing.
-func (ge *gameEdit) items() []MenuItem { return rowItems(ge.rows()) }
 
 func (ge *gameEdit) versionItems() []MenuItem {
 	items := make([]MenuItem, len(ge.game.Versions))
@@ -877,7 +858,7 @@ func (ge *gameEdit) update(b *Browser, pressed uint32) {
 	}
 }
 
-// updateEdit routes the editor's main screen: each row's act opens its
+// updateEdit routes the editor's main screen: each row's open runs its
 // picker, keyboard or confirmation.
 func (ge *gameEdit) updateEdit(b *Browser, pressed uint32) {
 	if pressed&(1<<DeviceIDJoypadB) != 0 {
@@ -885,13 +866,14 @@ func (ge *gameEdit) updateEdit(b *Browser, pressed uint32) {
 		b.edit = nil
 		return
 	}
-	rows := ge.rows()
-	if ge.poll(pressed, rowItems(rows)) != listConfirm {
+	if ge.poll(pressed, ge.editItems()) != listConfirm {
 		return
 	}
 	b.sfx.PlayEnter()
 	ge.status = ""
-	rows[ge.cur().Cursor()].act()
+	if it := ge.cur().Selected(); it.open != nil {
+		it.open()
+	}
 }
 
 // scrapeOSK builds the rescrape keyboard request; the B-reopen path reuses it
@@ -1168,24 +1150,30 @@ func (ge *gameEdit) pageItems() []MenuItem {
 		}
 		return ge.matchItems()
 	}
-	return ge.items()
+	return ge.editItems()
 }
 
-// drawHints paints the screen's key hints, or the pending status message.
+// drawHints paints the screen's key hints, or the pending status message. The
+// hints come from the focused row when it advertises any; the match preview has
+// no list of its own, so it names its own keys.
 func (ge *gameEdit) drawHints(screen *ebiten.Image, h int) {
 	if ge.status != "" {
 		drawStatusLine(screen, h, ge.status)
 		return
 	}
-	hints := []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
-	switch ge.page {
-	case geScreenPreview:
-		hints = []barItem{{Badge: "X", Text: "Set"}, {Badge: "B", Text: "Back"}}
-	case geScreenDelete:
-		hints = []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Cancel"}}
-	}
-	if ge.kb != nil {
+	var hints []barItem
+	switch {
+	case ge.kb != nil:
 		hints = []barItem{{Badge: "A", Text: "Type"}, {Badge: "B", Text: "Cancel"}}
+	case ge.page == geScreenPreview:
+		// The preview has no list of its own: X sets the art, B backs out.
+		hints = []barItem{{Badge: "X", Text: "Set"}, {Badge: "B", Text: "Back"}}
+	case ge.page == geScreenDelete:
+		hints = []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Cancel"}}
+	default:
+		if hints = ge.cur().FocusedHints(); hints == nil {
+			hints = []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
+		}
 	}
 	drawKeyHints(screen, 16, h-32, hints, false)
 }

@@ -28,15 +28,15 @@ import (
 func newMenuStack() ListStack {
 	st := NewListStack(menuPageCount)
 	titles := map[int]string{
-		menuPageMain:         "System menu",
-		menuPageOptions:      "Options",
-		menuPageWiFi:         "Wi-Fi",
-		menuPageBT:           "Bluetooth",
-		menuPageGameSettings: "Emulation",
-		menuPageEffects:      "Effects",
-		menuPageAccounts:     "Scraper account",
-		menuPageInterface:    "Interface",
-		menuPageKeyTest:      "Key tester",
+		menuPageMain:          "System menu",
+		menuPageOptions:       "Options",
+		menuPageWiFi:          "Wi-Fi",
+		menuPageBT:            "Bluetooth",
+		menuPageGameSettings:  "Emulation",
+		menuPageEffects:       "Effects",
+		menuPageScreenScraper: "ScreenScraper",
+		menuPageInterface:     "Interface",
+		menuPageKeyTest:       "Key tester",
 	}
 	for page, title := range titles {
 		st.lists[page].title = title
@@ -76,7 +76,7 @@ const (
 	menuPageBT
 	menuPageGameSettings
 	menuPageEffects
-	menuPageAccounts
+	menuPageScreenScraper
 	menuPageInterface
 	menuPageKeyTest
 	menuPageCount
@@ -135,7 +135,7 @@ type Menu struct {
 	ssConfirmResume bool
 	ssConfirmLoad   bool // the prompt restores a state instead of overwriting one
 
-	// accounts powers the Online accounts page; nil until bound.
+	// settings and scraper back the ScreenScraper account page; nil until bound.
 	settings *SettingsStore
 	scraper  *Scraper
 	sfx      *SoundEffects
@@ -164,10 +164,11 @@ type Menu struct {
 	// underneath resumes.
 	osk *oskPrompt
 
-	// Disc tray picker: a modal dialog over the main page. tray is its own
-	// list so its cursor never aliases the page list's.
+	// Disc tray picker: a modal dialog over the main page. trayOpen says the
+	// dialog is up; tray is the shared dialog so its cursor never aliases the
+	// page list's.
 	trayOpen bool
-	tray     MenuList
+	tray     dialog
 
 	// OTA flow overlay: confirmation dialog, then a locked progress screen.
 	updOverlay updOverlay
@@ -289,7 +290,7 @@ func (nopDiscs) CurrentDisk() int   { return 0 }
 func (nopDiscs) SwapDisk(int) error { return errNoGameBackend }
 
 // MenuConfig carries the menu's dependencies. Audio, wifi and bt are the
-// domains its pages drive; Settings and Scraper back the Online accounts page
+// domains its pages drive; Settings and Scraper back the ScreenScraper page
 // (nil leaves it inert); Sounds are optional.
 type MenuConfig struct {
 	Audio    *Audio
@@ -490,8 +491,8 @@ func (m *Menu) Update(pressed uint32) Signal {
 		return m.updateGameSettings(pressed)
 	case menuPageEffects:
 		return m.updateEffects(pressed)
-	case menuPageAccounts:
-		return m.updateAccounts(pressed)
+	case menuPageScreenScraper:
+		return m.updateScreenScraper(pressed)
 	case menuPageInterface:
 		return m.updateInterface(pressed)
 	case menuPageKeyTest:
@@ -946,7 +947,7 @@ func (m *Menu) interfaceItems() []MenuItem {
 			open:  func() Signal { m.toggleInterfaceSounds(); return signalNone },
 			cycle: func(int) { m.toggleInterfaceSounds() },
 		},
-		{name: "Scraper account", value: m.accountsValue(), open: func() Signal { m.enterAccounts(); return signalNone }},
+		{name: "ScreenScraper account", value: m.scraperUser(), open: func() Signal { m.enterScreenScraper(); return signalNone }},
 		{name: "Key tester", open: func() Signal { m.enterKeyTest(); return signalNone }},
 	}
 }
@@ -971,47 +972,47 @@ func (m *Menu) updateInterface(pressed uint32) Signal {
 	return signalNone
 }
 
-// --- Scraper account page ---
+// --- ScreenScraper account page ---
+//
+// The page edits the one ScreenScraper account the background scraper uses.
+// Stored values are only ever compared for presence, so both rows show a
+// placeholder instead of the secret itself: the keyboard is seeded with an
+// empty field rather than with the stored credential.
 
-func (m *Menu) enterAccounts() {
+func (m *Menu) enterScreenScraper() {
 	if m.settings == nil {
-		m.setStatus("Accounts unavailable")
+		m.setStatus("ScreenScraper unavailable")
 		return
 	}
-	m.enterPage(menuPageAccounts)
+	m.enterPage(menuPageScreenScraper)
 }
 
-// accountsValue summarizes the stored ScreenScraper account for the Interface page.
-func (m *Menu) accountsValue() string {
+// scraperUser is the stored login as the Interface row shows it.
+func (m *Menu) scraperUser() string {
 	if m.settings == nil {
 		return "N/A"
 	}
-	st := m.settings.Snapshot()
-	if st.ScreenscraperUser != nil && *st.ScreenscraperUser != "" {
-		return *st.ScreenscraperUser
-	}
-	return "Not set"
+	return valueOr(m.settings.Snapshot().ScreenscraperUser, "Not set")
 }
 
-// accountsItems builds the Scraper account rows with masked secrets.
-func (m *Menu) accountsItems() []MenuItem {
+// screenScraperItems builds the credential rows: the login is shown, the
+// password is masked to its length.
+func (m *Menu) screenScraperItems() []MenuItem {
 	st := m.settings.Snapshot()
-	user := "Not set"
-	if u := stringDeref(st.ScreenscraperUser); u != "" {
-		user = u
-	}
 	pass := "Not set"
-	if p := stringDeref(st.ScreenscraperPassword); p != "" {
+	if p := valueOr(st.ScreenscraperPassword, ""); p != "" {
 		pass = strings.Repeat("*", min(len(p), 20))
 	}
 	return []MenuItem{
-		{name: "ScreenScraper login", value: user, open: func() Signal { m.askScreenscraperUser(); return signalNone }},
-		{name: "ScreenScraper password", value: pass, open: func() Signal { m.askScreenscraperPassword(); return signalNone }},
+		{name: "Login", value: valueOr(st.ScreenscraperUser, "Not set"),
+			open: func() Signal { m.askScraperCredential(false); return signalNone }},
+		{name: "Password", value: pass,
+			open: func() Signal { m.askScraperCredential(true); return signalNone }},
 	}
 }
 
-func (m *Menu) updateAccounts(pressed uint32) Signal {
-	page, ev, _ := m.pagePoll(pressed, m.accountsItems())
+func (m *Menu) updateScreenScraper(pressed uint32) Signal {
+	page, ev, _ := m.pagePoll(pressed, m.screenScraperItems())
 	if ev != listConfirm {
 		return signalNone
 	}
@@ -1021,25 +1022,41 @@ func (m *Menu) updateAccounts(pressed uint32) Signal {
 	return signalNone
 }
 
-// askScreenscraperUser opens the login keyboard seeded with the stored name.
-func (m *Menu) askScreenscraperUser() {
-	st := m.settings.Snapshot()
+// askScraperCredential opens the keyboard for one credential. The field starts
+// empty — the stored value is never prefilled — and the prompt reports whether
+// something is already stored. Submitting replaces the stored credential.
+func (m *Menu) askScraperCredential(password bool) {
+	field, stored, set := "login", m.settings.Snapshot().ScreenscraperUser, "Login"
+	if password {
+		field, stored, set = "password", m.settings.Snapshot().ScreenscraperPassword, "Password"
+	}
+	// The keyboard has no masked-field prefill, so it says in words whether a
+	// value is stored instead of reproducing it. The field starts empty and
+	// typing replaces the whole credential.
+	state := "not set"
+	if valueOr(stored, "") != "" {
+		state = "set"
+	}
 	m.openOSK(oskRequest{
-		heading: "ScreenScraper login",
-		initial: stringDeref(st.ScreenscraperUser),
-		submit:  m.saveScreenscraperUser,
+		heading: "ScreenScraper " + field,
+		hint:    set + " is " + state + " · type to replace it",
+		masked:  password,
+		submit: func(v string) {
+			if password {
+				m.saveScraperSecret(func(s *Settings) { s.ScreenscraperPassword = stringPtr(v) })
+				return
+			}
+			m.saveScraperSecret(func(s *Settings) { s.ScreenscraperUser = stringPtr(v) })
+		},
 	})
 }
 
-// askScreenscraperPassword opens the masked password keyboard.
-func (m *Menu) askScreenscraperPassword() {
-	st := m.settings.Snapshot()
-	m.openOSK(oskRequest{
-		heading: "ScreenScraper password",
-		initial: stringDeref(st.ScreenscraperPassword),
-		masked:  true,
-		submit:  m.saveScreenscraperPassword,
-	})
+// stringPtr stores an empty entry as no value at all.
+func stringPtr(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return new(v)
 }
 
 // saveScraperSecret stores one ScreenScraper credential and nudges the scraper.
@@ -1052,22 +1069,6 @@ func (m *Menu) saveScraperSecret(set func(*Settings)) {
 	if m.scraper != nil {
 		m.scraper.Nudge()
 	}
-}
-
-func (m *Menu) saveScreenscraperUser(v string) {
-	m.saveScraperSecret(func(s *Settings) { s.ScreenscraperUser = new(v) })
-}
-
-func (m *Menu) saveScreenscraperPassword(v string) {
-	m.saveScraperSecret(func(s *Settings) { s.ScreenscraperPassword = new(v) })
-}
-
-// stringDeref dereferences an optional settings string for display.
-func stringDeref(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
 }
 
 // --- Wi-Fi page ---
@@ -1572,9 +1573,10 @@ func (m *Menu) enterDisks() {
 		m.setStatus("No disc changes available")
 		return
 	}
-	m.trayOpen = true
-	m.tray = MenuList{title: "Switch disc", kind: ListDialog, maxRows: 6}
+	m.tray = newDialog("Switch disc", "")
+	m.tray.maxRows = 6
 	m.tray.sel = m.currentDisk(n)
+	m.trayOpen = true
 }
 
 // diskItems builds the disc-tray rows with the inserted disc checked.
@@ -1597,29 +1599,30 @@ func (m *Menu) updateDiscTray(pressed uint32) Signal {
 		m.trayOpen = false
 		return signalNone
 	}
-	if pressed&(1<<DeviceIDJoypadB) != 0 {
-		m.trayOpen = false
-		m.sfx.PlayBack()
-		return signalNone
-	}
 	m.tray.SetItems(diskItems(n, m.currentDisk(n)))
-	ev, moved := m.tray.Update(pressed)
-	if moved {
+	switch m.tray.update(pressed) {
+	case dialogMoved:
 		m.sfx.PlayNav()
-	}
-	if ev != listConfirm {
+		return signalNone
+	case dialogCancelled:
+		m.sfx.PlayBack()
+		m.trayOpen = false
+		return signalNone
+	case dialogConfirmed:
+	default:
 		return signalNone
 	}
 
 	// Inserting the disc that is already in the tray just resumes.
-	inserted := m.tray.Cursor() != m.discs.CurrentDisk()
+	disc := m.tray.Cursor()
+	inserted := disc != m.discs.CurrentDisk()
 	if inserted {
-		if err := m.discs.SwapDisk(m.tray.Cursor()); err != nil {
+		if err := m.discs.SwapDisk(disc); err != nil {
 			m.setStatus("Disc change failed: " + err.Error())
 			return signalNone
 		}
 		m.sfx.PlayEnter()
-		m.discSwapped = m.tray.Cursor()
+		m.discSwapped = disc
 	}
 	m.trayOpen = false
 	m.Close()
@@ -1770,7 +1773,7 @@ func (m *Menu) footerHints() []barItem {
 		return []barItem{{Badge: "X", Text: "Default"}, {Badge: "B", Text: "Back"}}
 	case menuPageEffects:
 		return []barItem{{Badge: "B", Text: "Back"}}
-	case menuPageAccounts:
+	case menuPageScreenScraper:
 		return []barItem{{Badge: "A", Text: "Edit"}, {Badge: "B", Text: "Back"}}
 	case menuPageWiFi:
 		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "X", Text: "Forget"}, {Badge: "B", Text: "Back"}}
@@ -1785,10 +1788,8 @@ func (m *Menu) footerHints() []barItem {
 	}
 	// Main page: the save-state entries advertise their slot controls.
 	if m.inGame {
-		if page := m.cur(); len(page.items) > 0 {
-			if h := page.Selected().hints; h != nil {
-				return h
-			}
+		if h := m.cur().FocusedHints(); h != nil {
+			return h
 		}
 		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Resume"}}
 	}
@@ -1809,26 +1810,24 @@ func (m *Menu) drawPage(screen *ebiten.Image, w, h int) {
 	content := m.drawScreen(screen, w, h)
 	page := m.cur()
 
-	if m.page == menuPageGameSettings || m.page == menuPageEffects {
-		l := &m.gs
-		if m.page == menuPageEffects {
-			l = &m.fx
-		}
-		help := image.Rect(content.Min.X, content.Max.Y-46, content.Max.X, content.Max.Y)
-		page.SetItems(coreOptionItems(l.items))
-		page.Draw(screen, image.Rect(content.Min.X, content.Min.Y, content.Max.X, help.Min.Y-8))
-		m.drawOptionHelp(screen, help, l)
-		if l.saveAsk {
-			l.save.draw(screen)
-		}
-		return
+	if l := m.optionPage(); l != nil {
+		m.syncOptionHelp(page, l)
 	}
 
 	items, empty := m.pageItems()
 	page.empty = empty
 	page.extra = m.pageExtra()
+	page.footer = m.pageFooter()
+	page.vfooter = 0
+	if page.footer.Text != "" {
+		page.vfooter = 40
+	}
 	page.SetItems(items)
 	page.Draw(screen, content)
+
+	if l := m.optionPage(); l != nil && l.saveAsk {
+		l.save.draw(screen)
+	}
 
 	if m.inGame {
 		if it := page.Selected(); it.preview != nil {
@@ -1837,19 +1836,17 @@ func (m *Menu) drawPage(screen *ebiten.Image, w, h int) {
 	}
 }
 
+// pageFooter returns the note a page keeps in the band under its rows.
+func (m *Menu) pageFooter() TextBlock {
+	if m.page == menuPageScreenScraper {
+		return TextBlock{Text: "Game art is scraped automatically while online."}
+	}
+	return TextBlock{}
+}
+
 // pageExtra returns the page-specific chrome the list paints under its rows.
 func (m *Menu) pageExtra() func(dst *ebiten.Image, r image.Rectangle) {
-	switch m.page {
-	case menuPageAccounts:
-		if m.settings == nil {
-			return nil
-		}
-		return func(dst *ebiten.Image, r image.Rectangle) {
-			drawText(dst, "Game art is scraped automatically while online.",
-				float64(r.Min.X), float64(r.Min.Y+2*46+6),
-				TextOptions{Size: textSmall, Color: theme.menuTextMuted})
-		}
-	case menuPageKeyTest:
+	if m.page == menuPageKeyTest {
 		return m.keyTestExtra
 	}
 	return nil
@@ -1874,6 +1871,11 @@ func (m *Menu) pageItems() ([]MenuItem, string) {
 		return m.btItems(m.bt.State()), ""
 	case menuPageInterface:
 		return m.interfaceItems(), ""
+	case menuPageScreenScraper:
+		if m.settings == nil {
+			return nil, "ScreenScraper unavailable"
+		}
+		return m.screenScraperItems(), ""
 	case menuPageGameSettings:
 		return nil, "No core options"
 	case menuPageEffects:
@@ -1917,17 +1919,37 @@ func (m *Menu) pagePoll(pressed uint32, items []MenuItem) (*MenuList, listEventK
 	return page, ev, moved
 }
 
-// drawOptionHelp shows the focused option's description in the band below the list, scrolling a line at a time so long help strings can be read without leaving the page.
-func (m *Menu) drawOptionHelp(screen *ebiten.Image, r image.Rectangle, l *optionList) {
-	cursor := m.cur().Cursor()
-	if cursor < 0 || cursor >= len(l.items) {
+// optionPage returns the CoreOption page's state, or nil on pages that are not
+// one. The Emulation and Effects pages share every mechanic, so no caller
+// switches on which of the two is up.
+func (m *Menu) optionPage() *optionList {
+	switch m.page {
+	case menuPageGameSettings:
+		return &m.gs
+	case menuPageEffects:
+		return &m.fx
+	}
+	return nil
+}
+
+// syncOptionHelp reserves the help band under a CoreOption page and points it
+// at the focused option's description. Long descriptions scroll a line at a
+// time so they can be read without leaving the page, and the clock restarts
+// whenever the reader moves to another option.
+func (m *Menu) syncOptionHelp(page *MenuList, l *optionList) {
+	page.vfooter = 46
+	desc := ""
+	if cur := page.Cursor(); cur >= 0 && cur < len(l.items) {
+		desc = l.items[cur].Description
+	}
+	if desc == "" {
+		page.vfooter = 0
 		return
 	}
-	desc := l.items[cursor].Description
-	if desc == "" || r.Dy() < 16 {
-		return
+	if desc != page.footer.Text {
+		l.shownAt = time.Now()
 	}
-	drawAutoScrollText(screen, r, desc, time.Since(l.shownAt), AutoScrollOptions{Color: theme.menuTextMuted})
+	page.footer = TextBlock{Text: desc, AutoScroll: true, Since: l.shownAt}
 }
 
 // nextOptionValue returns the choice ◀/▶/A steps opt to; ok is false when the

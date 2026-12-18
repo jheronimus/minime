@@ -5,6 +5,7 @@ import (
 	"image"
 	"maps"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -475,41 +476,52 @@ func TestCoreOptionsPersistence(t *testing.T) {
 	}
 }
 
-func TestMenuAccountsPage(t *testing.T) {
+func TestMenuScreenScraperPage(t *testing.T) {
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	scraper := &Scraper{queued: make(chan struct{}, 1)}
 	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth(), Settings: settings, Scraper: scraper})
 	m.Open(false, "")
 
-	// The Interface page hosts the Scraper account entry.
+	// The Interface page hosts the ScreenScraper account entry.
 	m.cur().sel = 2
 	if act := m.updateMain(1 << DeviceIDJoypadA); act != signalNone || m.page != menuPageInterface {
 		t.Fatalf("expected interface page, got page=%v act=%v", m.page, act)
 	}
-	m.cur().sel = 2 // Theme, Interface sounds, Scraper account
-	if act := m.updateInterface(1 << DeviceIDJoypadA); act != signalNone || m.page != menuPageAccounts {
-		t.Fatalf("expected accounts page, got page=%v act=%v", m.page, act)
+	m.cur().sel = 2 // Theme, Interface sounds, ScreenScraper account
+	if act := m.updateInterface(1 << DeviceIDJoypadA); act != signalNone || m.page != menuPageScreenScraper {
+		t.Fatalf("expected ScreenScraper page, got page=%v act=%v", m.page, act)
 	}
 
-	// Login row opens an unmasked OSK overlay; submitting stores the value.
-	if m.updateAccounts(1<<DeviceIDJoypadA) != signalNone || m.osk == nil {
+	// The page renders both credential rows, unset on a fresh settings store.
+	if got := m.screenScraperItems(); len(got) != 2 || got[0].value != "Not set" || got[1].value != "Not set" {
+		t.Fatalf("expected two unset credential rows, got %+v", got)
+	}
+
+	// Login row opens an unmasked, empty keyboard; submitting stores the value.
+	if m.updateScreenScraper(1<<DeviceIDJoypadA) != signalNone || m.osk == nil {
 		t.Fatalf("expected OSK from login row, page=%v", m.page)
 	}
 	if m.osk.req.masked {
 		t.Errorf("login prompt must not be masked")
 	}
+	if got := m.osk.kb.text(); got != "" {
+		t.Errorf("login prompt must start empty, got %q", got)
+	}
+	if !strings.Contains(m.osk.req.hint, "not set") {
+		t.Errorf("login hint must report the stored state, got %q", m.osk.req.hint)
+	}
 	m.osk.kb.buf = []rune("myuser")
 	m.submitOSK()
-	if m.page != menuPageAccounts {
-		t.Fatalf("expected return to accounts page, got %v", m.page)
+	if m.page != menuPageScreenScraper {
+		t.Fatalf("expected return to ScreenScraper page, got %v", m.page)
 	}
 	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
 		t.Errorf("ScreenscraperUser = %v, want myuser", got)
 	}
 
-	// Password row opens a masked OSK.
+	// Password row opens a masked keyboard and masks the stored value in its row.
 	m.cur().sel = 1
-	if m.updateAccounts(1<<DeviceIDJoypadA) != signalNone || m.osk == nil {
+	if m.updateScreenScraper(1<<DeviceIDJoypadA) != signalNone || m.osk == nil {
 		t.Fatalf("expected OSK from password row, page=%v", m.page)
 	}
 	if !m.osk.req.masked {
@@ -520,29 +532,40 @@ func TestMenuAccountsPage(t *testing.T) {
 	if got := settings.Snapshot().ScreenscraperPassword; got == nil || *got != "secret" {
 		t.Errorf("ScreenscraperPassword = %v, want secret", got)
 	}
+	if got := m.screenScraperItems()[1].value; got != "******" {
+		t.Errorf("password row must mask the secret, got %q", got)
+	}
 
-	// Reopening the login prefills the stored value; OK keeps it.
+	// Reopening the login never prefills the stored credential, and an empty
+	// submit is rejected like every other required prompt.
 	m.cur().sel = 0
-	if m.updateAccounts(1<<DeviceIDJoypadA) != signalNone || m.osk == nil {
+	if m.updateScreenScraper(1<<DeviceIDJoypadA) != signalNone || m.osk == nil {
 		t.Fatalf("expected OSK from login row, page=%v", m.page)
 	}
-	if m.osk.kb.text() != "myuser" {
-		t.Errorf("login prefill = %q, want myuser", m.osk.kb.text())
+	if got := m.osk.kb.text(); got != "" {
+		t.Errorf("login prompt must never prefill the stored value, got %q", got)
+	}
+	if !strings.Contains(m.osk.req.hint, "set") {
+		t.Errorf("reopened login hint must report the stored state, got %q", m.osk.req.hint)
 	}
 	m.submitOSK()
+	if m.osk == nil {
+		t.Errorf("empty submit must keep the OSK open")
+	}
 	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
-		t.Errorf("OK without edits must keep stored login, got %v", got)
+		t.Errorf("rejected submit must keep the login, got %v", got)
 	}
 
 	// B cancels the OSK overlay without saving; the page never changed.
-	if m.updateAccounts(1<<DeviceIDJoypadA) != signalNone || m.osk == nil {
+	m.cur().sel = 1
+	if m.updateScreenScraper(1<<DeviceIDJoypadA) != signalNone || m.osk == nil {
 		t.Fatalf("expected OSK, page=%v", m.page)
 	}
 	m.osk.kb.buf = []rune("changed")
-	if m.updateOSK(1<<DeviceIDJoypadB) != signalNone || m.osk != nil || m.page != menuPageAccounts {
-		t.Errorf("B must cancel the OSK back to the accounts page, page=%v", m.page)
+	if m.updateOSK(1<<DeviceIDJoypadB) != signalNone || m.osk != nil || m.page != menuPageScreenScraper {
+		t.Errorf("B must cancel the OSK back to the ScreenScraper page, page=%v", m.page)
 	}
-	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
+	if got := settings.Snapshot().ScreenscraperPassword; got == nil || *got != "secret" {
 		t.Errorf("cancel must not save, got %v", got)
 	}
 }
@@ -551,11 +574,7 @@ func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	m := NewMenu(MenuConfig{WiFi: newStubWiFi(), BT: newStubBluetooth(), Settings: settings})
 	m.Open(false, "")
-	m.page = menuPageAccounts
-	m.cur().sel = 0
-	if m.updateAccounts(1<<DeviceIDJoypadA) != signalNone || m.osk == nil {
-		t.Fatalf("expected OSK, page=%v", m.page)
-	}
+	m.openOSK(oskRequest{heading: "ScreenScraper login", submit: func(string) {}})
 	m.osk.kb.buf = nil
 	m.submitOSK()
 	if m.osk == nil {
