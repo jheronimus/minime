@@ -284,7 +284,11 @@ func (a *Audio) applyMixerVolume(v int) {
 		// below stay as the fallback, so a server error is not fatal here.
 		_ = a.pulse.setVolume(v)
 		_ = exec.Command("amixer", "-q", "sset", a.mixerControl, strconv.Itoa(v)+"%", "unmute").Run()
-		_ = exec.Command("amixer", "-q", "sset", "DAC", "unmute").Run()
+		// DAC is a fixed upstream stage the probed level control does not
+		// cover: UCM only maps Line Out/Master to the sink volume, so the DAC
+		// gain would otherwise sit at its kernel default and quietly cap the
+		// whole output. Pin it to max; level 0 still drives it down below.
+		_ = exec.Command("amixer", "-q", "sset", "DAC", "100%", "unmute").Run()
 		_ = exec.Command("amixer", "-q", "sset", "Speaker", "unmute").Run()
 		return
 	}
