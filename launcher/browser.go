@@ -26,6 +26,8 @@ type Browser struct {
 	mu       sync.RWMutex
 	roots    []string // mirrors lib roots; tests set it directly
 	games    []GameEntry
+	gamesGen uint64 // bumped on every games assignment; itemsGen is the generation shelf.items was built from
+	itemsGen uint64
 	shelf    MenuList        // the library: ListGrid on TV, ListCarousel handheld
 	near     map[string]bool // reused art window; rebuilt per frame, never reallocated
 	lastDraw time.Time
@@ -124,6 +126,7 @@ func (b *Browser) refreshGames() {
 	games := b.lib.Games()
 	b.mu.Lock()
 	b.games = games
+	b.gamesGen++
 	b.shelf.Clamp(len(games))
 	b.focusPendingLocked()
 	b.mu.Unlock()
@@ -384,6 +387,7 @@ func (b *Browser) rescan() {
 	b.mu.Lock()
 	if err == nil {
 		b.games = games
+		b.gamesGen++
 		b.shelf.Clamp(len(games))
 		b.focusPendingLocked()
 	}
@@ -522,15 +526,17 @@ func artMedia(g GameEntry, slot *artSlot) Media {
 }
 
 // syncItems keeps the shelf's rows in step with the game list, rebuilding the
-// names only when the library changes — not once per frame.
+// names only when the scan changes — a rename keeps the count but not the
+// titles, so the generation, not the length, is the invalidation signal.
 func (b *Browser) syncItems() {
-	if len(b.shelf.items) == len(b.games) {
+	if len(b.shelf.items) == len(b.games) && b.itemsGen == b.gamesGen {
 		return
 	}
 	b.shelf.items = make([]MenuItem, len(b.games))
 	for i, g := range b.games {
 		b.shelf.items[i] = MenuItem{name: g.Title}
 	}
+	b.itemsGen = b.gamesGen
 	b.shelf.Clamp(len(b.games))
 }
 
