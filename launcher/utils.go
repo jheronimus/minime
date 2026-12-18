@@ -42,6 +42,14 @@ func describeAge(d time.Duration) string {
 	}
 }
 
+// valueOr dereferences an optional string, falling back when it is unset.
+func valueOr(p *string, fallback string) string {
+	if p == nil || *p == "" {
+		return fallback
+	}
+	return *p
+}
+
 // plural joins a count with its unit, singular for one.
 func plural(n int, unit string) string {
 	if n == 1 {

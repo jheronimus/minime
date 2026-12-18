@@ -34,7 +34,7 @@ type Media struct {
 	Logo  *ebiten.Image // scraped title logo drawn over Image
 }
 
-// MenuKind selects one of the five presentations a MenuList can take. It is
+// MenuKind selects one of the six presentations a MenuList can take. It is
 // a tag, not a strategy: every kind sets the same fields and goes through
 // the same renderer.
 type MenuKind uint8
@@ -43,7 +43,7 @@ const (
 	// MenuList hugs each row's pill to its label over the screen scrim —
 	// the system menu and Options pages.
 	ListPill MenuKind = iota
-	// MenuVar draws full-width rows on the panel — Wi-Fi, accounts, pickers.
+	// MenuRow draws full-width rows on the panel — Wi-Fi, Bluetooth, pickers.
 	ListRow
 	// MenuCard insets filled rows inside a card below the screen's own
 	// media header — the game editor.
@@ -52,7 +52,7 @@ const (
 	ListGrid
 	// MenuCarousel is the full-bleed sliding art strip — the handheld library.
 	ListCarousel
-	// MenuDialog is a modal: a title, a body and stacked actions.
+	// ListDialog is a modal: a title, a body and stacked actions.
 	ListDialog
 )
 
@@ -82,7 +82,7 @@ func (k MenuKind) art() bool { return k == ListGrid || k == ListCarousel }
 
 // MenuItem is one row: what it shows and what it does. open runs on A and
 // returns the signal that leaves the menu; cycle runs on ◀/▶ and receives
-// the direction. submenu replaces open when the row leads to another list.
+// the direction.
 type MenuItem struct {
 	name        string
 	value       string     // right-aligned secondary text
@@ -121,6 +121,8 @@ type MenuList struct {
 	glide    float64                                    // MenuCarousel: where the strip sits, in cards
 	gliding  bool                                       // MenuCarousel: the strip is still catching up
 	maxRows  int                                        // MenuDialog: actions visible before they scroll
+	vfooter  int                                        // reserved band under the rows, in pixels
+	footer   TextBlock                                  // help text painted in that band
 	items    []MenuItem
 	sel      int // selected row
 	start    int // first row of the scroll window
@@ -153,6 +155,15 @@ func (l *MenuList) Selected() MenuItem {
 
 // Cursor returns the focused row index.
 func (l *MenuList) Cursor() int { return l.sel }
+
+// FocusedHints returns the footer hints the focused row advertises, nil when
+// it advertises none and the host's default applies.
+func (l *MenuList) FocusedHints() []barItem {
+	if len(l.items) == 0 {
+		return nil
+	}
+	return l.items[l.sel].hints
+}
 
 // Reset returns the cursor to the top — page entry does this.
 func (l *MenuList) Reset() { l.sel, l.start, l.end = 0, 0, 0 }
@@ -225,7 +236,13 @@ func (l *MenuList) Move(pressed uint32) (moved bool) {
 // moveCursorIn steps the cursor by one row, wrapping at either end.
 func (l *MenuList) moveCursorIn(pressed uint32) (moved bool) {
 	prev := l.sel
-	l.sel = moveCursor(l.sel, pressed, len(l.items), DeviceIDJoypadUp, DeviceIDJoypadDown)
+	if l.kind == ListDialog {
+		// A dialog's actions are stacked, so ◀/▶ step them like ▲/▼.
+		l.sel = moveCursor(l.sel, pressed, len(l.items), DeviceIDJoypadUp, DeviceIDJoypadDown)
+		l.sel = moveCursor(l.sel, pressed, len(l.items), DeviceIDJoypadLeft, DeviceIDJoypadRight)
+	} else {
+		l.sel = moveCursor(l.sel, pressed, len(l.items), DeviceIDJoypadUp, DeviceIDJoypadDown)
+	}
 	if l.sel != prev && !l.kind.art() {
 		l.clampWindow()
 	}
@@ -458,6 +475,10 @@ func drawList(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 	if l.kind == ListCard {
 		r = drawCard(dst, l)
 	}
+	if l.vfooter > 0 {
+		drawFooter(dst, l, image.Rect(r.Min.X, r.Max.Y-l.vfooter, r.Max.X, r.Max.Y))
+		r.Max.Y -= l.vfooter
+	}
 
 	pitch, rowH := l.kind.pitch(), l.kind.rowH()
 	fixed := 0
@@ -497,8 +518,9 @@ func drawList(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 	}
 }
 
-// drawEmptyState paints the centered empty-state line, or the page's own chrome
-// when the screen has no rows to show.
+// drawEmptyState paints the centered empty-state message over the screen, or
+// the page's own chrome when the screen has no rows to show. A message whose
+// second line is indented is a title plus a muted detail line.
 func drawEmptyState(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 	if l.extra != nil {
 		l.extra(dst, r)
@@ -507,8 +529,55 @@ func drawEmptyState(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 	if l.empty == "" {
 		return
 	}
-	drawText(dst, l.empty, float64(r.Min.X), float64(vcenterY(r.Min.Y, r.Dy(), textBody, weightRegular)),
-		TextOptions{Size: textBody, Color: theme.menuTextMuted})
+	title, detail, _ := strings.Cut(l.empty, "\n")
+	if detail == "" {
+		drawText(dst, title, float64(r.Min.X), float64(vcenterY(r.Min.Y, r.Dy(), textBody, weightRegular)),
+			TextOptions{Size: textBody, Color: theme.menuTextMuted})
+		return
+	}
+
+	// Title over detail, the block centered as a whole.
+	const titleSize, detailSize, gap = textTitle + 6, textBody, 8
+	titleH := int(textHeight(title, titleSize, weightSemiBold))
+	detailH := int(textHeight(detail, detailSize, weightRegular))
+	cx := float64(r.Min.X + r.Dx()/2)
+	y := float64(r.Min.Y + (r.Dy()-titleH-gap-detailH)/2)
+	drawText(dst, title, cx, y, TextOptions{Size: titleSize, Weight: weightSemiBold, Color: theme.text, Align: alignCenter})
+	drawText(dst, detail, cx, y+float64(titleH+gap),
+		TextOptions{Size: detailSize, Color: theme.textMuted, Align: alignCenter})
+}
+
+// TextBlock is a block of text a list reserves a band for and paints under its
+// rows: plain static text, or the focused row's text scrolling a line at a
+// time when AutoScroll is set.
+//
+// Only the clock is live, so the block is passed to the list directly rather
+// than through a closure (no allocation per frame) or the pixel-level extra
+// hook (which bypasses the one render path).
+// A list of art-cards has no rows to scroll, so it renders nothing.
+type TextBlock struct {
+	Text       string
+	AutoScroll bool       // scroll long text a line at a time
+	Since      time.Time  // when the text appeared, for the scroll clock
+	Color      color.RGBA // zero: theme.textMuted
+	Align      textAlign
+}
+
+// drawFooter paints a list's reserved band.
+func drawFooter(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
+	t := l.footer
+	if t.Text == "" || r.Dy() <= 0 {
+		return
+	}
+	clr := t.Color
+	if clr == (color.RGBA{}) {
+		clr = theme.textMuted
+	}
+	if t.AutoScroll {
+		drawAutoScrollText(dst, r, t.Text, time.Since(t.Since), AutoScrollOptions{Color: clr})
+		return
+	}
+	drawText(dst, t.Text, float64(r.Min.X), float64(r.Min.Y+2), TextOptions{Size: textSmall, Color: clr, Align: t.Align})
 }
 
 // drawDialog floats a modal: the title, the wrapped body and the stacked
@@ -2122,16 +2191,16 @@ func (d *dialog) setActions(actions []string) {
 // Body replaces the dialog's message.
 func (d *dialog) Body(body string) *dialog { d.body = body; return d }
 
-// update edge-detects navigation through the actions. A and Start confirm the
-// focused action, B cancels onto the last one.
+// update classifies one input poll through the shared list path and reports it
+// as a dialog event. A and Start confirm the focused action, arrows move
+// between actions, and B cancels onto the last one.
 func (d *dialog) update(pressed uint32) dialogEvent {
-	if len(d.items) > 1 && pressed&(1<<DeviceIDJoypadUp|1<<DeviceIDJoypadDown|1<<DeviceIDJoypadLeft|1<<DeviceIDJoypadRight) != 0 {
-		d.sel = 1 - d.sel
-		return dialogMoved
-	}
+	ev, moved := d.Update(pressed)
 	switch {
-	case pressed&(1<<DeviceIDJoypadA|1<<DeviceIDJoypadStart) != 0:
+	case ev == listConfirm:
 		return dialogConfirmed
+	case moved:
+		return dialogMoved
 	case pressed&(1<<DeviceIDJoypadB) != 0:
 		d.sel = max(0, len(d.items)-1)
 		return dialogCancelled

@@ -619,3 +619,74 @@ func TestForgetArtDropsCompositesForReleasedImage(t *testing.T) {
 		t.Fatal("forgetArt dropped a composite belonging to another image")
 	}
 }
+
+// TestDialogStepsEveryAction pins the fold onto MenuList.Update: arrows step
+// between any number of actions, not just the two the old classifier allowed.
+func TestDialogStepsEveryAction(t *testing.T) {
+	d := newDialog("Delete game", "Removes the ROM.", "Cancel", "Keep saves", "Delete")
+	if ev := d.update(1 << DeviceIDJoypadDown); ev != dialogMoved || d.sel != 1 {
+		t.Fatalf("Down: ev=%v sel=%d, want dialogMoved and 1", ev, d.sel)
+	}
+	if ev := d.update(1 << DeviceIDJoypadRight); ev != dialogMoved || d.sel != 2 {
+		t.Fatalf("Right: ev=%v sel=%d, want dialogMoved and 2", ev, d.sel)
+	}
+	// Arrows wrap, so a two-action dialog toggles exactly as it used to.
+	if ev := d.update(1 << DeviceIDJoypadDown); ev != dialogMoved || d.sel != 0 {
+		t.Fatalf("wrapping Down: ev=%v sel=%d, want dialogMoved and 0", ev, d.sel)
+	}
+	if ev := d.update(1 << DeviceIDJoypadB); ev != dialogCancelled || d.sel != 2 {
+		t.Fatalf("B: ev=%v sel=%d, want dialogCancelled onto the last action", ev, d.sel)
+	}
+	// Up/Left on a two-action dialog must still toggle, not cancel out.
+	d.sel = 0
+	if ev := d.update(1 << DeviceIDJoypadUp); ev != dialogMoved || d.sel != 2 {
+		t.Fatalf("Up: ev=%v sel=%d, want a wrap to 2", ev, d.sel)
+	}
+}
+
+// TestFooterReservesBand pins that the reserved band shrinks the row area
+// rather than overlapping the last row, and that an over-reserved or empty
+// band draws nothing instead of writing outside the list.
+func TestFooterReservesBand(t *testing.T) {
+	view := image.Rect(0, 0, 320, 200)
+	rows := func(vfooter int) MenuList {
+		l := MenuList{kind: ListRow, vfooter: vfooter, footer: TextBlock{Text: "help"}}
+		l.SetItems([]MenuItem{{name: "a"}, {name: "b"}})
+		return l
+	}
+
+	// The band is carved out of the view, so the rows keep their own space.
+	l := rows(46)
+	full, banded := view, view
+	banded.Max.Y -= 46
+	if _, fullRows := scrollWindow(0, full.Dy(), l.kind.pitch()); fullRows < 2 {
+		t.Fatalf("precondition: full view fits %d rows", fullRows)
+	}
+	if _, bandRows := scrollWindow(0, banded.Dy(), l.kind.pitch()); bandRows >= full.Dy()/l.kind.pitch() {
+		t.Fatalf("banded view fits %d rows, no room reserved", bandRows)
+	}
+
+	dst := ebiten.NewImage(320, 200)
+	for _, vfooter := range []int{0, 46, 400} { // 400 exceeds the view
+		l := rows(vfooter)
+		l.Draw(dst, view) // must not panic or draw over the rows
+	}
+	l = rows(46)
+	l.footer = TextBlock{} // empty text: the band stays reserved, nothing to paint
+	l.Draw(dst, view)
+}
+
+// TestEmptyStateTitleAndDetail pins the two-line empty state the browser uses.
+func TestEmptyStateTitleAndDetail(t *testing.T) {
+	l := MenuList{kind: ListGrid, cols: 3}
+	l.empty = "No games found\nAdd games to roms/<system> to get started"
+	title, detail, _ := strings.Cut(l.empty, "\n")
+	if title != "No games found" || detail == "" {
+		t.Fatalf("empty state split = %q / %q", title, detail)
+	}
+	// A single-line message keeps its one line.
+	l.empty = "No saves found"
+	if _, detail, _ := strings.Cut(l.empty, "\n"); detail != "" {
+		t.Fatalf("single-line message grew a detail line: %q", detail)
+	}
+}

@@ -306,8 +306,8 @@ func TestGameEditVersionAndCore(t *testing.T) {
 	b, ge, roms := gameEditFixture(t)
 
 	// Rows: Version, Core (two cores installed), Rescrape, Delete.
-	if rows := ge.rows(); len(rows) != 4 || rows[0].item.name != "Version" || rows[1].item.name != "Core" {
-		t.Fatalf("rows = %v", rows)
+	if items := ge.editItems(); len(items) != 4 || items[0].name != "Version" || items[1].name != "Core" {
+		t.Fatalf("items = %v", items)
 	}
 
 	// A on Version opens the picker; B returns to the editor.
@@ -506,7 +506,7 @@ func TestGameOptionsDelete(t *testing.T) {
 	b.edit = ge
 
 	// Enter Delete and answer Cancel: nothing is removed.
-	ge.lists[geScreenEdit].sel = len(ge.rows()) - 1
+	ge.lists[geScreenEdit].sel = len(ge.editItems()) - 1
 	ge.update(b, 1<<DeviceIDJoypadA)
 	if ge.page != geScreenDelete {
 		t.Fatalf("page = %v, want geScreenDelete", ge.page)
@@ -522,7 +522,7 @@ func TestGameOptionsDelete(t *testing.T) {
 
 	// Enter Delete and confirm.
 	ge.update(b, 0) // release the cancel press
-	ge.lists[geScreenEdit].sel = len(ge.rows()) - 1
+	ge.lists[geScreenEdit].sel = len(ge.editItems()) - 1
 	ge.update(b, 1<<DeviceIDJoypadA)
 	ge.update(b, 0)
 	ge.confirm.sel = 1
