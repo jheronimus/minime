@@ -86,11 +86,16 @@ func TestFrameBufferNeverTears(t *testing.T) {
 	if len(shown.RGBA) == 0 {
 		t.Fatal("shown should report the presented frame")
 	}
-	// Converting into the producer's next buffer must not disturb the copy a
-	// reader already took from shown().
+	// Converting through every scratch slot must not disturb the frame the
+	// presenter shows: with only two buffers the producer laps back onto it.
 	copyOfShown := append([]byte(nil), shown.RGBA...)
-	buf := b.begin(2, 2)
-	b.end(convertFrame(buf, unsafe.Pointer(&buf[0]), 2, 2, 8, PixelFormatXRGB8888))
+	for gen := range 6 {
+		buf := b.begin(2, 2)
+		for i := range buf {
+			buf[i] = byte(gen + 1)
+		}
+		b.end(convertFrame(buf, unsafe.Pointer(&buf[0]), 2, 2, 8, PixelFormatXRGB8888))
+	}
 	if !bytes.Equal(shown.RGBA, copyOfShown) {
 		t.Fatal("a new conversion overwrote the frame the presenter shows")
 	}
