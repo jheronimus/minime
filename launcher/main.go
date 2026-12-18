@@ -18,7 +18,7 @@ import (
 
 // main boots the launcher in a fixed order: CLI commands, process/runtime setup, settings, audio warm-up, card probe, the domain loops behind the boot splash, and finally the Ebiten loop.
 func main() {
-	opts, handled, code := HandleCLI(os.Args[1:])
+	args, handled, code := HandleCLI(os.Args[1:])
 	if handled {
 		os.Exit(code)
 	}
@@ -55,7 +55,7 @@ func main() {
 
 	var splash *splashState
 	var splashStop chan struct{}
-	if opts.Shutdown {
+	if args.Shutdown {
 		// Same path as the menu's Power Off, just without a running app: the
 		// shutdown splash plays and the card is released before the power state
 		// changes.
