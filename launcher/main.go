@@ -18,7 +18,7 @@ import (
 
 // main boots the launcher in a fixed order: CLI commands, process/runtime setup, settings, audio warm-up, card probe, the domain loops behind the boot splash, and finally the Ebiten loop.
 func main() {
-	args, handled, code := HandleCLI(os.Args[1:])
+	shutdown, handled, code := HandleCLI(os.Args[1:])
 	if handled {
 		os.Exit(code)
 	}
@@ -55,7 +55,7 @@ func main() {
 
 	var splash *splashState
 	var splashStop chan struct{}
-	if args.Shutdown {
+	if shutdown {
 		// Same path as the menu's Power Off, just without a running app: the
 		// shutdown splash plays and the card is released before the power state
 		// changes.
@@ -274,38 +274,31 @@ func initMusl() {
 	}
 }
 
-// cliOptions is the parsed command line the launcher starts with.
-type cliOptions struct {
-	// Shutdown shows the shutdown splash and powers the device off instead of
-	// starting the launcher.
-	Shutdown bool
-}
-
-// HandleCLI parses the command line and runs the one-shot commands (-update) before the GUI exists. handled is true when the process must exit with code instead of starting the launcher.
-func HandleCLI(args []string) (opts cliOptions, handled bool, code int) {
+// HandleCLI parses the command line and runs the one-shot commands (-update) before the GUI exists. shutdown asks main to show the shutdown splash and power off instead of starting the launcher; handled is true when the process must exit with code.
+func HandleCLI(args []string) (shutdown, handled bool, code int) {
 	fs := flag.NewFlagSet("minime", flag.ContinueOnError)
 	doUpdate := fs.Bool("update", false, "check and install latest testing release")
-	shutdown := fs.Bool("shutdown", false, "display shutdown splash and power off")
+	shutdownFlag := fs.Bool("shutdown", false, "display shutdown splash and power off")
 	charging := fs.Bool("charging", false, "show the charger-idle screen; exit 0 when POWER asks to boot")
 	splashStatus := fs.Bool("splash-status", false, "show the boot splash with progress from a status FIFO")
 	statusFIFO := fs.String("status-fifo", "", "FIFO carrying STATUS lines for --splash-status")
 	if err := fs.Parse(args); err != nil {
-		return opts, true, 2
+		return shutdown, true, 2
 	}
-	opts.Shutdown = *shutdown
+	shutdown = *shutdownFlag
 
 	// The charging and expansion screens are initramfs-only: they run before
 	// OpenRC, so they take the display directly and must not touch any of the
 	// launcher's services.
 	if *charging {
-		return opts, true, runChargingScreen()
+		return shutdown, true, runChargingScreen()
 	}
 	if *splashStatus {
-		return opts, true, runStatusScreen(*statusFIFO)
+		return shutdown, true, runStatusScreen(*statusFIFO)
 	}
 
 	if !*doUpdate {
-		return opts, false, 0
+		return shutdown, false, 0
 	}
 
 	ctx := context.Background()
@@ -315,11 +308,11 @@ func HandleCLI(args []string) (opts cliOptions, handled bool, code int) {
 	update, err := CheckUpdates(ctx, rootDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[update] error: %v\n", err)
-		return opts, true, 1
+		return shutdown, true, 1
 	}
 	if !update.Available {
 		fmt.Printf("[update] already up to date (board=%s commit=%s)\n", update.Board, update.MinimeCommit)
-		return opts, true, 0
+		return shutdown, true, 0
 	}
 
 	fmt.Printf("[update] new testing build available for %s (%d bytes)\n", update.Board, update.AssetSize)
@@ -328,13 +321,13 @@ func HandleCLI(args []string) (opts cliOptions, handled bool, code int) {
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[update] failed: %v\n", err)
-		return opts, true, 1
+		return shutdown, true, 1
 	}
 	// Restart through the same path as the menu: shutdown splash first, then the
 	// launcher releases the card so init can unmount it cleanly.
 	if err := PowerOff(nil, true); err != nil {
 		fmt.Fprintf(os.Stderr, "[update] restart failed: %v\n", err)
-		return opts, true, 1
+		return shutdown, true, 1
 	}
-	return opts, true, 0
+	return shutdown, true, 0
 }
