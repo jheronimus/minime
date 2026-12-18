@@ -277,19 +277,20 @@ func (a *Audio) volumeWorker() {
 	}
 }
 
-// applyMixerVolume applies one level to the audible output. PipeWire owns the hardware volume while its Pulse server is up — the raw mixer controls it exposes either do not track the sink or are overwritten — so the sink gets the level first; the raw mixer writes stay as the fallback for setups without the Pulse compatibility layer.
+// applyMixerVolume applies one level to the audible output. PipeWire owns the hardware volume while its Pulse server is up — the raw mixer controls it exposes either do not track the sink or are overwritten — so the sink gets the level first; the raw mixer writes stay as the fallback for setups without the Pulse compatibility layer. They must name the codec card explicitly: the default control device is PipeWire's own ctl, which only exposes its virtual Master and would swallow every hardware write.
 func (a *Audio) applyMixerVolume(v int) {
+	codec, _ := soundCards()
 	if v > 0 {
 		// The sound server is authoritative when it is up; the amixer writes
 		// below stay as the fallback, so a server error is not fatal here.
 		_ = a.pulse.setVolume(v)
-		_ = exec.Command("amixer", "-q", "sset", a.mixerControl, strconv.Itoa(v)+"%", "unmute").Run()
+		amixer(codec, "sset", a.mixerControl, strconv.Itoa(v)+"%", "unmute")
 		// DAC is a fixed upstream stage the probed level control does not
 		// cover: UCM only maps Line Out/Master to the sink volume, so the DAC
 		// gain would otherwise sit at its kernel default and quietly cap the
 		// whole output. Pin it to max; level 0 still drives it down below.
-		_ = exec.Command("amixer", "-q", "sset", "DAC", "100%", "unmute").Run()
-		_ = exec.Command("amixer", "-q", "sset", "Speaker", "unmute").Run()
+		amixer(codec, "sset", "DAC", "100%", "unmute")
+		amixer(codec, "sset", "Speaker", "unmute")
 		return
 	}
 	// Zero means silence, not merely a muted main control: the codec path can
@@ -297,17 +298,17 @@ func (a *Audio) applyMixerVolume(v int) {
 	// the audible residue at level 0. Drive every stage down and switch it
 	// off.
 	_ = a.pulse.setMuted(true)
-	_ = exec.Command("amixer", "-q", "sset", a.mixerControl, "0%").Run()
-	_ = exec.Command("amixer", "-q", "sset", a.mixerControl, "mute").Run()
-	_ = exec.Command("amixer", "-q", "sset", "DAC", "0%").Run()
-	_ = exec.Command("amixer", "-q", "sset", "DAC", "mute").Run()
-	_ = exec.Command("amixer", "-q", "sset", "Speaker", "mute").Run()
-	_ = exec.Command("amixer", "-q", "sset", "Speaker Amp", "mute").Run()
+	amixer(codec, "sset", a.mixerControl, "0%")
+	amixer(codec, "sset", a.mixerControl, "mute")
+	amixer(codec, "sset", "DAC", "0%")
+	amixer(codec, "sset", "DAC", "mute")
+	amixer(codec, "sset", "Speaker", "mute")
+	amixer(codec, "sset", "Speaker Amp", "mute")
 }
 
-// probeAudioMixer discovers the mixer control via amixer. The card layout differs between the supported SoCs (Line Out on H700, Master on RK3566), so try the known controls in order rather than pinning one per board. The audible level comes from the Pulse sink when it is up; the raw control's percentage is the fallback.
+// probeAudioMixer discovers the mixer control via amixer on the codec card — the default control device is PipeWire's ctl and only knows its virtual Master. The card layout differs between the supported SoCs (Line Out on H700, Master on RK3566), so try the known controls in order rather than pinning one per board. The audible level comes from the Pulse sink when it is up; the raw control's percentage is the fallback.
 func (a *Audio) probeAudioMixer() {
-	if out, err := exec.Command("amixer", "scontrols").Output(); err == nil {
+	if out, err := amixerQuery("scontrols"); err == nil {
 		str := string(out)
 		for _, candidate := range []string{"Line Out", "Master", "Playback", "Speaker"} {
 			if strings.Contains(str, "'"+candidate+"'") {
@@ -323,7 +324,7 @@ func (a *Audio) probeAudioMixer() {
 		return
 	}
 	if a.mixerControl != "" {
-		if out, err := exec.Command("amixer", "sget", a.mixerControl).Output(); err == nil {
+		if out, err := amixerQuery("sget", a.mixerControl); err == nil {
 			if v, ok := parseAmixerPercent(string(out)); ok {
 				a.mu.Lock()
 				a.volumeLevel = v
@@ -347,17 +348,19 @@ func parseAmixerPercent(out string) (int, bool) {
 	return v, true
 }
 
-// unmuteCodecOutputs switches the codec's output stages on after the audio server has configured the card. PipeWire's UCM route writes the Speaker DAPM switch off while it probes the device, which leaves the sink running with no audible output; the init script's earlier amixer call runs before that and is overwritten. Both the default card and card 0 are tried because the UCM and direct ALSA control namespaces differ.
+// amixerQuery runs a read-only amixer command against the codec card.
+func amixerQuery(args ...string) ([]byte, error) {
+	if codec, _ := soundCards(); codec >= 0 {
+		args = append([]string{"-c", strconv.Itoa(codec)}, args...)
+	}
+	return exec.Command("amixer", args...).Output()
+}
+
+// unmuteCodecOutputs switches the codec's output stages on after the audio server has configured the card. PipeWire's UCM route writes the Speaker DAPM switch off while it probes the device, which leaves the sink running with no audible output; the init script's earlier amixer call runs before that and is overwritten. The codec card is named explicitly because the default control device is PipeWire's ctl, which has no hardware switches.
 func unmuteCodecOutputs() {
-	for _, args := range [][]string{
-		{"-q", "sset", "Speaker", "on"},
-		{"-q", "sset", "DAC", "on"},
-		{"-q", "sset", "Line Out", "on"},
-		{"-q", "-c", "0", "sset", "Speaker", "on"},
-		{"-q", "-c", "0", "sset", "DAC", "on"},
-		{"-q", "-c", "0", "sset", "Line Out", "on"},
-	} {
-		_ = exec.Command("amixer", args...).Run()
+	codec, _ := soundCards()
+	for _, s := range []string{"Speaker", "DAC", "Line Out"} {
+		amixer(codec, "sset", s, "on")
 	}
 }
 
