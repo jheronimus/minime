@@ -1,7 +1,11 @@
 package main
 
 import (
+	"os"
+	"strconv"
 	"testing"
+
+	"github.com/jfreymuth/pulse/proto"
 )
 
 func TestAudioBufferPassThroughAndWrap(t *testing.T) {
@@ -135,5 +139,94 @@ func TestVolumeStepsAndPill(t *testing.T) {
 	}
 	if got := a.volume(); got != 0 {
 		t.Fatalf("negative clamp = %d%%, want 0", got)
+	}
+}
+func TestChooseSinkPicksByRoute(t *testing.T) {
+	sinks := []string{
+		"alsa_output.platform-rt5651.hdmi-stereo",
+		"alsa_output.platform-rt5651.stereo-fallback",
+		"bluez_output.AA_BB_CC_44_55_66.1",
+		"bluez_output.11_22_33_44_55_66.1",
+	}
+
+	tests := []struct {
+		name   string
+		route  AudioRoute
+		btAddr string
+		want   string
+	}{
+		{"speakers skip hdmi and bluez", AudioRouteSpeakers, "", "alsa_output.platform-rt5651.stereo-fallback"},
+		{"headphones use the analog sink", AudioRouteHeadphones, "", "alsa_output.platform-rt5651.stereo-fallback"},
+		{"hdmi", AudioRouteHDMI, "", "alsa_output.platform-rt5651.hdmi-stereo"},
+		{"bluetooth by address", AudioRouteBluetooth, "AA:BB:CC:44:55:66", "bluez_output.AA_BB_CC_44_55_66.1"},
+		{"bluetooth keeps the first bluez sink when the address is absent", AudioRouteBluetooth, "", "bluez_output.AA_BB_CC_44_55_66.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := chooseSink(sinks, tt.route, tt.btAddr); got != tt.want {
+				t.Errorf("chooseSink(%v, %q) = %q, want %q", tt.route, tt.btAddr, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestChooseSinkReportsNothingWhenTheRouteHasNoSink(t *testing.T) {
+	// A Bluetooth route with only analog sinks must not silently fall back to
+	// the speakers: the caller turns an empty name into a retried error.
+	if got := chooseSink([]string{"alsa_output.pci.stereo"}, AudioRouteBluetooth, "AA:BB:CC:DD:EE:FF"); got != "" {
+		t.Errorf("chooseSink = %q, want no sink", got)
+	}
+	if got := chooseSink(nil, AudioRouteHDMI, ""); got != "" {
+		t.Errorf("chooseSink over no sinks = %q, want no sink", got)
+	}
+}
+
+func TestSinkVolumePercent(t *testing.T) {
+	mk := func(v float64, n int) proto.ChannelVolumes {
+		vols := make(proto.ChannelVolumes, n)
+		for i := range vols {
+			vols[i] = proto.LinearVolume(v)
+		}
+		return vols
+	}
+	tests := []struct {
+		name string
+		vols proto.ChannelVolumes
+		want int
+		ok   bool
+	}{
+		{"empty has no level", nil, 0, false},
+		{"full", mk(1, 2), 100, true},
+		{"half", mk(0.5, 2), 50, true},
+		{"silent", mk(0, 2), 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := sinkVolumePercent(tt.vols)
+			if ok != tt.ok || got != tt.want {
+				t.Errorf("sinkVolumePercent = (%d, %v), want (%d, %v)", got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestOwnedSinkInputMatchesThisProcessOnly(t *testing.T) {
+	own := proto.PropList{"application.process.id": proto.PropListString(strconv.Itoa(os.Getpid()))}
+	if !ownedSinkInput(own) {
+		t.Error("this process's stream was not claimed")
+	}
+	byName := proto.PropList{"application.name": proto.PropListString("minime")}
+	if !ownedSinkInput(byName) {
+		t.Error("a minime stream without a pid was not claimed")
+	}
+	foreign := proto.PropList{
+		"application.process.id": proto.PropListString("1"),
+		"application.name":       proto.PropListString("mpv"),
+	}
+	if ownedSinkInput(foreign) {
+		t.Error("another application's stream was claimed")
+	}
+	if ownedSinkInput(nil) {
+		t.Error("a stream with no properties was claimed")
 	}
 }
