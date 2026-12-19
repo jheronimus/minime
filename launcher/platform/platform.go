@@ -142,31 +142,6 @@ func Loop(ctx context.Context, p *Platform, onChange func()) {
 	}
 }
 
-// resolveAudio keeps the order the rules require: wired headphones are
-// deliberate and win, then Bluetooth, and the speakers are unreachable while a
-// TV is connected.
-func resolveAudio(p *Platform) Route {
-	switch {
-	case p.Headphones:
-		return AudioHeadphones
-	case p.BluetoothAudio:
-		return AudioBluetooth
-	case p.HDMI:
-		return AudioHDMI
-	default:
-		return AudioSpeakers
-	}
-}
-
-// resolveVideo is a boot-time answer: Ebiten's GBM backend has no runtime output
-// switch, so a change here means re-exec, not a redraw.
-func resolveVideo(p *Platform) Route {
-	if p.HDMI {
-		return VideoHDMI
-	}
-	return VideoPanel
-}
-
 func readTrimmed(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
