@@ -15,7 +15,6 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 
-	"github.com/jheronimus/minime/launcher/audio"
 	"github.com/jheronimus/minime/launcher/platform"
 )
 
@@ -33,7 +32,7 @@ type app struct {
 	p        *platform.Platform
 	lastRead time.Time
 
-	audio    *audio.Audio
+	audio    *platform.Audio
 	audioErr error
 	routed   platform.Route
 }
@@ -82,7 +81,7 @@ func (a *app) Update() error {
 // the next poll instead of failing the boot.
 func (a *app) followRoute() {
 	if a.audio == nil {
-		out, err := audio.Open()
+		out, err := platform.Open()
 		if err != nil {
 			a.audioErr = err
 			return

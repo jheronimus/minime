@@ -1,4 +1,4 @@
-package audio
+package platform
 
 import (
 	"fmt"
@@ -6,43 +6,64 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ebitengine/oto/v3"
 	"github.com/jfreymuth/pulse"
 	"github.com/jfreymuth/pulse/proto"
-
-	"github.com/jheronimus/minime/launcher/platform"
 )
 
-// sinkFor picks the sink a route should play through, or "" when the route has
-// no sink attached.
+const (
+	sampleRate = 48000
+	appName    = "minime"
+)
+
+// Audio is the open output: the sound-server connection and the player context.
+type Audio struct {
+	client *pulse.Client
+	ctx    *oto.Context
+}
+
+// Open connects to the sound server and then creates the player context.
 //
-// The default route is whichever sink is not Bluetooth and not HDMI, which is
-// the codec: PipeWire names the Bluetooth and HDMI sinks after their device, and
-// the internal codec keeps an opaque name.
-func sinkFor(sinks []string, route platform.Route) string {
-	for _, name := range sinks {
-		lower := strings.ToLower(name)
-		switch route {
-		case platform.AudioBluetooth:
-			if strings.Contains(lower, "bluez_output.") {
-				return name
-			}
-		case platform.AudioHDMI:
-			if strings.Contains(lower, "hdmi") {
-				return name
-			}
-		default:
-			if !strings.Contains(lower, "bluez") && !strings.Contains(lower, "hdmi") {
-				return name
-			}
-		}
+// The order is not arbitrary. Oto allows one context per process, sets that flag
+// before it starts the driver, never clears it when the driver fails, and has no
+// Close. Creating it while PipeWire is down would therefore silence the launcher
+// for the rest of the process, so the connection is made first: it is cheap and
+// safe to retry, and it is the thing that is actually unavailable at boot.
+func Open() (*Audio, error) {
+	client, err := pulse.NewClient(pulse.ClientApplicationName(appName))
+	if err != nil {
+		return nil, fmt.Errorf("audio: sound server: %w", err)
 	}
-	return ""
+
+	ctx, ready, err := oto.NewContext(&oto.NewContextOptions{
+		SampleRate:      sampleRate,
+		ChannelCount:    2,
+		Format:          oto.FormatSignedInt16LE,
+		ApplicationName: appName,
+	})
+	if err != nil {
+		client.Close()
+		return nil, fmt.Errorf("audio: context: %w", err)
+	}
+	<-ready
+	if err := ctx.Err(); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("audio: context: %w", err)
+	}
+	return &Audio{client: client, ctx: ctx}, nil
+}
+
+// Close releases the sound server. The player context lives for the process,
+// because Oto offers no teardown.
+func (a *Audio) Close() error {
+	a.client.Close()
+	return nil
 }
 
 // SetRoute makes the sink for a route the default, moves this process's streams
 // onto it, and applies the current volume. The context keeps playing: PipeWire
 // moves the stream rather than stopping it.
-func (a *Audio) SetRoute(route platform.Route, level int) error {
+func (a *Audio) SetRoute(route Route, level int) error {
 	var sinks proto.GetSinkInfoListReply
 	if err := a.client.RawRequest(&proto.GetSinkInfoList{}, &sinks); err != nil {
 		return fmt.Errorf("audio: list sinks: %w", err)
@@ -95,6 +116,33 @@ func (a *Audio) SetVolume(level int) error {
 	return setSinkVolume(a.client, sink.SinkIndex, sink.ChannelMap, level)
 }
 
+// sinkFor picks the sink a route should play through, or "" when the route has
+// no sink attached.
+//
+// The default route is whichever sink is not Bluetooth and not HDMI, which is
+// the codec: PipeWire names the Bluetooth and HDMI sinks after their device, and
+// the internal codec keeps an opaque name.
+func sinkFor(sinks []string, route Route) string {
+	for _, name := range sinks {
+		lower := strings.ToLower(name)
+		switch route {
+		case AudioBluetooth:
+			if strings.Contains(lower, "bluez_output.") {
+				return name
+			}
+		case AudioHDMI:
+			if strings.Contains(lower, "hdmi") {
+				return name
+			}
+		default:
+			if !strings.Contains(lower, "bluez") && !strings.Contains(lower, "hdmi") {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
 // setSinkVolume writes one level to every channel of a sink.
 //
 // The channel count comes from the sink's map, never from a volume list read
@@ -131,4 +179,20 @@ func owned(props proto.PropList) bool {
 		return true
 	}
 	return false
+}
+
+// resolveAudio keeps the order the rules require: wired headphones are
+// deliberate and win, then Bluetooth, and the speakers are unreachable while a
+// TV is connected.
+func resolveAudio(p *Platform) Route {
+	switch {
+	case p.Headphones:
+		return AudioHeadphones
+	case p.BluetoothAudio:
+		return AudioBluetooth
+	case p.HDMI:
+		return AudioHDMI
+	default:
+		return AudioSpeakers
+	}
 }
