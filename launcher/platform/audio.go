@@ -38,6 +38,12 @@ const (
 	AudioRouteHDMI
 )
 
+// errSinkMissing reports that the selected route has no sink on the server.
+// That is a property of the board, not a transient failure: some SoCs expose no
+// HDMI audio device, so retrying every tick would only repeat the same error
+// and keep the codec muted.
+var errSinkMissing = errors.New("sink missing")
+
 // String returns a short label for logs and notices.
 func (r AudioRoute) String() string {
 	switch r {
@@ -124,9 +130,13 @@ func NewAudio(settings *SettingsStore, notify func(Notice)) (*Audio, error) {
 		notify:      notify,
 		settings:    settings,
 	}
+	// The playback context is only needed for generated interface sounds. The
+	// sink volume runs over its own Pulse client and works whether or not the
+	// device ever opens, so a stalled output must not take volume down with it:
+	// that turned a TV reconfiguration into a launcher whose volume was dead.
 	ctx, err := openAudioContext()
 	if err != nil {
-		return nil, err
+		fmt.Fprintf(os.Stderr, "audio: output unavailable, volume only: %v\n", err)
 	}
 	a.ctx = ctx
 	// -1 means the evdev jack switch has not reported yet, so the ALSA probe
@@ -188,8 +198,16 @@ func openAudioContext() (*oto.Context, error) {
 		return nil, err
 	}
 	util.BootProfile("audio.context.created")
-	<-ready
-	util.BootProfile("audio.context.ready")
+	// The device can accept the connection and then never finish opening (seen
+	// on a TV output when the sink is reconfigured). Waiting is unbounded policy
+	// the launcher cannot afford: a bounded wait keeps boot moving and leaves
+	// volume control usable.
+	select {
+	case <-ready:
+		util.BootProfile("audio.context.ready")
+	case <-time.After(5 * time.Second):
+		return nil, errors.New("output device did not open")
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -505,6 +523,15 @@ func (a *Audio) applyRoute() {
 	}
 
 	if err := a.pulse.route(route, btAddr); err != nil {
+		if errors.Is(err, errSinkMissing) {
+			// The board has no sink for this route (some SoCs expose no HDMI
+			// audio device). Falling back to the speakers and leaving hasApplied
+			// set stops the per-tick retry and keeps the codec audible.
+			fmt.Fprintf(os.Stderr, "audio: %s unavailable, using speakers\n", route)
+			a.setCodecMuted(false)
+			a.setVolume(a.volume(), false)
+			return
+		}
 		fmt.Fprintf(os.Stderr, "audio: route to %s: %v\n", route, err)
 		a.mu.Lock()
 		a.hasApplied = false
@@ -717,7 +744,7 @@ func (p *pulseServer) route(route AudioRoute, btAddr string) error {
 	}
 	name := chooseSink(names, route, btAddr)
 	if name == "" {
-		return fmt.Errorf("no %s sink", route)
+		return fmt.Errorf("no %s sink: %w", route, errSinkMissing)
 	}
 	if err := c.RawRequest(&proto.SetDefaultSink{SinkName: name}, nil); err != nil {
 		return fmt.Errorf("set default sink %q: %w", name, err)

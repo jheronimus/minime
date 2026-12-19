@@ -148,6 +148,24 @@ func (p *Power) SetBrightness(val int) error {
 	return os.WriteFile(path, []byte(strconv.Itoa(val)+"\n"), 0644)
 }
 
+// SetPanelOn switches the panel backlight fully off or back to the user's level
+// without changing the saved brightness. The display domain calls it when a TV
+// output takes over: a blanked connector with a lit backlight shows white, not
+// black. The stored level is restored, so unplugging HDMI brings the panel back
+// where the user left it.
+func (p *Power) SetPanelOn(on bool) {
+	p.mu.RLock()
+	path, level := p.backlightPath, p.brightness
+	p.mu.RUnlock()
+	if path == "" {
+		return
+	}
+	if !on {
+		level = 0
+	}
+	_ = os.WriteFile(path, []byte(strconv.Itoa(level)+"\n"), 0644)
+}
+
 // AdjustBrightness steps the display backlight by 10% and shows the brightness pill.
 func (p *Power) AdjustBrightness(increase bool) {
 	p.mu.RLock()

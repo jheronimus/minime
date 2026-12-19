@@ -175,6 +175,12 @@ func NewShell(cfg Config) *Shell {
 		},
 		Reexec: func() { s.restartForDisplay = true },
 		Notify: s.notify,
+		// Power is built below, so the panel is reached through s at call time.
+		PanelOn: func(on bool) {
+			if s.power != nil {
+				s.power.SetPanelOn(on)
+			}
+		},
 	})
 	s.power = platform.NewPower(platform.PowerDeps{
 		Settings: cfg.Settings,
@@ -187,6 +193,10 @@ func NewShell(cfg Config) *Shell {
 		Notify:          s.notify,
 		PowerOffRequest: s.requestPowerOff,
 	})
+	// NewVideo ran before Power existed, so its boot-time panel switch had no
+	// receiver. Applying the current HDMI state now is what actually blanks the
+	// handheld panel when the launcher starts on a TV.
+	s.power.SetPanelOn(!s.video.HDMI())
 	go s.initServices()
 	return s
 }
@@ -337,7 +347,7 @@ func (s *Shell) initServices() {
 	scraper := game.NewScraper(s.settings, wifi, s.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
 	browser.SetScraper(scraper)
 
-	menu := NewMenu(audioSvc, input, wifi, bt, s.settings, scraper, sfx, s.newUpdater)
+	menu := NewMenu(audioSvc, input, s.video, wifi, bt, s.settings, scraper, sfx, s.newUpdater)
 	menu.OnRestart = s.requestRestart
 
 	s.input = input

@@ -241,6 +241,11 @@ type InputService struct {
 
 	// published holds the per-port RetroPad mask for the emulation goroutine.
 	published [4]atomic.Uint32
+	// suppressPort0 mirrors the handheld's own Menu button while its controls
+	// own port 0, so a hotkey chord does not also reach the core. It is a flag
+	// rather than a bit in the mask: the mask carries RetroPad buttons only, and
+	// a Menu bit left there by an external pad used to silence the whole port.
+	suppressPort0 atomic.Bool
 	// menuChorded is set while a Menu chord is in progress, so releasing Menu
 	// does not open the menu. It lives on the service, not the node, because
 	// chords span nodes: the volume rocker is its own evdev device.
@@ -619,6 +624,12 @@ func (is *InputService) Publish() {
 	for i := range ports {
 		is.published[i].Store(ports[i])
 	}
+	// The handheld's Menu suppresses gameplay only while its own controls are
+	// the ones driving port 0; an external pad owns that port otherwise. This
+	// is a flag rather than a test on the published mask: the mask also carries
+	// ActionMenu, which hold-shortcut detection needs, and checking it silenced
+	// the entire port whenever any pad's menu key was down.
+	is.suppressPort0.Store(!hasExternal && ports[0]&(1<<ActionMenu) != 0)
 }
 
 // HasSticks reports whether the built-in controls expose clickable sticks (L3/R3). Stickless handhelds hide those keys from the key tester.
@@ -636,11 +647,12 @@ func (is *InputService) StateForPort(port int) uint16 {
 	if port < 0 || port >= len(is.published) {
 		return 0
 	}
-	mask := is.published[port].Load()
-	if port == 0 && (mask&(1<<ActionMenu)) != 0 {
+	if port == 0 && is.suppressPort0.Load() {
 		return 0
 	}
-	return uint16(mask)
+	// The core only understands RetroPad buttons; the virtual action bits
+	// above that range do not belong in its mask.
+	return uint16(is.published[port].Load())
 }
 
 // State returns the published 16-bit RetroPad button bitmask of player 1.

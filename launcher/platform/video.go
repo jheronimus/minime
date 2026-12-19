@@ -32,6 +32,9 @@ type VideoDeps struct {
 	Reexec func()
 	// Notify shows an OSD notice.
 	Notify func(Notice)
+	// PanelOn switches the internal panel's backlight with the connector, so a
+	// TV output leaves the handheld dark instead of lit behind a blanked LCD.
+	PanelOn func(on bool)
 }
 
 // Video holds the display domain's state and runs the HDMI poll loop.
@@ -227,7 +230,12 @@ func internalConnectorStatuses() []string {
 	return out
 }
 
-// setInternalDPMS powers the internal panel off while HDMI is the display and back on afterwards, leaving the HDMI connector alone.
+// setInternalDPMS powers the internal panel off while HDMI is the display and
+// back on afterwards, leaving the HDMI connector alone. Blanking the connector
+// also has to switch the backlight off: a connector at dpms=off still leaves
+// its backlight lit, and a lit backlight behind a blanked LCD reads as a full
+// white screen. The backlight belongs to the power domain, so it is reached
+// through the dep rather than written here.
 func (v *Video) setInternalDPMS(on bool) {
 	value := "off\n"
 	if on {
@@ -239,6 +247,9 @@ func (v *Video) setInternalDPMS(on bool) {
 			continue
 		}
 		_ = os.WriteFile(filepath.Join(filepath.Dir(path), "dpms"), []byte(value), 0644)
+	}
+	if v.deps.PanelOn != nil {
+		v.deps.PanelOn(on)
 	}
 }
 

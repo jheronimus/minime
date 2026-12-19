@@ -62,7 +62,7 @@ func TestMenuDrawsEveryPage(t *testing.T) {
 		slots:   []game.Save{{Slot: 0}},
 		discs:   2,
 	}
-	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
+	m := NewMenu(nil, nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
 	m.BindRun(backend)
 	dst := ebiten.NewImage(640, 480)
 

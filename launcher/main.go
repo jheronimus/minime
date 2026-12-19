@@ -208,7 +208,11 @@ func bootAudio(settings *platform.SettingsStore, boot, shutdown shell.Sound) *au
 		// bounded: a sound server that accepts the connection but never answers
 		// must not hold the boot forever, and retrying a wedged server only
 		// leaks more half-open clients, so a timeout ends the warm-up.
-		deadline := time.Now().Add(10 * time.Second)
+		// NewAudio bounds the device open itself (five seconds) and returns a
+		// usable Audio with a nil output context when it expires. This outer
+		// bound therefore has to outlast that inner one, or it discards the very
+		// result that keeps volume control alive.
+		deadline := time.Now().Add(20 * time.Second)
 		var lastErr error
 		for {
 			type attempt struct {
@@ -230,7 +234,7 @@ func bootAudio(settings *platform.SettingsStore, boot, shutdown shell.Sound) *au
 					return
 				}
 				lastErr = r.err
-			case <-time.After(5 * time.Second):
+			case <-time.After(15 * time.Second):
 				lastErr = errors.New("audio init timed out")
 				b.err = lastErr
 				return

@@ -148,6 +148,7 @@ var menus = [...]menuPageDef{
 type Menu struct {
 	audio *platform.Audio
 	input *platform.InputService
+	video *platform.Video
 	wifi  platform.WiFiBackend
 	bt    platform.BluetoothBackend
 
@@ -268,13 +269,15 @@ func (nopRun) DiskCount() int                                             { retu
 func (nopRun) CurrentDisk() int                                           { return 0 }
 func (nopRun) SwapDisk(int) error                                         { return errNoGameBackend }
 
-// controllersConnected reports whether an external controller is attached.
-func (m *Menu) controllersConnected() bool {
-	return m.input != nil && len(m.input.ExternalControllers()) > 0
+// hdmiConnected reports whether the launcher is driving a TV output. The
+// volume row is for that case only: on the handheld the rocker is always in
+// reach, so a volume row would duplicate it.
+func (m *Menu) hdmiConnected() bool {
+	return m.video != nil && m.video.HDMI()
 }
 
 // NewMenu constructs the unified menu controller.
-func NewMenu(audio *platform.Audio, input *platform.InputService, wifi platform.WiFiBackend, bt platform.BluetoothBackend, settings *platform.SettingsStore, scraper *game.Scraper, sounds *SoundEffects, newUpdater func(onMain func(fn func()), setStatus func(string), setBusy func(bool)) Updater) *Menu {
+func NewMenu(audio *platform.Audio, input *platform.InputService, video *platform.Video, wifi platform.WiFiBackend, bt platform.BluetoothBackend, settings *platform.SettingsStore, scraper *game.Scraper, sounds *SoundEffects, newUpdater func(onMain func(fn func()), setStatus func(string), setBusy func(bool)) Updater) *Menu {
 	titles := make([]string, pageCount)
 	for i := range menus {
 		titles[i] = menus[i].title
@@ -282,6 +285,7 @@ func NewMenu(audio *platform.Audio, input *platform.InputService, wifi platform.
 	m := &Menu{
 		audio:    audio,
 		input:    input,
+		video:    video,
 		wifi:     wifi,
 		bt:       bt,
 		settings: settings,
@@ -464,7 +468,7 @@ func (m *Menu) mainItems() []row {
 				hints:   []barItem{{Badge: "A", Text: "Load"}, {Badge: "X", Text: "Delete"}, {Badge: "B", Text: "Resume"}},
 			},
 		}
-		if m.controllersConnected() {
+		if m.hdmiConnected() {
 			items = append(items, m.volumeItem())
 		}
 		items = append(items, row{name: "Options", open: func() Signal { m.enterPage(pageOptions); return signalNone }})
@@ -490,9 +494,9 @@ func (m *Menu) mainItems() []row {
 		{name: "Check for updates", open: func() Signal { m.sfx.PlayEnter(); m.startUpdateCheck(); return signalNone }},
 		{name: "Power off", destructive: true, open: func() Signal { m.sfx.PlayBack(); m.Close(); return SignalPoweroff }},
 	}
-	if m.controllersConnected() {
-		// Keep the controller-only entry next to the other system settings,
-		// ahead of the terminal actions.
+	if m.hdmiConnected() {
+		// Keep the TV-only entry next to the other system settings, ahead of
+		// the terminal actions.
 		items = append(items[:len(items)-1], append([]row{m.volumeItem()}, items[len(items)-1:]...)...)
 	}
 	return items

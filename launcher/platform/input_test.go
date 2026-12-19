@@ -392,6 +392,39 @@ func TestInputServicePublishPortOwnership(t *testing.T) {
 	}
 }
 
+// TestExternalPadMenuKeyKeepsPort0 covers the regression where a pad's menu key
+// (BTN_MODE, the 8BitDo star) silenced the whole player port: the published
+// mask carries ActionMenu for hold-shortcuts, and StateForPort tested that bit
+// directly, so the core received nothing while the menu kept working.
+func TestExternalPadMenuKeyKeepsPort0(t *testing.T) {
+	input := &InputService{
+		nodes:    make(map[string]*inputNode),
+		ports:    make(map[string]int),
+		events:   make(chan ShortcutAction, 16),
+		stopCh:   make(chan struct{}),
+		fallback: &inputNode{scheme: SchemeAnbernic},
+	}
+	ext := &inputNode{
+		path:     "/dev/input/event5",
+		uniq:     "e4:17:d8:82:e1:70",
+		external: true,
+		scheme:   SchemeXbox,
+		port:     0,
+	}
+	// A held face button alongside the pad's menu key, as when the star is down.
+	ext.mask.Store(1<<DeviceIDJoypadA | 1<<ActionMenu)
+	input.nodes[ext.path] = ext
+
+	input.Publish()
+	if got, want := input.StateForPort(0), uint16(1<<DeviceIDJoypadA); got != want {
+		t.Fatalf("StateForPort(0) = %#x, want %#x: a pad's menu key must not silence its port", got, want)
+	}
+	// The hold-shortcut detector still needs the menu bit in the snapshot.
+	if got := input.Snapshot(); got&(1<<ActionMenu) == 0 {
+		t.Fatalf("Snapshot() = %#x, want ActionMenu kept for hold shortcuts", got)
+	}
+}
+
 // TestMenuChordsNeverOpenMenu covers the regression where releasing Menu after a shortcut used to open it, including when Menu was pressed last.
 func TestMenuChordsNeverOpenMenu(t *testing.T) {
 	const (

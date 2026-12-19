@@ -40,7 +40,7 @@ func TestOSKCoversAllPrintableASCII(t *testing.T) {
 
 // newTestMenu builds a launcher menu with stub radios and nothing else bound.
 func newTestMenu() *Menu {
-	return NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
+	return NewMenu(nil, nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
 }
 
 // selectRow moves the current page's cursor onto the named row and presses A.
@@ -103,6 +103,33 @@ func TestMenuContextSwitching(t *testing.T) {
 	if act := m.Update(press(platform.DeviceIDJoypadA)); act != SignalPoweroff {
 		t.Fatalf("expected SignalPoweroff, got %v", act)
 	}
+}
+
+// TestVolumeRowFollowsHDMI pins the volume row to the TV output. It used to
+// appear whenever a gamepad was attached, which duplicated the rocker on the
+// handheld and hid the row entirely on a TV with no pad attached.
+func TestVolumeRowFollowsHDMI(t *testing.T) {
+	// No video bound at all: the row must stay away rather than panic.
+	m := newTestMenu()
+	m.Open(false, "")
+	if m.hdmiConnected() || idxOf(m.mainItems(), "Sound volume") >= 0 {
+		t.Fatal("volume row shown with no display bound")
+	}
+
+	// A display with no TV output is the handheld case, whether or not a pad is
+	// attached: the rocker is already in reach, so the row would duplicate it.
+	m.video = &platform.Video{}
+	if m.hdmiConnected() {
+		t.Fatal("hdmiConnected on a panel-only display")
+	}
+	m.Open(false, "")
+	if idxOf(m.mainItems(), "Sound volume") >= 0 {
+		t.Fatal("volume row shown without a TV output")
+	}
+
+	// The TV case cannot be built here: platform.Video only learns it is on a TV
+	// from an Ebiten mode switch. hdmiConnected is the one gate both the
+	// launcher and in-game menus consult, so it alone decides.
 }
 
 // stubRun is the menu's game backend for the page tests: it records every call
@@ -484,7 +511,7 @@ func TestMenuScreenScraperPage(t *testing.T) {
 	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	scraper := game.NewScraper(settings, platformtest.NewWiFi(), t.TempDir(), nil, nil)
 	t.Cleanup(func() { _ = scraper.Close() })
-	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), settings, scraper, nil, nil)
+	m := NewMenu(nil, nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), settings, scraper, nil, nil)
 	m.Open(false, "")
 
 	// The Interface page hosts the ScreenScraper account entry.
@@ -575,7 +602,7 @@ func TestMenuScreenScraperPage(t *testing.T) {
 
 func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), settings, nil, nil, nil)
+	m := NewMenu(nil, nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), settings, nil, nil, nil)
 	m.Open(false, "")
 	m.dlg = NewDialog("", "").WithField(&oskInput{heading: "ScreenScraper login", submit: func(string) {}})
 	m.dlg.field.kb.buf = nil
@@ -784,7 +811,7 @@ func (u *stubUpdater) Apply(start func(), fail func(error), reboot func()) {
 
 func TestMenuUpdateProgressScreen(t *testing.T) {
 	upd := &stubUpdater{pending: &Update{Available: true, Board: "h700", AssetSize: 1 << 20}}
-	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil,
+	m := NewMenu(nil, nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil,
 		func(onMain func(func()), setStatus func(string), setBusy func(bool)) Updater {
 			upd.onMain, upd.setBusy = onMain, setBusy
 			return upd

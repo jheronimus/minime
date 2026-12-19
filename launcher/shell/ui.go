@@ -288,7 +288,7 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it row, sel bool, st rowStyle
 	// never runs under the value or past the row's edge.
 	vx := r.Max.X - padX
 	if st.centered {
-		drawWrappedText(dst, image.Rect(r.Min.X+padX, r.Min.Y+(h-2*rowLineH)/2, r.Max.X-padX, r.Max.Y),
+		drawWrappedText(dst, image.Rect(r.Min.X+padX, r.Min.Y, r.Max.X-padX, r.Max.Y),
 			it.name, TextOptions{Size: size, Weight: weight, Color: nameColor, Align: AlignCenter})
 		return
 	}
@@ -296,7 +296,7 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it row, sel bool, st rowStyle
 		vx -= int(TextWidth(it.value, textSmall, weightRegular)) + 4
 	}
 	vx -= len(it.valueIcons) * 22
-	nameR := image.Rect(x, r.Min.Y+(h-rowLineH)/2, max(x, vx-8), r.Max.Y)
+	nameR := image.Rect(x, r.Min.Y, max(x, vx-8), r.Max.Y)
 	drawWrappedText(dst, nameR, it.name, TextOptions{Size: size, Weight: weight, Color: nameColor})
 
 	if it.value != "" {
@@ -1188,11 +1188,14 @@ func drawWrappedText(dst *ebiten.Image, r image.Rectangle, s string, o TextOptio
 	case AlignRight:
 		x = float64(r.Max.X)
 	}
-	// The block is centered in the band it was given, so a one-line label sits
-	// on the middle line of a row instead of hanging from its top edge. Text
-	// taller than the band falls back to top alignment rather than escaping it.
+	// The block is centered in the band it was given, using the same line box
+	// DrawText and vcenterY measure with, so a one-line label lands exactly
+	// where a single DrawText would put it. Text taller than the band falls back
+	// to top alignment rather than escaping it.
+	lineBox := int(math.Round(TextHeight("Ay", o.Size, o.Weight)))
+	total := len(lines)*lineH - lineH + lineBox
 	y := r.Min.Y
-	if total := len(lines) * lineH; total < r.Dy() {
+	if total < r.Dy() {
 		y += (r.Dy() - total) / 2
 	}
 	for i, line := range lines {
