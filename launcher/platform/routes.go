@@ -15,6 +15,13 @@ const (
 	VideoHDMI
 )
 
+func (r VideoRoute) String() string {
+	if r == VideoHDMI {
+		return "hdmi"
+	}
+	return "panel"
+}
+
 type AudioRoute uint8
 
 const (
@@ -23,13 +30,6 @@ const (
 	AudioBluetooth
 	AudioHDMI
 )
-
-func (r VideoRoute) String() string {
-	if r == VideoHDMI {
-		return "hdmi"
-	}
-	return "panel"
-}
 
 func (r AudioRoute) String() string {
 	switch r {
