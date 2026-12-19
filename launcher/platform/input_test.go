@@ -82,6 +82,111 @@ func TestXboxFaceLayout(t *testing.T) {
 	}
 }
 
+// TestXboxHatDpad covers pads that report the d-pad as an ABS_HAT0 axis pair
+// instead of BTN_DPAD keys, which is how Bluetooth HID pads describe it. The
+// axis events used to be dropped, leaving the pad unable to move the cursor at
+// all while its buttons still worked.
+func TestXboxHatDpad(t *testing.T) {
+	hat := func(code uint16, value int32) inputEvent {
+		return inputEvent{Type: evAbs, Code: code, Value: value}
+	}
+	const (
+		up, down = uint32(DeviceIDJoypadUp), uint32(DeviceIDJoypadDown)
+		left     = uint32(DeviceIDJoypadLeft)
+		right    = uint32(DeviceIDJoypadRight)
+	)
+	tests := []struct {
+		name string
+		ev   inputEvent
+		want uint32
+	}{
+		{"hat left", hat(absHat0X, -1), 1 << left},
+		{"hat right", hat(absHat0X, 1), 1 << right},
+		{"hat up", hat(absHat0Y, -1), 1 << up},
+		{"hat down", hat(absHat0Y, 1), 1 << down},
+		{"centre clears", hat(absHat0X, 0), 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := NewInputService(nil)
+			defer func() { _ = input.Close() }()
+			n := registerTestNode(input, &inputNode{external: true, scheme: SchemeXbox, port: 1})
+			if tt.name != "centre clears" {
+				// Start from the opposite side so centring has something to clear.
+				input.processNodeEvent(n, hat(tt.ev.Code, -tt.ev.Value))
+			}
+			input.processNodeEvent(n, tt.ev)
+			if got := n.dpad.Load(); got != tt.want {
+				t.Fatalf("dpad = %#x, want %#x", got, tt.want)
+			}
+			// The directions must reach the launcher's raw state and the player
+			// port the core reads, not just the node.
+			if got := input.RawState(); got != tt.want {
+				t.Fatalf("RawState = %#x, want %#x", got, tt.want)
+			}
+			input.Publish()
+			// The pad claims port 1, so the handheld's port 0 stays empty and
+			// the pad's own port is where its directions must land.
+			if got := input.StateForPort(1); got != uint16(tt.want) {
+				t.Fatalf("StateForPort(1) = %#x, want %#x", got, uint16(tt.want))
+			}
+		})
+	}
+}
+
+// TestXboxHatDpadDiagonals keeps both directions of a diagonal press, and a
+// full release clears them.
+func TestXboxHatDpadDiagonals(t *testing.T) {
+	hat := func(code uint16, value int32) inputEvent {
+		return inputEvent{Type: evAbs, Code: code, Value: value}
+	}
+	input := NewInputService(nil)
+	defer func() { _ = input.Close() }()
+	n := registerTestNode(input, &inputNode{external: true, scheme: SchemeXbox, port: 1})
+	input.processNodeEvent(n, hat(absHat0X, 1))
+	input.processNodeEvent(n, hat(absHat0Y, 1))
+	want := uint32(1)<<DeviceIDJoypadRight | 1<<DeviceIDJoypadDown
+	if got := input.RawState(); got != want {
+		t.Fatalf("diagonal RawState = %#x, want %#x", got, want)
+	}
+	input.processNodeEvent(n, hat(absHat0X, 0))
+	input.processNodeEvent(n, hat(absHat0Y, 0))
+	if got := input.RawState(); got != 0 {
+		t.Fatalf("released RawState = %#x, want 0", got)
+	}
+}
+
+// TestXboxHatDpadChords keeps hat directions in the chord matcher: with the
+// menu key held they step save slots instead of moving the cursor, matching the
+// built-in controls' BTN_DPAD keys.
+func TestXboxHatDpadChords(t *testing.T) {
+	input := NewInputService(nil)
+	defer func() { _ = input.Close() }()
+	n := registerTestNode(input, &inputNode{external: true, scheme: SchemeXbox, port: 1})
+	input.processNodeEvent(n, evKeyPress(keyMenuAlt))
+	input.processNodeEvent(n, inputEvent{Type: evAbs, Code: absHat0Y, Value: 1})
+	input.processNodeEvent(n, inputEvent{Type: evAbs, Code: absHat0Y, Value: 0})
+	input.processNodeEvent(n, evKeyRelease(keyMenuAlt))
+	got := drainShortcuts(input)
+	if len(got) != 1 || got[0] != ShortcutNextSaveSlot {
+		t.Fatalf("got %v, want [%v]", got, ShortcutNextSaveSlot)
+	}
+}
+
+// TestXboxMenuKey covers pads that expose a menu key instead of BTN_SELECT, as
+// the 8BitDo family does. KEY_MENU used to be deleted from the external-pad
+// table, so the menu chord never fired.
+func TestXboxMenuKey(t *testing.T) {
+	input := NewInputService(nil)
+	defer func() { _ = input.Close() }()
+	n := registerTestNode(input, &inputNode{external: true, scheme: SchemeXbox, port: 1})
+	input.processNodeEvent(n, evKeyPress(keyMenuAlt))
+	input.processNodeEvent(n, evKeyRelease(keyMenuAlt))
+	if got := drainShortcuts(input); len(got) != 1 || got[0] != ShortcutMenu {
+		t.Fatalf("got %v, want [%v]", got, ShortcutMenu)
+	}
+}
+
 // TestDefaultShortcutTable pins the documented default chords. The table is the single source of truth for shortcuts, so any accidental rebind shows up here.
 func TestDefaultShortcutTable(t *testing.T) {
 	want := map[ShortcutAction]uint32{
@@ -161,6 +266,16 @@ func drainShortcuts(input *InputService) []ShortcutAction {
 			return got
 		}
 	}
+}
+
+// registerTestNode adds the node to the service so RawState and Publish see it,
+// the way addNode would.
+func registerTestNode(input *InputService, n *inputNode) *inputNode {
+	n.stop = make(chan struct{})
+	input.mu.Lock()
+	input.nodes[n.path] = n
+	input.mu.Unlock()
+	return n
 }
 
 func evKeyPress(code uint16) inputEvent { return inputEvent{Type: evKey, Code: code, Value: 1} }
