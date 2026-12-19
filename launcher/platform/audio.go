@@ -273,13 +273,25 @@ func (a *Audio) volumeWorker() {
 	}
 }
 
-// applyMixerVolume applies one level to the audible output. PipeWire owns the hardware volume while its Pulse server is up — the raw mixer controls it exposes either do not track the sink or are overwritten — so the sink gets the level first; the raw mixer writes stay as the fallback for setups without the Pulse compatibility layer. They must name the codec card explicitly: the default control device is PipeWire's own ctl, which only exposes its virtual Master and would swallow every hardware write.
+// applyMixerVolume applies one level to the audible output. When PipeWire's
+// Pulse server is up it owns the hardware volume, so the sink is the only stage
+// this writes: driving the codec's raw controls underneath a running sound
+// server takes the card's controls away from PipeWire mid-stream, which is
+// audible as a dropout on every step. The raw mixer is the fallback for setups
+// without the Pulse compatibility layer, and only then. It names the codec card
+// explicitly because the default control device is PipeWire's own ctl, which
+// exposes only its virtual Master and would swallow every hardware write.
 func (a *Audio) applyMixerVolume(v int) {
+	if v > 0 {
+		if a.pulse.setVolume(v) == nil {
+			return
+		}
+	} else if a.pulse.setMuted(true) == nil {
+		return
+	}
+
 	codec, _ := soundCards()
 	if v > 0 {
-		// The sound server is authoritative when it is up; the amixer writes
-		// below stay as the fallback, so a server error is not fatal here.
-		_ = a.pulse.setVolume(v)
 		amixer(codec, "sset", a.mixerControl, strconv.Itoa(v)+"%", "unmute")
 		// DAC is a fixed upstream stage the probed level control does not
 		// cover: UCM only maps Line Out/Master to the sink volume, so the DAC
@@ -291,9 +303,7 @@ func (a *Audio) applyMixerVolume(v int) {
 	}
 	// Zero means silence, not merely a muted main control: the codec path can
 	// still pass audio through DAC and Speaker at their last gain, which is
-	// the audible residue at level 0. Drive every stage down and switch it
-	// off.
-	_ = a.pulse.setMuted(true)
+	// the audible residue at level 0. Drive every stage down and switch it off.
 	amixer(codec, "sset", a.mixerControl, "0%")
 	amixer(codec, "sset", a.mixerControl, "mute")
 	amixer(codec, "sset", "DAC", "0%")
