@@ -1,10 +1,8 @@
 package platform
 
-// probeBluetoothAudio reports whether a Bluetooth audio device is attached.
-//
-// The answer needs the BlueZ object tree, which only the link domain reads. Until
-// that domain exists and publishes its devices, no Bluetooth audio is ever
-// selected, which keeps the speakers audible instead of routing to nothing.
+// probeBluetoothAudio is false until the link domain reads the BlueZ object
+// tree. A headset attached now plays through the speakers, which is wrong but
+// audible, and an update follows the device that owns BlueZ.
 func probeBluetoothAudio() bool {
 	return false
 }

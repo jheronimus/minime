@@ -9,6 +9,7 @@ package platform
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -59,7 +60,7 @@ func changed(a, b Presence) bool {
 	if a.HDMI != b.HDMI || a.Jack != b.Jack || a.BluetoothAudio != b.BluetoothAudio {
 		return true
 	}
-	return !samePads(a.Pads, b.Pads) || !sameCards(a.Cards, b.Cards)
+	return !slices.Equal(a.Pads, b.Pads) || !slices.Equal(a.Cards, b.Cards)
 }
 
 func probe() Presence {
@@ -70,28 +71,4 @@ func probe() Presence {
 		Pads:           probePads(),
 		Cards:          probeCards(),
 	}
-}
-
-func samePads(a, b []Pad) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Device != b[i].Device {
-			return false
-		}
-	}
-	return true
-}
-
-func sameCards(a, b []Card) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Device != b[i].Device || a[i].Data != b[i].Data {
-			return false
-		}
-	}
-	return true
 }
