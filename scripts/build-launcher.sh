@@ -17,7 +17,7 @@ SS_DEV_PASSWORD="${SCREENSCRAPER_DEV_PASSWORD:-}"
 
 MINIME_LDFLAGS="-I /lib/ld-musl-aarch64.so.1"
 if [ -n "$SS_DEV_ID" ] && [ -n "$SS_DEV_PASSWORD" ]; then
-    MINIME_LDFLAGS="$MINIME_LDFLAGS -X 'main.ssDevID=${SS_DEV_ID}' -X 'main.ssDevPassword=${SS_DEV_PASSWORD}'"
+    MINIME_LDFLAGS="$MINIME_LDFLAGS -X 'github.com/jheronimus/minime/launcher/game.ssDevID=${SS_DEV_ID}' -X 'github.com/jheronimus/minime/launcher/game.ssDevPassword=${SS_DEV_PASSWORD}'"
     echo "build-launcher: baking ScreenScraper developer credentials into the launcher"
 else
     echo "build-launcher: no ScreenScraper developer credentials; scraper will stay idle" >&2
