@@ -13,17 +13,26 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/jheronimus/minime/launcher/boot"
+	"github.com/jheronimus/minime/launcher/game"
+	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/shell"
+	"github.com/jheronimus/minime/launcher/util"
+
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-// main boots the launcher in a fixed order: CLI commands, process/runtime setup, settings, audio warm-up, card probe, the domain loops behind the boot splash, and finally the Ebiten loop.
+// main boots the launcher in a fixed order: process setup, settings, audio
+// warm-up and card probe, the boot splash, then the shell's Ebiten loop. A
+// power request ends the loop and the deferred path plays the shutdown splash
+// and releases the card before init unmounts it.
 func main() {
 	shutdown, handled, code := HandleCLI(os.Args[1:])
 	if handled {
 		os.Exit(code)
 	}
 	initRuntime()
-	prepareDisplayOutput()
+	platform.PrepareDisplayOutput()
 
 	stop, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -32,227 +41,105 @@ func main() {
 	// The splash scores are harvested for their notes on the main goroutine:
 	// scene layout measures text through ui.go's shared cache, which is not
 	// safe to touch once the renderers are running.
-	bootSnd, shutdownSnd := bootJingle(), shutdownJingle()
+	bootSnd, shutdownSnd := boot.BootJingle(), boot.ShutdownJingle()
 	// Audio warms up first: the boot splash starts its clock and its chime
 	// together only once the codec is open, so overlapping the card and
 	// platform probe with the codec power-up shortens the idle first frame.
 	audio := bootAudio(settings, bootSnd, shutdownSnd)
 	cards := bootCards()
 
-	// The splash owns the screen while the services start: the pre-Ebiten DRM
-	// splash runs build itself once it is up, and the Ebiten boot splash is
-	// shown when there is no DRM output to drive.
-	var a *app
-	build := func() {
-		if a != nil {
-			return
-		}
-		var err error
-		if a, err = newApp(stop, cards, settings, audio); err != nil {
-			fatal(err)
-		}
-	}
-
-	var splash *splashState
-	var splashStop chan struct{}
 	if shutdown {
-		// Same path as the menu's Power Off, just without a running app: the
+		// Same path as the menu's platform.Power Off, just without a running app: the
 		// shutdown splash plays and the card is released before the power state
 		// changes.
-		if err := PowerOff(audio.soundsNow, false); err != nil {
+		if err := boot.PowerOff(audio.soundsNow, false); err != nil {
 			fatal(err)
 		}
 		return
 	}
 
-	// The boot splash is painted through fbdev while Ebiten initializes
-	// on the main goroutine. Both renderers share the splash clock, so
-	// the handoff does not restart or desynchronize the animation.
-	splash = newBootSplash(audio.soundsNow, splashFIFOPath())
-	splashStop = make(chan struct{})
-	go runFramebufferSplash(splash, splashStop)
-	build()
-	a.splash = splash
-	a.splashStop = splashStop
+	// The boot splash is painted through fbdev while the shell's services
+	// start behind it. Both renderers share the splash clock, so the handoff
+	// does not restart or desynchronize the animation; the shell kills the
+	// fbdev renderer once Ebiten has drawn its first frame.
+	splash := boot.NewBootSplash(audio.soundsNow, boot.SplashFIFOPath())
+	splashStop := make(chan struct{})
+	go boot.RunFramebufferSplash(splash, splashStop)
 
-	// Registered before the Close above so it runs after it: the services and
-	// the session have to be gone before the card can be released, and the
+	app := shell.NewApp(shell.AppConfig{
+		Stop:       stop,
+		Cards:      cards,
+		Settings:   settings,
+		AudioWait:  audio.wait,
+		Splash:     splash,
+		SplashStop: splashStop,
+		NewUpdater: func(onMain func(func()), setStatus func(string), setBusy func(bool)) shell.Updater {
+			return boot.NewUpdater(onMain, setStatus, setBusy)
+		},
+	})
+	app.LaunchFromEnv()
+
+	// Registered before Close so it runs after it: the services and the
+	// session have to be gone before the card can be released, and the
 	// shutdown splash needs the display back from Ebiten either way.
 	defer func() {
-		req := a.powerReq.Load()
-		if req == powerNone {
+		req := app.PowerRequest()
+		if req == shell.PowerRequestNone {
 			return
 		}
-		if err := PowerOff(audio.soundsNow, req == powerRestart); err != nil {
+		if err := boot.PowerOff(audio.soundsNow, req == shell.PowerRequestRestart); err != nil {
 			fatal(fmt.Errorf("power: %w", err))
 		}
 	}()
-	defer a.Close()
+	defer app.Close()
 
-	a.bootMode()
-
-	bootProfile("ebiten.run.begin")
-	if err := ebiten.RunGame(a); err != nil && !errors.Is(err, ebiten.Termination) {
+	util.BootProfile("ebiten.run.begin")
+	if err := ebiten.RunGame(app); err != nil && !errors.Is(err, ebiten.Termination) {
 		fatal(fmt.Errorf("launcher: %w", err))
 	}
-	if a.restartForDisplay {
+	if app.RestartForDisplay() {
 		// The temporary state is saved before the exec; the next process
 		// resumes and removes it.
-		if err := RestartUI(a.session, a.currentLaunch); err != nil {
+		if err := boot.RestartUI(app.Session(), app.CurrentLaunch()); err != nil {
 			fatal(fmt.Errorf("restart for display: %w", err))
 		}
 	}
 }
 
-// initRuntime prepares the process: it moves into the persistent app root and fixes the musl process-name pointers before any GL/DRM call, then makes sure the directory layout exists and no stale ROM extraction is left behind.
+// initRuntime prepares the process: logging, the runtime caches, the app-root
+// chdir and the musl process-name fixups — all before any GL/DRM call — then
+// the directory layout and a sweep of stale ROM extractions.
 func initRuntime() {
-	initLogging()
-	bootProfile("main.start")
-	preferRuntimeCache()
-	if root := appRoot(); root != "." {
+	boot.InitLogging()
+	util.BootProfile("main.start")
+
+	// Regenerable caches stay off the FAT card: Mesa reads its shader cache
+	// during Ebiten/GL initialization, so tmpfs avoids card page-in on every
+	// boot. An explicit non-card XDG_CACHE_HOME is respected.
+	if current := os.Getenv("XDG_CACHE_HOME"); current == "" || strings.HasPrefix(current, "/mnt/sdcard/") {
+		if err := os.MkdirAll("/run/minime-cache", 0o755); err == nil {
+			_ = os.Setenv("XDG_CACHE_HOME", "/run/minime-cache")
+			// Mesa resolves its own shader cache independently of
+			// XDG_CACHE_HOME and otherwise lands in the root filesystem. A
+			// HW-render core compiles far more shaders than the UI does, and
+			// 16 MB of /run tmpfs is not enough for them, so the cache churns
+			// and shaders are recompiled every frame. /dev/shm is equally
+			// RAM-backed with hundreds of MB free.
+			if err := os.MkdirAll("/dev/shm/minime-shader-cache", 0o700); err == nil {
+				_ = os.Setenv("MESA_SHADER_CACHE_DIR", "/dev/shm/minime-shader-cache")
+			}
+		}
+	}
+
+	if root := util.AppRoot(); root != "." {
 		_ = os.Chdir(root)
 	}
-	initMusl()
-	bootProfile("runtime.ready")
+	util.BootProfile("runtime.ready")
 
-	if err := CheckDirs("."); err != nil {
-		fatal(fmt.Errorf("create directories: %w", err))
-	}
-	// Reclaim ROM extractions from a run that was killed before it could clean
-	// up; without this a 32 MB /tmp fills after a handful of power losses.
-	sweepStaleTempROMs()
-	bootProfile("startup.cleanup.done")
-}
-
-// preferRuntimeCache moves regenerable caches off the FAT card. Mesa reads its shader cache during Ebiten/GL initialization, so keeping it on tmpfs avoids card page-in on every boot. An explicit non-card XDG_CACHE_HOME is respected.
-func preferRuntimeCache() {
-	current := os.Getenv("XDG_CACHE_HOME")
-	if current != "" && !strings.HasPrefix(current, "/mnt/sdcard/") {
-		return
-	}
-	dir := "/run/minime-cache"
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
-	_ = os.Setenv("XDG_CACHE_HOME", dir)
-
-	// Mesa resolves its own shader cache independently of XDG_CACHE_HOME and
-	// otherwise lands in the root filesystem. A HW-render core compiles far
-	// more shaders than the UI does, and 16 MB of /run tmpfs is not enough for
-	// them, so the cache churns and shaders are recompiled every frame. /dev/shm
-	// is equally RAM-backed with hundreds of MB free.
-	shaderDir := "/dev/shm/minime-shader-cache"
-	if err := os.MkdirAll(shaderDir, 0o700); err == nil {
-		_ = os.Setenv("MESA_SHADER_CACHE_DIR", shaderDir)
-	}
-}
-
-// bootSettings loads the persisted settings and applies the saved interface theme. It runs before anything that needs the theme or the user's volume.
-func bootSettings() *SettingsStore {
-	bootProfile("settings.load.begin")
-	settings := NewSettingsStore(DefaultSettingsPath())
-	useTheme(interfaceThemes[themeIndexByName(settings.Snapshot().InterfaceTheme)].theme)
-	bootProfile("settings.load.done")
-	return settings
-}
-
-// bootCards probes the hardware and both SD slots. The boot card is mounted by the initramfs; cards inserted later are picked up by the cards loop.
-func bootCards() *CardManager {
-	cards := NewCardManager(appRoot())
-	bootProfile("cards.probe.begin")
-	cards.Probe()
-	bootProfile("cards.probe.done")
-	return cards
-}
-
-// audioBoot is the background audio warm-up. The codec powers up on the first
-// hw_params call, which takes about a second on these SoCs, so it runs off the
-// boot path while the splash animates: the splash shows the sound effects as
-// soon as they exist instead of waiting for the device.
-type audioBoot struct {
-	ready chan struct{}
-	audio *Audio
-	sfx   *SoundEffects
-	err   error
-}
-
-func bootAudio(settings *SettingsStore, boot, shutdown sound) *audioBoot {
-	bootProfile("audio.init.begin")
-	b := &audioBoot{ready: make(chan struct{})}
-	go func() {
-		defer close(b.ready)
-		// The launcher may now start before PipeWire; retry the Pulse connection
-		// instead of failing the whole boot on the first refused socket. This
-		// runs behind the splash, so it never delays Ebiten.
-		deadline := time.Now().Add(10 * time.Second)
-		var lastErr error
-		for {
-			a, err := NewAudio(settings, nil)
-			if err == nil {
-				b.audio = a
-				bootProfile("audio.init.done")
-				b.sfx = NewSoundEffects(a, settings, boot, shutdown)
-				bootProfile("sfx.init.done")
-				return
-			}
-			lastErr = err
-			if time.Now().After(deadline) {
-				b.err = lastErr
-				return
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-	}()
-	return b
-}
-
-// soundsNow reports the sound effects once they exist without blocking, and done=true when the warm-up has finished either way.
-func (b *audioBoot) soundsNow() (*SoundEffects, bool) {
-	select {
-	case <-b.ready:
-		return b.sfx, true
-	default:
-		return nil, false
-	}
-}
-
-// wait blocks until the audio device is initialized.
-func (b *audioBoot) wait() (*Audio, *SoundEffects, error) {
-	<-b.ready
-	if b.err != nil {
-		return nil, nil, fmt.Errorf("initialize audio: %w", b.err)
-	}
-	return b.audio, b.sfx, nil
-}
-
-// fatal reports a startup failure and exits.
-func fatal(err error) {
-	fmt.Fprintln(os.Stderr, err)
-	os.Exit(1)
-}
-
-var bootProfileStart = time.Now()
-
-func bootProfile(stage string) {
-	fmt.Fprintf(os.Stderr, "boot-profile elapsed=%s uptime=%s stage=%s\n",
-		time.Since(bootProfileStart).Round(time.Millisecond), kernelUptime(), stage)
-}
-
-// kernelUptime reports seconds since the kernel started, so the launcher's stages can be lined up with dmesg and the initramfs. It is only for boot diagnostics; the file is cheap to read and never missing on Linux.
-func kernelUptime() string {
-	data, err := os.ReadFile("/proc/uptime")
-	if err != nil {
-		return "?"
-	}
-	fields := strings.Fields(string(data))
-	if len(fields) == 0 {
-		return "?"
-	}
-	return fields[0]
-}
-
-// initMusl fixes uninitialized process name pointers in musl libc. Purego/non-CGO Go binaries bypass musl's __libc_start_main, leaving __progname NULL. Mesa's drirc queries it during GBM startup and crashes if uninitialized.
-func initMusl() {
+	// initMusl fixes uninitialized process name pointers in musl libc.
+	// Purego/non-CGO Go binaries bypass musl's __libc_start_main, leaving
+	// __progname NULL. Mesa's drirc queries it during GBM startup and crashes
+	// if uninitialized.
 	for _, libName := range []string{"libc.musl-aarch64.so.1", "libc.musl-armhf.so.1", "libc.musl-x86_64.so.1"} {
 		libc, err := purego.Dlopen(libName, purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 		if err != nil {
@@ -272,6 +159,98 @@ func initMusl() {
 		}
 		break
 	}
+
+	if err := platform.CheckDirs("."); err != nil {
+		fatal(fmt.Errorf("create directories: %w", err))
+	}
+	// Reclaim ROM extractions from a run that was killed before it could clean
+	// up; without this a 32 MB /tmp fills after a handful of power losses.
+	game.SweepStaleTempROMs()
+	util.BootProfile("startup.cleanup.done")
+}
+
+// bootSettings loads the persisted settings and applies the saved interface theme. It runs before anything that needs the theme or the user's volume.
+func bootSettings() *platform.SettingsStore {
+	util.BootProfile("settings.load.begin")
+	settings := platform.NewSettingsStore(platform.DefaultSettingsPath())
+	shell.UseTheme(shell.ThemeByName(settings.Snapshot().InterfaceTheme))
+	util.BootProfile("settings.load.done")
+	return settings
+}
+
+// bootCards probes the hardware and both SD slots. The boot card is mounted by the initramfs; cards inserted later are picked up by the cards loop.
+func bootCards() *platform.CardManager {
+	cards := platform.NewCardManager(util.AppRoot())
+	util.BootProfile("cards.probe.begin")
+	cards.Probe()
+	util.BootProfile("cards.probe.done")
+	return cards
+}
+
+// audioBoot is the background audio warm-up. The codec powers up on the first
+// hw_params call, which takes about a second on these SoCs, so it runs off the
+// boot path while the splash animates: the splash shows the shell.Sound effects as
+// soon as they exist instead of waiting for the device.
+type audioBoot struct {
+	ready chan struct{}
+	audio *platform.Audio
+	sfx   *shell.SoundEffects
+	err   error
+}
+
+func bootAudio(settings *platform.SettingsStore, boot, shutdown shell.Sound) *audioBoot {
+	util.BootProfile("audio.init.begin")
+	b := &audioBoot{ready: make(chan struct{})}
+	go func() {
+		defer close(b.ready)
+		// The launcher may now start before PipeWire; retry the Pulse connection
+		// instead of failing the whole boot on the first refused socket. This
+		// runs behind the splash, so it never delays Ebiten.
+		deadline := time.Now().Add(10 * time.Second)
+		var lastErr error
+		for {
+			a, err := platform.NewAudio(settings, nil)
+			if err == nil {
+				b.audio = a
+				util.BootProfile("audio.init.done")
+				b.sfx = shell.NewSoundEffects(a, settings, boot, shutdown)
+				util.BootProfile("sfx.init.done")
+				return
+			}
+			lastErr = err
+			if time.Now().After(deadline) {
+				b.err = lastErr
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	return b
+}
+
+// soundsNow reports the shell.Sound effects once they exist without blocking, and done=true when the warm-up has finished either way.
+func (b *audioBoot) soundsNow() (*shell.SoundEffects, bool) {
+	select {
+	case <-b.ready:
+		return b.sfx, true
+	default:
+		return nil, false
+	}
+}
+
+// wait blocks until the audio device is initialized.
+func (b *audioBoot) wait() (*platform.Audio, *shell.SoundEffects, error) {
+	<-b.ready
+	if b.err != nil {
+		return nil, nil, fmt.Errorf("initialize audio: %w", b.err)
+	}
+	return b.audio, b.sfx, nil
+}
+
+// fatal reports a startup failure and exits.
+func fatal(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
 }
 
 // HandleCLI parses the command line and runs the one-shot commands (-update) before the GUI exists. shutdown asks main to show the shutdown splash and power off instead of starting the launcher; handled is true when the process must exit with code.
@@ -291,10 +270,10 @@ func HandleCLI(args []string) (shutdown, handled bool, code int) {
 	// OpenRC, so they take the display directly and must not touch any of the
 	// launcher's services.
 	if *charging {
-		return shutdown, true, runChargingScreen()
+		return shutdown, true, boot.RunChargingScreen()
 	}
 	if *splashStatus {
-		return shutdown, true, runStatusScreen(*statusFIFO)
+		return shutdown, true, boot.RunStatusScreen(*statusFIFO)
 	}
 
 	if !*doUpdate {
@@ -302,10 +281,10 @@ func HandleCLI(args []string) (shutdown, handled bool, code int) {
 	}
 
 	ctx := context.Background()
-	rootDir := appRoot()
+	rootDir := util.AppRoot()
 
 	fmt.Println("[update] checking for testing release...")
-	update, err := CheckUpdates(ctx, rootDir)
+	update, err := boot.CheckUpdates(ctx, rootDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[update] error: %v\n", err)
 		return shutdown, true, 1
@@ -316,7 +295,7 @@ func HandleCLI(args []string) (shutdown, handled bool, code int) {
 	}
 
 	fmt.Printf("[update] new testing build available for %s (%d bytes)\n", update.Board, update.AssetSize)
-	err = ApplyUpdate(ctx, rootDir, update, func(p UpdateProgress) {
+	err = boot.ApplyUpdate(ctx, rootDir, update, func(p shell.UpdateProgress) {
 		fmt.Printf("[update] %s\n", p.Message)
 	})
 	if err != nil {
@@ -325,7 +304,7 @@ func HandleCLI(args []string) (shutdown, handled bool, code int) {
 	}
 	// Restart through the same path as the menu: shutdown splash first, then the
 	// launcher releases the card so init can unmount it cleanly.
-	if err := PowerOff(nil, true); err != nil {
+	if err := boot.PowerOff(nil, true); err != nil {
 		fmt.Fprintf(os.Stderr, "[update] restart failed: %v\n", err)
 		return shutdown, true, 1
 	}
