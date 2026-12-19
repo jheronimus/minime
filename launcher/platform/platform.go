@@ -35,9 +35,9 @@ type Card struct {
 	Data   bool
 }
 
-// Loop applies the initial state, then calls voice only for a value that
-// changed, once per Interval, until ctx is done.
-func Loop(ctx context.Context, voice Voice) {
+// Loop applies the initial state, then calls onChange only when a route or an
+// endpoint set changed, once per Interval, until ctx is done.
+func Loop(ctx context.Context, onChange func(Routes)) {
 	var prev Presence
 	first := true
 	for {
@@ -45,7 +45,7 @@ func Loop(ctx context.Context, voice Voice) {
 
 		if first || changed(prev, next) {
 			first = false
-			apply(voice, next)
+			onChange(resolve(next))
 		}
 		prev = next
 
@@ -65,13 +65,6 @@ func changed(a, b Presence) bool {
 		return true
 	}
 	return !samePads(a.Pads, b.Pads) || !sameCards(a.Cards, b.Cards)
-}
-
-func apply(voice Voice, p Presence) {
-	_ = voice.SetVideo(resolveVideo(p))
-	_ = voice.SetAudio(resolveAudio(p))
-	_ = voice.SetPads(p.Pads)
-	_ = voice.SetCards(p.Cards)
 }
 
 func probe() Presence {
