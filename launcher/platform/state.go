@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const Interval = time.Second
+const interval = time.Second
 
 // State is the system as it is now: what is attached, and what follows from it.
 type State struct {
@@ -35,8 +35,63 @@ type Card struct {
 	Data   bool
 }
 
+type VideoRoute uint8
+
+const (
+	VideoPanel VideoRoute = iota
+	VideoHDMI
+)
+
+type AudioRoute uint8
+
+const (
+	AudioSpeakers AudioRoute = iota
+	AudioHeadphones
+	AudioBluetooth
+	AudioHDMI
+)
+
+func (r VideoRoute) String() string {
+	if r == VideoHDMI {
+		return "hdmi"
+	}
+	return "panel"
+}
+
+func (r AudioRoute) String() string {
+	switch r {
+	case AudioHeadphones:
+		return "headphones"
+	case AudioBluetooth:
+		return "bluetooth"
+	case AudioHDMI:
+		return "hdmi"
+	}
+	return "speakers"
+}
+
+func (s State) Video() VideoRoute {
+	if s.HDMI {
+		return VideoHDMI
+	}
+	return VideoPanel
+}
+
+func (s State) Audio() AudioRoute {
+	switch {
+	case s.Jack:
+		return AudioHeadphones
+	case s.BluetoothAudio:
+		return AudioBluetooth
+	case s.HDMI:
+		return AudioHDMI
+	default:
+		return AudioSpeakers
+	}
+}
+
 // Loop applies the initial state, then calls onChange only when something
-// changed, once per Interval, until ctx is done.
+// changed, once per interval, until ctx is done.
 func Loop(ctx context.Context, onChange func(State)) {
 	var prev State
 	first := true
@@ -52,7 +107,7 @@ func Loop(ctx context.Context, onChange func(State)) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(Interval):
+		case <-time.After(interval):
 		}
 	}
 }
