@@ -1,5 +1,5 @@
-// Package platform reports what hardware the OS has attached and resolves it
-// into routes.
+// Package platform reports what hardware the OS has attached and what goes
+// where as a result.
 //
 // It is split by endpoint, not by feature: hdmi.go answers "what happens when a
 // TV appears", jack.go answers the 3.5mm socket. The package imports nothing
@@ -15,7 +15,8 @@ import (
 
 const Interval = time.Second
 
-type Presence struct {
+// State is the system as it is now: what is attached, and what follows from it.
+type State struct {
 	Jack           bool
 	HDMI           bool
 	BluetoothAudio bool
@@ -34,17 +35,17 @@ type Card struct {
 	Data   bool
 }
 
-// Loop applies the initial state, then calls onChange only when a route or an
-// endpoint set changed, once per Interval, until ctx is done.
-func Loop(ctx context.Context, onChange func(Routes)) {
-	var prev Presence
+// Loop applies the initial state, then calls onChange only when something
+// changed, once per Interval, until ctx is done.
+func Loop(ctx context.Context, onChange func(State)) {
+	var prev State
 	first := true
 	for {
 		next := probe()
 
 		if first || changed(prev, next) {
 			first = false
-			onChange(resolve(next))
+			onChange(next)
 		}
 		prev = next
 
@@ -56,15 +57,15 @@ func Loop(ctx context.Context, onChange func(Routes)) {
 	}
 }
 
-func changed(a, b Presence) bool {
+func changed(a, b State) bool {
 	if a.HDMI != b.HDMI || a.Jack != b.Jack || a.BluetoothAudio != b.BluetoothAudio {
 		return true
 	}
 	return !slices.Equal(a.Pads, b.Pads) || !slices.Equal(a.Cards, b.Cards)
 }
 
-func probe() Presence {
-	return Presence{
+func probe() State {
+	return State{
 		Jack:           probeJack(),
 		HDMI:           probeHDMI(),
 		BluetoothAudio: probeBluetoothAudio(),
