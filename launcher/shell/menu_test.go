@@ -821,40 +821,42 @@ func TestMenuUpdateProgressScreen(t *testing.T) {
 	if act := selectRow(t, m, "Check for updates"); act != signalNone {
 		t.Fatalf("expected signalNone, got %v", act)
 	}
-	if m.dlg == nil || m.installing {
-		t.Fatalf("expected the install confirmation, dlg=%v installing=%v", m.dlg, m.installing)
+	if m.dlg == nil || m.dlg.progress != nil {
+		t.Fatalf("expected the install confirmation, dlg=%v", m.dlg)
 	}
 
-	// A on "Install & reboot" switches to the dedicated progress screen.
+	// A on "Install & reboot" swaps in the progress dialog.
 	if act := m.Update(press(platform.DeviceIDJoypadA)); act != signalNone {
 		t.Fatalf("expected signalNone, got %v", act)
 	}
-	if !m.installing || !m.isBusy() {
-		t.Fatalf("expected the install in flight, installing=%v busy=%v", m.installing, m.isBusy())
+	if m.dlg == nil || m.dlg.progress == nil || !m.isBusy() {
+		t.Fatalf("expected the progress dialog in flight, dlg=%v busy=%v", m.dlg, m.isBusy())
 	}
 
-	// Input is locked on the progress screen: nothing navigates or cancels.
-	if act := m.Update(press(platform.DeviceIDJoypadB)); act != signalNone || !m.installing {
-		t.Fatalf("progress screen must swallow input, act=%v installing=%v", act, m.installing)
+	// The progress dialog is locked: neither B nor A navigates or cancels.
+	for _, b := range []uint32{platform.DeviceIDJoypadB, platform.DeviceIDJoypadA} {
+		if act := m.Update(press(b)); act != signalNone || m.dlg.progress == nil {
+			t.Fatalf("progress dialog must swallow input, act=%v dlg=%v", act, m.dlg)
+		}
 	}
 
-	// The failed install returns to the dialog with the error surfaced.
+	// The failed install replaces the progress dialog with the error.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		m.Update(0) // applies the result the install worker posts
-		if !m.installing && !m.isBusy() && m.getStatus() != "" {
+		if !m.isBusy() && m.dlg != nil && m.dlg.progress == nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if m.installing || m.isBusy() {
-		t.Fatalf("expected the confirm dialog back after failure, installing=%v busy=%v", m.installing, m.isBusy())
+	if m.isBusy() || m.dlg == nil || m.dlg.progress != nil {
+		t.Fatalf("expected the failure dialog after the install, dlg=%v busy=%v", m.dlg, m.isBusy())
 	}
 	if st := m.getStatus(); !strings.Contains(st, "Update failed") {
 		t.Fatalf("expected failure status, got %q", st)
 	}
 
-	// Cancel returns to the main page and clears the flow.
+	// Dismissing it returns to the main page and clears the flow.
 	if act := m.Update(press(platform.DeviceIDJoypadB)); act != signalNone || m.dlg != nil || m.page != int(pageMain) {
 		t.Fatalf("expected back on main, page=%v dlg=%v act=%v", m.page, m.dlg, act)
 	}

@@ -5,6 +5,7 @@ package shell
 
 import (
 	"image"
+	"math"
 	"time"
 
 	"github.com/jheronimus/minime/launcher/platform"
@@ -48,6 +49,10 @@ type Dialog struct {
 
 	// field, when set, replaces the actions with interactive text entry.
 	field *oskInput
+
+	// progress, when set, replaces the body and actions with a live progress
+	// bar. The window is locked: no input reaches it until it closes.
+	progress func() UpdateProgress
 }
 
 // NewDialog builds a modal with the given actions.
@@ -62,6 +67,12 @@ func (d *Dialog) WithField(f *oskInput) *Dialog {
 	return d
 }
 
+// WithProgress makes the dialog a locked progress window fed by p.
+func (d *Dialog) WithProgress(p func() UpdateProgress) *Dialog {
+	d.progress = p
+	return d
+}
+
 // Cursor returns the focused action.
 func (d *Dialog) Cursor() int { return d.sel }
 
@@ -69,6 +80,9 @@ func (d *Dialog) Cursor() int { return d.sel }
 // arrows move between actions and B dismisses. A dialog with a field routes the
 // poll to its keyboard instead.
 func (d *Dialog) Classify(pressed uint32) DialogEvent {
+	if d.progress != nil {
+		return DialogNone
+	}
 	if d.field != nil {
 		switch d.field.kb.update(pressed) {
 		case oskCancel:
@@ -112,11 +126,54 @@ func (d *Dialog) Typed() (text string, ok bool) {
 // Draw renders the dialog centered over the screen, after dimming it.
 func (d *Dialog) Draw(dst *ebiten.Image) {
 	dst.Fill(theme.scrim)
-	if d.field != nil {
+	switch {
+	case d.progress != nil:
+		d.drawProgress(dst)
+	case d.field != nil:
 		d.drawEntry(dst)
+	default:
+		d.drawQuestion(dst)
+	}
+}
+
+// drawProgress renders the install window: the wrapping status line, one bar
+// for the whole job and the power-off warning. The reboot phase is a message,
+// not more work, so it drops the bar.
+func (d *Dialog) drawProgress(dst *ebiten.Image) {
+	const (
+		panelW = 420
+		inset  = 24
+		lineH  = 20
+		barH   = 16
+	)
+	p := d.progress()
+	msg := TextLines(p.Message, float64(panelW-2*inset), textBody, weightSemiBold)
+	boxH := inset + len(msg)*lineH + inset
+	if p.Phase != "reboot" {
+		boxH += 14 + barH + 10 + lineH
+	}
+	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	x, y := (w-panelW)/2, (h-boxH)/2
+	drawPanel(dst, image.Rect(x, y, x+panelW, y+boxH))
+
+	cx, cy := x+panelW/2, y+inset
+	for _, line := range msg {
+		DrawText(dst, line, float64(cx), float64(cy),
+			TextOptions{Size: textBody, Weight: weightSemiBold, Align: AlignCenter})
+		cy += lineH
+	}
+	if p.Phase == "reboot" {
 		return
 	}
-	d.drawQuestion(dst)
+	cy += 14
+	// An unknown percentage pulses so the window never looks frozen.
+	frac := 0.3 + 0.15*math.Sin(float64(time.Now().UnixMilli()%1600)/1600*2*math.Pi)
+	if p.Percent >= 0 {
+		frac = float64(p.Percent) / 100
+	}
+	drawProgressBar(dst, image.Rect(x+inset, cy, x+panelW-inset, cy+barH), max(0.02, frac))
+	DrawText(dst, "Do not power off the device.", float64(cx), float64(cy+barH+10),
+		TextOptions{Size: textSmall, Color: theme.textMuted, Align: AlignCenter})
 }
 
 // drawQuestion floats the modal: the title, the wrapped body and the stacked

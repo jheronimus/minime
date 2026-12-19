@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"math"
+
 	"strconv"
 	"strings"
 	"sync"
@@ -212,9 +212,6 @@ type Menu struct {
 
 	// discSwapped is the zero-based tray index inserted by the last swap.
 	discSwapped int
-
-	// installing locks the menu on the OTA progress dialog until the reboot.
-	installing bool
 }
 
 // runBackend is everything the menu asks of the game it is paused over: core
@@ -1387,13 +1384,14 @@ func (m *Menu) startUpdateCheck() {
 				return
 			}
 			m.setBusy(true)
-			m.installing = true
-			m.dlg = NewDialog("Updating system", "", "")
+			// The progress dialog is its own lock: it takes no input, and only
+			// a failed install or the reboot closes it.
+			m.dlg = NewDialog("Updating system", "").WithProgress(m.upd.Progress)
 			m.upd.Apply(
 				func() {},
 				func(err error) {
-					m.installing = false
 					m.setStatus("Update failed: " + err.Error())
+					m.dlg = NewDialog("Update failed", err.Error(), "OK")
 				},
 				func() {
 					if m.OnRestart != nil {
@@ -1410,11 +1408,8 @@ func (m *Menu) startUpdateCheck() {
 // --- Dialog routing ---
 
 // updateDialog routes one input poll through the open dialog and runs its
-// answer when it closes. An install in flight locks input until the reboot.
+// answer when it closes.
 func (m *Menu) updateDialog(pressed uint32) Signal {
-	if m.installing {
-		return signalNone
-	}
 	d := m.dlg
 	ev := d.Classify(pressed)
 	switch ev {
@@ -1489,33 +1484,9 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 	}
 
 	if m.dlg != nil {
-		if m.installing {
-			m.drawProgress(dst, content)
-		} else {
-			m.dlg.Draw(dst)
-		}
+		m.dlg.Draw(dst)
 	}
 	drawBottomBar(dst, 24, h-52, m.getStatus(), m.footerHints())
-}
-
-// drawProgress paints the install screen: the live status line, one bar for
-// the whole install and the power-off warning.
-func (m *Menu) drawProgress(dst *ebiten.Image, content image.Rectangle) {
-	p := m.upd.Progress()
-	DrawText(dst, p.Message, float64(content.Min.X), float64(content.Min.Y+2),
-		TextOptions{Size: textBody, Weight: weightSemiBold, Color: theme.text})
-	// The reboot phase is a message, not more work.
-	if p.Phase == "reboot" {
-		return
-	}
-	bar := image.Rect(content.Min.X, content.Min.Y+32, content.Max.X, content.Min.Y+48)
-	frac := 0.3 + 0.15*math.Sin(float64(time.Now().UnixMilli()%1600)/1600*2*math.Pi)
-	if p.Percent >= 0 {
-		frac = float64(p.Percent) / 100
-	}
-	drawProgressBar(dst, bar, max(0.02, frac))
-	DrawText(dst, "Do not power off the device.", float64(content.Min.X), float64(content.Min.Y+62),
-		TextOptions{Size: textSmall, Color: theme.textMuted})
 }
 
 // footerHints returns the contextual key hints for the current page.

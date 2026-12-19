@@ -54,12 +54,21 @@ wake key, `0029` sunxi-mmc eMMC data0 clock, `0030` keep the second SD card
 powered, `0031` sun4i-usb disable enabled clock, `0032` sun4i display-pipeline
 suspend gating, `0033` pinctrl release LCD0 pads, `0034` ASoC sun4i codec suspend,
 `0035` H616 CPU PLL notifier, `0036` H616 PLL output gating, `0037` H616 GPU PLL
-notifier, `0038` H616 480 MHz suspend OPP.
+notifier, `0038` H616 480 MHz suspend OPP, `0039` sunxi_v2 AHUB.
+
+`0039` imports Rocknix `0203` (the out-of-tree sunxi_v2 SoC driver) verbatim.
+It was originally omitted as "disabled upstream", but `0023` enables the H616
+audio-hub DT nodes unconditionally, and without this driver nothing binds them:
+`soc:ahub1_plat`, `soc:ahub1_mach_hdmi` and `5097000.ahub_dam_plat` stay
+unbound, no HDMI sound card registers, and `/proc/asound/cards` lists only the
+codec. HDMI then has no sink and the launcher falls back to the speakers.
+Re-enabling the driver is what makes HDMI audio work; the DT has been waiting
+for it since `0023`.
 
 ### H700 — omitted (Rocknix-specific or opt-in)
 
 `0140` Rocknix joypad driver, `0144` RG35XX-H joypad DTS, `0150` force feedback,
-`0154` rocknix-dt-id, `0203` sunxi_v2 AHUB (disabled upstream).
+`0154` rocknix-dt-id.
 
 ### RK3566 — imported
 
