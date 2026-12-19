@@ -77,28 +77,6 @@ func probeCards() []Card {
 	return cards
 }
 
-func probeWiFi() bool {
-	entries, err := os.ReadDir("/sys/class/net")
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		dir := filepath.Join("/sys/class/net", e.Name())
-		if _, err := os.Stat(filepath.Join(dir, "wireless")); err != nil {
-			continue
-		}
-		if oper, err := readTrimmed(filepath.Join(dir, "operstate")); err == nil && oper == "up" {
-			return true
-		}
-	}
-	return false
-}
-
-func probeBluetooth() bool {
-	matches, _ := filepath.Glob("/sys/class/bluetooth/hci*")
-	return len(matches) > 0
-}
-
 // hasGamepad reads the capability bitmap, which sysfs prints high word first, so
 // each word is indexed from the end to recover its bit base.
 func hasGamepad(path string) bool {
