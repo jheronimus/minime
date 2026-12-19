@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/jheronimus/minime/launcher/game"
-	"github.com/jheronimus/minime/launcher/platformtest"
+	"github.com/jheronimus/minime/launcher/platform/platformtest"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )

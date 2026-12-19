@@ -10,7 +10,7 @@ import (
 
 	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/platformtest"
+	"github.com/jheronimus/minime/launcher/platform/platformtest"
 )
 
 func TestOSKCoversAllPrintableASCII(t *testing.T) {
