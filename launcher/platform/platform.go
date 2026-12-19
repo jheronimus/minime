@@ -20,8 +20,6 @@ type Presence struct {
 	BluetoothAudio bool
 	Pads           []Pad
 	Cards          []Card
-	WiFi           bool
-	Bluetooth      bool
 }
 
 type Pad struct {
@@ -61,9 +59,6 @@ func changed(a, b Presence) bool {
 	if a.HDMI != b.HDMI || a.Jack != b.Jack || a.BluetoothAudio != b.BluetoothAudio {
 		return true
 	}
-	if a.WiFi != b.WiFi || a.Bluetooth != b.Bluetooth {
-		return true
-	}
 	return !samePads(a.Pads, b.Pads) || !sameCards(a.Cards, b.Cards)
 }
 
@@ -74,8 +69,6 @@ func probe() Presence {
 		BluetoothAudio: probeBluetoothAudio(),
 		Pads:           probePads(),
 		Cards:          probeCards(),
-		WiFi:           probeWiFi(),
-		Bluetooth:      probeBluetooth(),
 	}
 }
 
