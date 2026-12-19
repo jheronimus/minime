@@ -29,7 +29,7 @@ type Browser struct {
 
 	mu       sync.RWMutex
 	roots    []string // mirrors lib roots; tests set it directly
-	games    []game.GameEntry
+	games    []game.Game
 	gamesGen uint64 // bumped on every games assignment; itemsGen is the generation shelf.items was built from
 	itemsGen uint64
 	shelf    MenuList        // the library: ListGrid on TV, ListCarousel handheld
@@ -239,15 +239,17 @@ func (b *Browser) SetStatus(msg string) {
 	b.Invalidate()
 }
 
-// Update processes navigation input and returns a game.LaunchRequest if a game is chosen. pressed is this frame's edge-detected buttons from the app's input arbiter.
-func (b *Browser) Update(pressed uint32) *game.LaunchRequest {
+// Update processes navigation input and returns the chosen game, annotated for
+// launch, if one is chosen. pressed is this frame's edge-detected buttons from
+// the app's input arbiter.
+func (b *Browser) Update(pressed uint32) *game.Game {
 	b.dispatch.Drain()
 	b.refreshGames()
 	return b.update(pressed)
 }
 
 // update routes one input poll through the open overlays and the list itself.
-func (b *Browser) update(pressed uint32) *game.LaunchRequest {
+func (b *Browser) update(pressed uint32) *game.Game {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -294,24 +296,25 @@ func (b *Browser) update(pressed uint32) *game.LaunchRequest {
 }
 
 // beginLaunch resolves the game's version before handing it to withPrompt.
-func (b *Browser) beginLaunch(g game.GameEntry) *game.LaunchRequest {
-	return b.withPrompt(b.launchOrPick(g))
-}
-
-// withPrompt shows the resume prompt when the game already has savestates, so progress is never resumed or restarted by accident. It returns the request only when launching can proceed directly.
-func (b *Browser) withPrompt(req *game.LaunchRequest) *game.LaunchRequest {
-	if req == nil {
+func (b *Browser) beginLaunch(g game.Game) *game.Game {
+	launch := b.launchOrPick(g)
+	if launch == nil {
 		return nil
 	}
-	if p := newLaunchPrompt(req, game.SaveDirFor(req)); p != nil {
+	return b.withPrompt(*launch)
+}
+
+// withPrompt shows the resume prompt when the game already has savestates, so progress is never resumed or restarted by accident. It returns the game only when launching can proceed directly.
+func (b *Browser) withPrompt(g game.Game) *game.Game {
+	if p := newLaunchPrompt(g); p != nil {
 		b.prompt = p
 		return nil
 	}
-	return req
+	return &g
 }
 
-// updatePrompt resolves the Resume / Start Over chooser and returns the request with its savestate slot set when the player confirms. pressed is edge-only: the arbiter gives Dialog owners no auto-repeat.
-func (b *Browser) updatePrompt(pressed uint32) *game.LaunchRequest {
+// updatePrompt resolves the Resume / Start Over chooser and returns the game with its savestate slot set when the player confirms. pressed is edge-only: the arbiter gives Dialog owners no auto-repeat.
+func (b *Browser) updatePrompt(pressed uint32) *game.Game {
 	p := b.prompt
 	switch p.dlg.Update(pressed) {
 	case DialogMoved:
@@ -323,49 +326,40 @@ func (b *Browser) updatePrompt(pressed uint32) *game.LaunchRequest {
 		b.sfx.PlayEnter()
 		b.prompt = nil
 		if p.dlg.sel == 0 {
-			p.req.Slot = p.slot
+			p.game.Slot = p.slot
 		}
-		return p.req
+		return &p.game
 	}
 	return nil
 }
 
 // launchOrPick resolves the version to launch: the one remembered in the game's library record, else the game's original (first detected) version.
-func (b *Browser) launchOrPick(g game.GameEntry) *game.LaunchRequest {
+func (b *Browser) launchOrPick(g game.Game) *game.Game {
+	rom := g.Versions[0].Path
 	if len(g.Versions) > 1 {
 		if saved := game.LibraryRecord(g.RomsDir(), g.System, g.Title).Version; saved != "" {
 			for _, v := range g.Versions {
 				if v.RelPath == saved {
-					return b.buildLaunch(g.System, v.Path, g.Root, g.Title)
+					rom = v.Path
+					break
 				}
 			}
 		}
 	}
-	return b.buildLaunch(g.System, g.Versions[0].Path, g.Root, g.Title)
-}
-
-// openGameOptions opens the per-game library entry editor for g.
-func (b *Browser) openGameOptions(g game.GameEntry) {
-	b.sfx.PlayEnter()
-	b.edit = newGameEdit(g, b.scraper)
-}
-
-// buildLaunch resolves the launch core before handing the request out.
-func (b *Browser) buildLaunch(system, romPath, root, title string) *game.LaunchRequest {
-	corePath, err := b.coreFor(filepath.Join(root, "roms"), system, title)
+	corePath, err := b.coreFor(g.RomsDir(), g.System, g.Title)
 	if err != nil {
 		b.status = err.Error()
 		return nil
 	}
 	b.status = ""
-	return &game.LaunchRequest{
-		CorePath: corePath,
-		ROMPath:  romPath,
-		System:   system,
-		Root:     root,
-		Title:    title,
-		Slot:     -1,
-	}
+	launch := g.Launch(corePath, rom, -1)
+	return &launch
+}
+
+// openGameOptions opens the per-game library entry editor for g.
+func (b *Browser) openGameOptions(g game.Game) {
+	b.sfx.PlayEnter()
+	b.edit = newGameEdit(g, b.scraper)
 }
 
 // coreFor resolves a game's launch core: the one remembered in its library record when still installed, else the system default.
@@ -401,7 +395,7 @@ func (b *Browser) rescan() {
 }
 
 // artFor returns the artwork slot for the options flow's header thumbnail.
-func (b *Browser) artFor(g game.GameEntry) *game.ArtSlot {
+func (b *Browser) artFor(g game.Game) *game.ArtSlot {
 	if b.lib == nil {
 		return nil
 	}
@@ -506,7 +500,7 @@ const (
 
 // artMedia builds the Media for one game card: the scraped art and logo once
 // decoded, empty until then.
-func artMedia(g game.GameEntry, slot *game.ArtSlot) Media {
+func artMedia(g game.Game, slot *game.ArtSlot) Media {
 	if slot != nil && slot.Ready() {
 		return Media{Image: slot.Image(), Logo: slot.Logo()}
 	}
@@ -587,7 +581,7 @@ func cardSize(kind MenuKind, w, h int) (int, int) {
 
 // ensureArt returns the artwork slot for a game through the library's decode
 // cache; nil when no library is attached (tests).
-func (b *Browser) ensureArt(g game.GameEntry, near map[string]bool, thumbW, thumbH int) *game.ArtSlot {
+func (b *Browser) ensureArt(g game.Game, near map[string]bool, thumbW, thumbH int) *game.ArtSlot {
 	if b.lib == nil {
 		return nil
 	}
@@ -628,9 +622,9 @@ const (
 // Ebiten loop goroutine; scraper calls run on goroutines that post results
 // through Browser.dispatch.post.
 type gameEdit struct {
-	game    game.GameEntry
-	rec     game.LibraryGame // the library entry this flow edits
-	cores   []string         // cores installed for the game's system
+	game    game.Game // the scanned game this flow edits
+	rec     game.Game // its library record
+	cores   []string  // cores installed for the game's system
 	romsDir string
 	scraper *game.Scraper
 
@@ -654,7 +648,7 @@ type gameEdit struct {
 }
 
 // newGameEdit opens the editor for g.
-func newGameEdit(g game.GameEntry, scraper *game.Scraper) *gameEdit {
+func newGameEdit(g game.Game, scraper *game.Scraper) *gameEdit {
 	ge := &gameEdit{
 		game:      g,
 		rec:       game.LibraryRecord(g.RomsDir(), g.System, g.Title),

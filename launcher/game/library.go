@@ -36,10 +36,35 @@ const (
 	ScrapeStatusUnmatched ScrapeStatus = "unmatched"
 )
 
-// LibraryGame is the persistent state for one game on one card. The browser
-// resolves its launch from it, the scraper tracks its art through it, and the
-// game options menu is its editor.
-type LibraryGame struct {
+// Save is one savestate of a game. Slot is its identity: the number names the
+// files (saves/<title>/st<N>), so a save list never carries a position that
+// disagrees with its slot.
+type Save struct {
+	Slot      int
+	Thumbnail string    // .png beside the state; "" when the capture failed
+	ModTime   time.Time // when the state was written; the view formats the age
+}
+
+// Game is one game on one card: the ROM versions the scan found, the saves on
+// that card, and the record of what we know and chose about it. The scanner
+// produces it, the library lists it, the launch flow fills ROM, CorePath and
+// Slot, the session runs it, and the scraper writes art named after it. Only
+// the record half is persisted; everything rebuilt from the card is json:"-".
+type Game struct {
+	// Root is the card the game lives on: saves, art and version choices
+	// resolve against it, so they follow the ROM when the library is spread
+	// over two cards.
+	Root     string `json:"-"`
+	Versions []struct {
+		Label   string // display label, the filename without extension
+		Path    string // full path
+		RelPath string // path relative to roms/<system>
+	} `json:"-"`
+	Saves    []Save `json:"-"` // the card's savestates, lowest slot first
+	ROM      string `json:"-"` // the version being launched
+	CorePath string `json:"-"` // the core binary the launch resolved
+	Slot     int    `json:"-"` // savestate to resume; -1 starts cold
+
 	System       string       `json:"system"`
 	Title        string       `json:"title"`
 	Version      string       `json:"version,omitempty"` // chosen ROM, relative to roms/<system>
@@ -51,8 +76,60 @@ type LibraryGame struct {
 	CoreOptions map[string]map[string]string `json:"core_options,omitempty"`
 }
 
+// addVersion appends one ROM file to the game.
+func (g *Game) addVersion(label, path, rel string) {
+	g.Versions = append(g.Versions, struct{ Label, Path, RelPath string }{label, path, rel})
+}
+
+// Launch annotates g with the resolved core, the ROM to run and the savestate
+// slot to resume, and returns it as the launch request.
+func (g Game) Launch(corePath, rom string, slot int) Game {
+	g.CorePath, g.ROM, g.Slot = corePath, rom, slot
+	return g
+}
+
+// Save returns the game's savestate in the given slot, false when the slot is
+// empty.
+func (g Game) Save(slot int) (Save, bool) {
+	for _, save := range g.Saves {
+		if save.Slot == slot {
+			return save, true
+		}
+	}
+	return Save{}, false
+}
+
+// NewestSave returns the most recently written save, nil when the game has
+// none.
+func (g Game) NewestSave() *Save {
+	var newest *Save
+	for i := range g.Saves {
+		if newest == nil || g.Saves[i].ModTime.After(newest.ModTime) {
+			newest = &g.Saves[i]
+		}
+	}
+	return newest
+}
+
+// RomsDir is the ROM root of the card the game lives on, whose library.json
+// holds the game-scoped core settings.
+func (g Game) RomsDir() string { return g.cardDir("roms") }
+
+// SaveDir holds this game's savestates and screenshots.
+func (g Game) SaveDir() string { return g.cardDir("saves") }
+
+// cardDir returns name inside the card the game lives on, or inside the
+// working directory when there is no per-card root.
+func (g Game) cardDir(name string) string {
+	if g.Root != "" {
+		return filepath.Join(g.Root, name)
+	}
+	dir, _ := filepath.Abs(name)
+	return dir
+}
+
 // clone returns a copy whose CoreOptions maps are independent of g's. The library compares records before and after an edit to skip no-op writes, and a shallow copy would share the nested maps being mutated.
-func (g LibraryGame) clone() LibraryGame {
+func (g Game) clone() Game {
 	c := g
 	if g.CoreOptions != nil {
 		c.CoreOptions = make(map[string]map[string]string, len(g.CoreOptions))
@@ -63,8 +140,8 @@ func (g LibraryGame) clone() LibraryGame {
 	return c
 }
 
-// libraryGameEqual reports whether two records carry the same data. LibraryGame is no longer comparable because CoreOptions holds maps.
-func libraryGameEqual(a, b LibraryGame) bool {
+// gameEqual reports whether two records carry the same data. Game is not comparable because CoreOptions holds maps.
+func gameEqual(a, b Game) bool {
 	return a.System == b.System &&
 		a.Title == b.Title &&
 		a.Version == b.Version &&
@@ -73,10 +150,28 @@ func libraryGameEqual(a, b LibraryGame) bool {
 		maps.EqualFunc(a.CoreOptions, b.CoreOptions, maps.Equal)
 }
 
-// Library is one card's game library, stored as library.json beside the ROM
-// folders.
+// restore copies the persisted half of record onto g, leaving the scan half.
+func (g *Game) restore(record Game) {
+	g.Version, g.Core, g.ScrapeStatus, g.CoreOptions = record.Version, record.Core, record.ScrapeStatus, record.CoreOptions
+}
+
+// Library is one card's game library: the card it belongs to and the games
+// scanned from it. It is stored as library.json beside the ROM folders, and
+// only the games' persisted halves reach the file.
 type Library struct {
-	Games []LibraryGame `json:"games"`
+	Card  platform.Card `json:"-"`
+	Games []Game        `json:"games"`
+}
+
+// Game finds a game by system and case-insensitive title.
+func (l *Library) Game(system, title string) (*Game, bool) {
+	key := libraryGameKey(system, title)
+	for i := range l.Games {
+		if libraryGameKey(l.Games[i].System, l.Games[i].Title) == key {
+			return &l.Games[i], true
+		}
+	}
+	return nil, false
 }
 
 // libraryMu serializes every load-modify-save cycle on any library file: the
@@ -93,17 +188,6 @@ func libraryGameKey(system, title string) string {
 	return system + "\x00" + strings.ToLower(title)
 }
 
-// game finds one record by system and case-insensitive title.
-func (l Library) game(system, title string) (LibraryGame, bool) {
-	key := libraryGameKey(system, title)
-	for _, g := range l.Games {
-		if libraryGameKey(g.System, g.Title) == key {
-			return g, true
-		}
-	}
-	return LibraryGame{}, false
-}
-
 // loadLibrary reads a card's library file fresh, so edits made while the card was away are never clobbered. A missing file is an empty library.
 func loadLibrary(romsDir string) (Library, error) {
 	libraryMu.Lock()
@@ -112,9 +196,10 @@ func loadLibrary(romsDir string) (Library, error) {
 }
 
 func loadLibraryLocked(romsDir string) (Library, error) {
+	card := platform.Card{Root: filepath.Dir(filepath.Clean(romsDir))}
 	raw, err := os.ReadFile(libraryPath(romsDir))
 	if os.IsNotExist(err) {
-		return Library{}, nil
+		return Library{Card: card}, nil
 	}
 	if err != nil {
 		return Library{}, fmt.Errorf("read game library %s: %w", libraryPath(romsDir), err)
@@ -123,6 +208,7 @@ func loadLibraryLocked(romsDir string) (Library, error) {
 	if err := json.Unmarshal(raw, &lib); err != nil {
 		return Library{}, fmt.Errorf("decode game library %s: %w", libraryPath(romsDir), err)
 	}
+	lib.Card = card
 	return lib, nil
 }
 
@@ -144,19 +230,19 @@ func saveLibraryLocked(romsDir string, lib Library) error {
 }
 
 // LibraryRecord returns a game's persisted state. Missing records are pending.
-func LibraryRecord(romsDir, system, title string) LibraryGame {
+func LibraryRecord(romsDir, system, title string) Game {
 	lib, err := loadLibrary(romsDir)
 	if err != nil {
-		return LibraryGame{System: system, Title: title, ScrapeStatus: ScrapeStatusPending}
+		return Game{System: system, Title: title, ScrapeStatus: ScrapeStatusPending}
 	}
-	if record, ok := lib.game(system, title); ok {
-		return record
+	if record, ok := lib.Game(system, title); ok {
+		return *record
 	}
-	return LibraryGame{System: system, Title: title, ScrapeStatus: ScrapeStatusPending}
+	return Game{System: system, Title: title, ScrapeStatus: ScrapeStatusPending}
 }
 
 // libraryUpdate loads the file, applies fn to the game's record and saves it back. A no-op edit skips the write.
-func libraryUpdate(romsDir, system, title string, fn func(*LibraryGame)) error {
+func libraryUpdate(romsDir, system, title string, fn func(*Game)) error {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
 
@@ -165,18 +251,18 @@ func libraryUpdate(romsDir, system, title string, fn func(*LibraryGame)) error {
 		return err
 	}
 	key := libraryGameKey(system, title)
-	idx := slices.IndexFunc(lib.Games, func(g LibraryGame) bool {
+	idx := slices.IndexFunc(lib.Games, func(g Game) bool {
 		return libraryGameKey(g.System, g.Title) == key
 	})
-	var record LibraryGame
+	var record Game
 	if idx >= 0 {
 		record = lib.Games[idx]
 	} else {
-		record = LibraryGame{System: system, Title: title, ScrapeStatus: ScrapeStatusPending}
+		record = Game{System: system, Title: title, ScrapeStatus: ScrapeStatusPending}
 	}
 	before := record.clone()
 	fn(&record)
-	if libraryGameEqual(record, before) {
+	if gameEqual(record, before) {
 		return nil
 	}
 	if idx >= 0 {
@@ -189,14 +275,14 @@ func libraryUpdate(romsDir, system, title string, fn func(*LibraryGame)) error {
 
 // LibrarySetVersion remembers the ROM selected for a game, relative to its system directory.
 func LibrarySetVersion(romsDir, system, title, version string) error {
-	return libraryUpdate(romsDir, system, title, func(record *LibraryGame) {
+	return libraryUpdate(romsDir, system, title, func(record *Game) {
 		record.Version = version
 	})
 }
 
 // LibrarySetCore remembers the libretro core a game launches with.
 func LibrarySetCore(romsDir, system, title, core string) error {
-	return libraryUpdate(romsDir, system, title, func(record *LibraryGame) {
+	return libraryUpdate(romsDir, system, title, func(record *Game) {
 		record.Core = core
 	})
 }
@@ -208,7 +294,7 @@ func librarySetScrapeStatus(romsDir, system, title string, status ScrapeStatus) 
 	default:
 		return fmt.Errorf("invalid scrape status %q", status)
 	}
-	return libraryUpdate(romsDir, system, title, func(record *LibraryGame) {
+	return libraryUpdate(romsDir, system, title, func(record *Game) {
 		record.ScrapeStatus = status
 	})
 }
@@ -223,7 +309,7 @@ func LibraryRemove(romsDir, system, title string) error {
 		return err
 	}
 	key := libraryGameKey(system, title)
-	games := slices.DeleteFunc(slices.Clone(lib.Games), func(g LibraryGame) bool {
+	games := slices.DeleteFunc(slices.Clone(lib.Games), func(g Game) bool {
 		return libraryGameKey(g.System, g.Title) == key
 	})
 	if len(games) == len(lib.Games) {
@@ -234,7 +320,7 @@ func LibraryRemove(romsDir, system, title string) error {
 }
 
 // libraryReconcile makes the card's library contain exactly the games currently found on it, preserving per-game state and dropping versions that no longer exist. settings lets the removed-game cleanup clear the persisted last-game focus.
-func libraryReconcile(romsDir string, games []GameEntry, settings *platform.SettingsStore) error {
+func libraryReconcile(romsDir string, games []Game, settings *platform.SettingsStore) error {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
 
@@ -242,43 +328,39 @@ func libraryReconcile(romsDir string, games []GameEntry, settings *platform.Sett
 	if err != nil {
 		return err
 	}
-	byKey := make(map[string]LibraryGame, len(lib.Games))
+	byKey := make(map[string]Game, len(lib.Games))
 	for _, game := range lib.Games {
 		byKey[libraryGameKey(game.System, game.Title)] = game
 	}
 
-	current := make([]LibraryGame, 0, len(games))
+	current := make([]Game, 0, len(games))
 	for _, game := range games {
-		record, ok := byKey[libraryGameKey(game.System, game.Title)]
-		if !ok {
-			record = LibraryGame{ScrapeStatus: ScrapeStatusPending}
-		} else {
+		if record, ok := byKey[libraryGameKey(game.System, game.Title)]; ok {
+			game.restore(record)
 			delete(byKey, libraryGameKey(game.System, game.Title))
 		}
-		record.System = game.System
-		record.Title = game.Title
-		if record.ScrapeStatus == "" {
-			record.ScrapeStatus = ScrapeStatusPending
+		if game.ScrapeStatus == "" {
+			game.ScrapeStatus = ScrapeStatusPending
 		}
-		if record.Version != "" && !slices.ContainsFunc(game.Versions, func(version GameVersion) bool {
-			return version.RelPath == record.Version
+		if game.Version != "" && !slices.ContainsFunc(game.Versions, func(version struct{ Label, Path, RelPath string }) bool {
+			return version.RelPath == game.Version
 		}) {
-			record.Version = ""
+			game.Version = ""
 		}
-		current = append(current, record)
+		current = append(current, game)
 	}
 	// Records left over in byKey are games deleted from the card: drop their
 	// entries and the scraped art they left behind.
 	for _, record := range byKey {
 		RemoveGameMedia(settings, romsDir, record.System, record.Title)
 	}
-	slices.SortFunc(current, func(a, b LibraryGame) int {
+	slices.SortFunc(current, func(a, b Game) int {
 		if c := strings.Compare(a.System, b.System); c != 0 {
 			return c
 		}
 		return strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title))
 	})
-	if slices.EqualFunc(lib.Games, current, libraryGameEqual) {
+	if slices.EqualFunc(lib.Games, current, gameEqual) {
 		return nil
 	}
 	lib.Games = current
@@ -296,7 +378,7 @@ func libraryReconcile(romsDir string, games []GameEntry, settings *platform.Sett
 type GameLibrary struct {
 	mu      sync.RWMutex
 	roots   []string
-	games   []GameEntry
+	games   []Game
 	scraper *Scraper
 	// settings lets reconcile clear the persisted last-game focus when its
 	// game disappears from the card.
@@ -414,7 +496,7 @@ func (l *GameLibrary) Close() error {
 }
 
 // Games returns a snapshot of the scanned library.
-func (l *GameLibrary) Games() []GameEntry {
+func (l *GameLibrary) Games() []Game {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return slices.Clone(l.games)
@@ -521,7 +603,7 @@ func (l *GameLibrary) Rescan() {
 	}
 	var libraryErr error
 	for _, root := range roots {
-		var onCard []GameEntry
+		var onCard []Game
 		for _, g := range games {
 			if g.RomsDir() == root {
 				onCard = append(onCard, g)
@@ -531,6 +613,9 @@ func (l *GameLibrary) Rescan() {
 			libraryErr = err
 			break
 		}
+	}
+	for i := range games {
+		games[i].Saves = FindSavestates(games[i].SaveDir(), GameTitle(games[i].Versions[0].Path))
 	}
 	l.games = games
 	scraper := l.scraper
@@ -548,11 +633,11 @@ func (l *GameLibrary) Rescan() {
 // thumbW/thumbH is the card box the background draws into, which sizes the
 // thumbnail cache entry (0,0 decodes the original, e.g. preview panes).
 // ArtKey identifies a game in the artwork cache, per card.
-func ArtKey(g GameEntry) string {
+func ArtKey(g Game) string {
 	return g.Root + "\x00" + g.System + "\x00" + g.Title
 }
 
-func (l *GameLibrary) ArtFor(g GameEntry, near map[string]bool, thumbW, thumbH int) *ArtSlot {
+func (l *GameLibrary) ArtFor(g Game, near map[string]bool, thumbW, thumbH int) *ArtSlot {
 	key := ArtKey(g)
 	l.artMu.Lock()
 	slot := l.art[key]
@@ -760,62 +845,6 @@ var ValidROMExts = map[string]bool{
 var discTagRe = regexp.MustCompile(`(?i)\s*[\(\[]dis[ck]\s*\d+[\)\]]`)
 var cueFileRe = regexp.MustCompile(`(?i)^\s*FILE\s+"([^"]+)"`)
 
-// GameVersion represents a single ROM/playlist file for a game.
-type GameVersion struct {
-	Label   string // Display label (filename without extension)
-	Path    string // Full path relative to working dir
-	RelPath string // Path relative to roms/<system>
-}
-
-// GameEntry represents a collapsed game in the browser list. Root is the card
-// the game lives on: saves, art and version choices resolve against it, so
-// they follow the ROM when the library is spread over two cards.
-type GameEntry struct {
-	Title    string
-	System   string
-	Root     string
-	Versions []GameVersion
-}
-
-// RomsDir is the scanned ROM root the game came from.
-func (g GameEntry) RomsDir() string { return filepath.Join(g.Root, "roms") }
-
-// SaveDir holds this game's savestates and screenshots.
-func (g GameEntry) SaveDir() string { return filepath.Join(g.Root, "saves") }
-
-// LaunchRequest is emitted when the user selects a game to run. Root is the
-// card the ROM lives on; its saves and screenshots belong to that card. Title
-// is the clean display name from the browser, not the ROM filename. Slot is the
-// savestate to resume, or -1 to start fresh.
-type LaunchRequest struct {
-	CorePath string
-	ROMPath  string
-	System   string // roms/ folder name, used for bezel artwork
-	Root     string
-	Title    string
-	Slot     int
-}
-
-// cardDirFor returns name inside the card the request's ROM lives on, or
-// inside the working directory when there is no per-card root.
-func cardDirFor(req *LaunchRequest, name string) string {
-	if req != nil && req.Root != "" {
-		return filepath.Join(req.Root, name)
-	}
-	dir, _ := filepath.Abs(name)
-	return dir
-}
-
-// saveDirFor returns the savestate directory of the card the ROM lives on.
-func SaveDirFor(req *LaunchRequest) string {
-	return cardDirFor(req, "saves")
-}
-
-// romsDirFor returns the ROM root of the card the game lives on, whose library.json holds the game-scoped core settings.
-func RomsDirFor(req *LaunchRequest) string {
-	return cardDirFor(req, "roms")
-}
-
 // CoreDir is where the firmware installs libretro cores. Overridden by tests.
 var CoreDir = "/usr/lib/libretro"
 
@@ -866,8 +895,8 @@ func AvailableCores(system string) []string {
 }
 
 // ScanROMs scans one or more ROM roots and merges them into a single list. Each card is scanned separately: two copies of the same game stay two entries, because Minime libraries are small enough that a stray duplicate is a non-issue and silently hiding a file would be worse.
-func ScanROMs(romsDirs ...string) ([]GameEntry, error) {
-	var all []GameEntry
+func ScanROMs(romsDirs ...string) ([]Game, error) {
+	var all []Game
 	for _, dir := range romsDirs {
 		entries, err := scanROMsRoot(dir)
 		if err != nil {
@@ -875,7 +904,7 @@ func ScanROMs(romsDirs ...string) ([]GameEntry, error) {
 		}
 		all = append(all, entries...)
 	}
-	slices.SortFunc(all, func(a, b GameEntry) int {
+	slices.SortFunc(all, func(a, b Game) int {
 		if c := strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)); c != 0 {
 			return c
 		}
@@ -888,7 +917,7 @@ func ScanROMs(romsDirs ...string) ([]GameEntry, error) {
 }
 
 // scanROMsRoot walks roms/<system> folders, hides playlist-referenced images and dot-prefixed entries, collapses multi-disc/multi-version files, and sorts alphabetically.
-func scanROMsRoot(romsDir string) ([]GameEntry, error) {
+func scanROMsRoot(romsDir string) ([]Game, error) {
 	cardRoot := filepath.Dir(filepath.Clean(romsDir))
 	type groupKey struct {
 		system string
@@ -901,7 +930,7 @@ func scanROMsRoot(romsDir string) ([]GameEntry, error) {
 		ext     string
 	}
 
-	groups := make(map[groupKey]*GameEntry)
+	groups := make(map[groupKey]*Game)
 
 	for _, sys := range platform.Systems {
 		sysDir := filepath.Join(romsDir, sys)
@@ -967,7 +996,7 @@ func scanROMsRoot(romsDir string) ([]GameEntry, error) {
 			key := groupKey{system: sys, title: strings.ToLower(title)}
 			entry := groups[key]
 			if entry == nil {
-				entry = &GameEntry{
+				entry = &Game{
 					Title:  title,
 					System: sys,
 					Root:   cardRoot,
@@ -975,24 +1004,20 @@ func scanROMsRoot(romsDir string) ([]GameEntry, error) {
 				groups[key] = entry
 			}
 			label := strings.TrimSuffix(f.name, filepath.Ext(f.name))
-			entry.Versions = append(entry.Versions, GameVersion{
-				Label:   label,
-				Path:    f.path,
-				RelPath: f.relPath,
-			})
+			entry.addVersion(label, f.path, f.relPath)
 		}
 	}
 
-	entries := make([]GameEntry, 0, len(groups))
+	entries := make([]Game, 0, len(groups))
 	for _, entry := range groups {
 		entry.Versions = collapseMultiDisc(entry.Versions)
-		slices.SortFunc(entry.Versions, func(a, b GameVersion) int {
+		slices.SortFunc(entry.Versions, func(a, b struct{ Label, Path, RelPath string }) int {
 			return strings.Compare(strings.ToLower(a.Label), strings.ToLower(b.Label))
 		})
 		entries = append(entries, *entry)
 	}
 
-	slices.SortFunc(entries, func(a, b GameEntry) int {
+	slices.SortFunc(entries, func(a, b Game) int {
 		if c := strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)); c != 0 {
 			return c
 		}
@@ -1044,11 +1069,11 @@ func ParseBaseTitle(filename string) string {
 }
 
 // collapseMultiDisc groups (Disc N)/(Disk N) files of the same version into one entry (preferring .m3u or Disc 1) so multi-disc games don't trigger version picking.
-func collapseMultiDisc(versions []GameVersion) []GameVersion {
+func collapseMultiDisc(versions []struct{ Label, Path, RelPath string }) []struct{ Label, Path, RelPath string } {
 	if len(versions) <= 1 {
 		return versions
 	}
-	byVersion := make(map[string]GameVersion)
+	byVersion := make(map[string]struct{ Label, Path, RelPath string })
 	var order []string
 	for _, v := range versions {
 		norm := strings.ToLower(strings.TrimSpace(discTagRe.ReplaceAllString(v.Label, "")))
@@ -1067,7 +1092,7 @@ func collapseMultiDisc(versions []GameVersion) []GameVersion {
 			byVersion[norm] = v
 		}
 	}
-	out := make([]GameVersion, 0, len(order))
+	out := make([]struct{ Label, Path, RelPath string }, 0, len(order))
 	for _, k := range order {
 		out = append(out, byVersion[k])
 	}

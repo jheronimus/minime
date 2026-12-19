@@ -6,8 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 	"image"
 	"image/color"
 	"image/draw"
@@ -20,6 +18,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/pierrec/lz4/v4"
 	xdraw "golang.org/x/image/draw"
@@ -539,14 +540,6 @@ func xorInto(dst, a, b []byte) {
 
 // --- Savestate slots ---
 
-// SavestateSlot describes one savestate slot of a game.
-type SavestateSlot struct {
-	Slot         int
-	Exists       bool
-	HasThumbnail bool
-	ModTime      time.Time
-}
-
 const (
 	stateMagic      = "MNST"
 	stateVersion    = 1
@@ -581,20 +574,21 @@ func allDigits(s string) bool {
 	return true
 }
 
-// FindSavestates scans the game's save folder for its savestate slots. Slots are unlimited: the returned slice is indexed by slot number and extends to the highest slot found (empty when the game has no states). Files are matched by their exact "st<N>" name rather than globbed: titles routinely contain glob metacharacters, and a half-written "st2.tmp" must not count.
-func FindSavestates(saveDir, title string) []SavestateSlot {
+// FindSavestates scans the game's save folder for its savestates, lowest slot
+// first. Only occupied slots are returned, so a save's position carries no
+// meaning and a hole left by a delete is a gap in the list. Files are matched
+// by their exact "st<N>" name rather than globbed: titles routinely contain
+// glob metacharacters, and a half-written "st2.tmp" must not count.
+func FindSavestates(saveDir, title string) []Save {
 	entries, err := os.ReadDir(gameSaveDir(saveDir, title))
 	if err != nil {
 		return nil
 	}
 	type found struct {
-		exists  bool
 		thumb   bool
 		modTime time.Time
 	}
 	bySlot := make(map[int]found)
-	highest := -1
-	const prefix = "st"
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -602,10 +596,10 @@ func FindSavestates(saveDir, title string) []SavestateSlot {
 		name := e.Name()
 		isThumb := strings.HasSuffix(name, ".png")
 		num := strings.TrimSuffix(name, ".png")
-		if !strings.HasPrefix(num, prefix) {
+		if !strings.HasPrefix(num, "st") {
 			continue
 		}
-		num = num[len(prefix):]
+		num = num[len("st"):]
 		if !allDigits(num) {
 			continue
 		}
@@ -621,69 +615,61 @@ func FindSavestates(saveDir, title string) []SavestateSlot {
 		if isThumb {
 			entry.thumb = true
 		} else {
-			entry.exists = true
 			entry.modTime = info.ModTime()
 		}
 		bySlot[slot] = entry
-		if slot > highest {
-			highest = slot
+	}
+	saves := make([]Save, 0, len(bySlot))
+	for slot, entry := range bySlot {
+		save := Save{Slot: slot, ModTime: entry.modTime}
+		if entry.thumb {
+			save.Thumbnail = thumbnailPath(saveDir, title, slot)
 		}
+		saves = append(saves, save)
 	}
-	if highest < 0 {
-		return nil
-	}
-	slots := make([]SavestateSlot, highest+1)
-	for i := range slots {
-		slots[i].Slot = i
-		if entry, ok := bySlot[i]; ok {
-			slots[i].Exists = entry.exists
-			slots[i].HasThumbnail = entry.thumb
-			slots[i].ModTime = entry.modTime
-		}
-	}
-	return slots
+	slices.SortFunc(saves, func(a, b Save) int { return a.Slot - b.Slot })
+	return saves
 }
 
-// nextEmptySlot returns the first empty slot after the given slot, wrapping at the end. When every slot is occupied it returns the slot after 'after' — the rotation target. 'after' may be -1 for "before the first slot". nextEmptySlot returns the first free slot after the given one. When every slot up to the current end is occupied it returns len(slots), extending the unlimited slot list by one.
-func NextEmptySlot(slots []SavestateSlot, after int) int {
-	for slot := after + 1; slot < len(slots); slot++ {
-		if !slots[slot].Exists {
-			return slot
+// NextEmptySlot returns the first slot after the given one that no save
+// occupies, extending the unlimited slot list by one when the tail is full.
+// 'after' may be -1 for "before the first slot".
+func NextEmptySlot(saves []Save, after int) int {
+	next := max(after+1, 0)
+	for _, save := range saves {
+		if save.Slot == next {
+			next++
 		}
 	}
-	return max(after+1, len(slots))
+	return next
 }
 
-// previousStateSlot picks the preview after deleting the given slot: the nearest preceding state, else the newest survivor, or -1 when none are left.
-func PreviousStateSlot(slots []SavestateSlot, deleted int) int {
-	for i := min(deleted-1, len(slots)-1); i >= 0; i-- {
-		if slots[i].Exists {
-			return i
+// PreviousSlot picks the slot to show after deleting one: the nearest lower
+// slot still present, else the newest survivor, or -1 when none are left.
+func PreviousSlot(saves []Save, deleted int) int {
+	prev := -1
+	for _, save := range saves {
+		if save.Slot < deleted && save.Slot > prev {
+			prev = save.Slot
 		}
 	}
-	if newest := NewestSavestate(slots); newest != nil {
-		return newest.Slot
+	if prev >= 0 {
+		return prev
 	}
-	return -1
-}
-
-// newestSavestate returns the most recently written existing slot, or nil when the game has no savestates.
-func NewestSavestate(slots []SavestateSlot) *SavestateSlot {
-	var newest *SavestateSlot
-	for i := range slots {
-		s := &slots[i]
-		if !s.Exists {
-			continue
-		}
-		if newest == nil || s.ModTime.After(newest.ModTime) {
-			newest = s
+	var newest *Save
+	for i := range saves {
+		if newest == nil || saves[i].ModTime.After(newest.ModTime) {
+			newest = &saves[i]
 		}
 	}
-	return newest
+	if newest == nil {
+		return -1
+	}
+	return newest.Slot
 }
 
 // savestateThumbnailCandidates lists available game-version thumbnails, newest first, so cards can fall back past black or unreadable captures.
-func savestateThumbnailCandidates(g GameEntry) []string {
+func savestateThumbnailCandidates(g Game) []string {
 	type candidate struct {
 		path    string
 		modTime time.Time
@@ -694,17 +680,12 @@ func savestateThumbnailCandidates(g GameEntry) []string {
 		if version.Path == "" {
 			continue
 		}
-		title := GameTitle(version.Path)
-		for _, slot := range FindSavestates(g.SaveDir(), title) {
-			if !slot.Exists || !slot.HasThumbnail {
+		for _, save := range FindSavestates(g.SaveDir(), GameTitle(version.Path)) {
+			if save.Thumbnail == "" || seen[save.Thumbnail] {
 				continue
 			}
-			path := thumbnailPath(g.SaveDir(), title, slot.Slot)
-			if seen[path] {
-				continue
-			}
-			seen[path] = true
-			candidates = append(candidates, candidate{path: path, modTime: slot.ModTime})
+			seen[save.Thumbnail] = true
+			candidates = append(candidates, candidate{path: save.Thumbnail, modTime: save.ModTime})
 		}
 	}
 	slices.SortFunc(candidates, func(a, b candidate) int {
@@ -892,12 +873,12 @@ func NewFrameController(cfg FrameConfig) *FrameController {
 	}
 	// Start saving after the newest state on disk, so a fresh session adds
 	// states instead of overwriting one that already exists.
-	slots := fc.Slots()
+	saves := fc.Slots()
 	after := -1
-	if newest := NewestSavestate(slots); newest != nil {
+	if newest := newestSave(saves); newest != nil {
 		after = newest.Slot
 	}
-	fc.activeSlot = NextEmptySlot(slots, after)
+	fc.activeSlot = NextEmptySlot(saves, after)
 	return fc
 }
 
@@ -1095,10 +1076,13 @@ func (fc *FrameController) flushAudio() {
 
 // ActiveStateSlot returns the slot shortcut saves write to: the first empty slot after the last used one.
 func (fc *FrameController) ActiveStateSlot() int {
-	// After deleting the highest slots, clamp the shortcut target to the first
-	// free index so a save never leaves a gap behind the last used slot.
-	if n := len(fc.Slots()); fc.activeSlot > n {
-		return n
+	saves := fc.Slots()
+	// After deleting slots, the target may now be occupied or past the tail;
+	// move it to the first free slot so a save never overwrites a state.
+	for _, s := range saves {
+		if s.Slot == fc.activeSlot {
+			return NextEmptySlot(saves, fc.activeSlot)
+		}
 	}
 	return fc.activeSlot
 }
@@ -1113,7 +1097,7 @@ func (fc *FrameController) SetActiveStateSlot(slot int) {
 
 // NewestStateSlot returns the most recently written existing slot, or -1 when the game has no savestates. platform.Shortcut load restores it.
 func (fc *FrameController) NewestStateSlot() int {
-	if newest := NewestSavestate(fc.Slots()); newest != nil {
+	if newest := newestSave(fc.Slots()); newest != nil {
 		return newest.Slot
 	}
 	return -1
@@ -1210,12 +1194,9 @@ func (fc *FrameController) DeleteState(slot int) error {
 // state stays visible while the menu is open.
 func (fc *FrameController) CompactSlots() error {
 	next := 0
-	for _, slot := range FindSavestates(fc.saveDir, fc.title) {
-		if !slot.Exists {
-			continue
-		}
-		if slot.Slot != next {
-			if err := moveSavestate(fc.saveDir, fc.title, slot.Slot, next); err != nil {
+	for _, save := range FindSavestates(fc.saveDir, fc.title) {
+		if save.Slot != next {
+			if err := moveSavestate(fc.saveDir, fc.title, save.Slot, next); err != nil {
 				return err
 			}
 		}
@@ -1246,9 +1227,20 @@ func moveSavestate(saveDir, title string, from, to int) error {
 	return nil
 }
 
-// Slots reports the savestate slots of the running game.
-func (fc *FrameController) Slots() []SavestateSlot {
+// Slots reports the savestates of the running game.
+func (fc *FrameController) Slots() []Save {
 	return FindSavestates(fc.saveDir, fc.title)
+}
+
+// newestSave returns the most recently written save, nil when there are none.
+func newestSave(saves []Save) *Save {
+	var newest *Save
+	for i := range saves {
+		if newest == nil || saves[i].ModTime.After(newest.ModTime) {
+			newest = &saves[i]
+		}
+	}
+	return newest
 }
 
 // Thumbnail decodes a slot's thumbnail, if present.

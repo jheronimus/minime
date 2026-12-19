@@ -76,7 +76,7 @@ func (s *GameSession) Screenshot() (string, error) {
 	if frame.RGBA == nil {
 		return "", errors.New("no frame to capture")
 	}
-	dir := gameScreenshotDir(filepath.Dir(s.saveDir), s.title)
+	dir := gameScreenshotDir(filepath.Dir(s.game.SaveDir()), s.title)
 	path, err := NextScreenshotPath(dir)
 	if err != nil {
 		return "", err

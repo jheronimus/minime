@@ -73,9 +73,9 @@ type App struct {
 	// GBM backend has no runtime output switch, so the launcher re-executes
 	// itself and lets prepareDisplayOutput pick the new connector.
 	restartForDisplay bool
-	// currentLaunch is the request that started the running session, used to
-	// resume the game after that re-exec.
-	currentLaunch *game.LaunchRequest
+	// currentLaunch is the game that started the running session, used to
+	// resume it after that re-exec.
+	currentLaunch *game.Game
 
 	// Second-card handling: the slot is polled while the launcher is idle and
 	// any prompt waits until no game is running.
@@ -397,8 +397,8 @@ func (a *App) RestartForDisplay() bool { return a.restartForDisplay }
 // post-loop restart handoff.
 func (a *App) Session() *game.GameSession { return a.session }
 
-// CurrentLaunch returns the request that started the running session.
-func (a *App) CurrentLaunch() *game.LaunchRequest { return a.currentLaunch }
+// CurrentLaunch returns the game that started the running session.
+func (a *App) CurrentLaunch() *game.Game { return a.currentLaunch }
 
 func (a *App) Close() {
 	a.closeOnce.Do(a.close)
@@ -471,32 +471,21 @@ func (a *App) LaunchFromEnv() {
 			slot = n
 		}
 	}
-	a.launch(&game.LaunchRequest{
-		CorePath: corePath,
-		ROMPath:  rom,
-		System:   os.Getenv("MINIME_LAUNCH_SYSTEM"),
-		Title:    os.Getenv("MINIME_LAUNCH_TITLE"),
-		Slot:     slot,
-	})
+	launch := game.Game{System: os.Getenv("MINIME_LAUNCH_SYSTEM"), Title: os.Getenv("MINIME_LAUNCH_TITLE")}
+	a.launch(launch.Launch(corePath, rom, slot))
 	if a.session == nil {
 		os.Exit(1)
 	}
 }
 
-// launch creates the game session for req, resuming its savestate slot when one is set.
-func (a *App) launch(req *game.LaunchRequest) {
+// launch creates the game session for g, resuming its savestate slot when one is set.
+func (a *App) launch(g game.Game) {
 	// The data card's BIOS files are merged into the boot card's bios/ when the
 	// card mounts, so the cores keep one real system directory.
 	sysDir, _ := filepath.Abs("bios")
-	saveDir := game.SaveDirFor(req)
 	session, err := game.NewGameSession(game.SessionConfig{
-		CorePath:  req.CorePath,
-		ROMPath:   req.ROMPath,
-		Title:     req.Title,
-		System:    req.System,
+		Game:      g,
 		SystemDir: sysDir,
-		SaveDir:   saveDir,
-		RomsDir:   game.RomsDirFor(req),
 		Video:     a.video,
 		Input:     a.input,
 		Audio:     a.audio,
@@ -507,15 +496,15 @@ func (a *App) launch(req *game.LaunchRequest) {
 		a.browser.SetStatus(err.Error())
 		return
 	}
-	if req.Slot >= 0 {
-		if err := session.LoadState(req.Slot); err != nil {
-			fmt.Fprintf(os.Stderr, "resume slot %d failed: %v\n", req.Slot, err)
+	if g.Slot >= 0 {
+		if err := session.LoadState(g.Slot); err != nil {
+			fmt.Fprintf(os.Stderr, "resume slot %d failed: %v\n", g.Slot, err)
 			a.browser.SetStatus("Resume failed, starting over: " + err.Error())
 		} else {
-			fmt.Fprintf(os.Stderr, "resume slot %d ok\n", req.Slot)
+			fmt.Fprintf(os.Stderr, "resume slot %d ok\n", g.Slot)
 			// The display restart's temporary state has done its job.
 			if s := os.Getenv("MINIME_RESTART_SLOT"); s != "" {
-				if n, convErr := strconv.Atoi(s); convErr == nil && n == req.Slot {
+				if n, convErr := strconv.Atoi(s); convErr == nil && n == g.Slot {
 					_ = session.DeleteState(n)
 					_ = os.Unsetenv("MINIME_RESTART_SLOT")
 				}
@@ -523,8 +512,7 @@ func (a *App) launch(req *game.LaunchRequest) {
 		}
 	}
 	a.session = session
-	launch := *req
-	a.currentLaunch = &launch
+	a.currentLaunch = &g
 	a.menu.SetCoreOptions(session)
 	a.menu.SetSavestates(session)
 	a.menu.SetDiscs(session)
@@ -555,13 +543,13 @@ func (a *App) closeSession() {
 	_ = a.session.Close()
 	a.session = nil
 	// The quit game becomes the launcher's boot focus for next time.
-	if req := a.currentLaunch; req != nil && req.Title != "" {
-		root := req.Root
+	if last := a.currentLaunch; last != nil && last.Title != "" {
+		root := last.Root
 		if root == "" {
 			root = util.AppRoot()
 		}
-		last := platform.LastGame{Root: root, System: req.System, Title: req.Title}
-		if err := a.settings.Update(func(s *platform.Settings) { s.LastGame = &last }); err == nil && a.browser != nil {
+		focus := platform.LastGame{Root: root, System: last.System, Title: last.Title}
+		if err := a.settings.Update(func(s *platform.Settings) { s.LastGame = &focus }); err == nil && a.browser != nil {
 			a.browser.SetSettings(a.settings)
 		}
 	}
@@ -838,9 +826,8 @@ func (a *App) update() error {
 		return err
 	}
 
-	req := a.browser.Update(pressed)
-	if req != nil {
-		a.launch(req)
+	if g := a.browser.Update(pressed); g != nil {
+		a.launch(*g)
 	}
 	return nil
 }

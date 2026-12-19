@@ -421,27 +421,25 @@ func TestFindSavestates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	slots := FindSavestates(dir, title)
-	if len(slots) != 100 {
-		t.Fatalf("expected highest slot + 1 = 100 entries, got %d", len(slots))
+	saves := FindSavestates(dir, title)
+	// Only occupied slots are listed: 2, 5 and 99. A title with a literal "st"
+	// is not a slot, and neither is another game's folder.
+	want := []int{2, 5, 99}
+	if len(saves) != len(want) {
+		t.Fatalf("expected slots %v, got %+v", want, saves)
 	}
-	if !slots[99].Exists {
-		t.Errorf("slot 99: %+v", slots[99])
+	for i, slot := range want {
+		if saves[i].Slot != slot {
+			t.Fatalf("save %d = slot %d, want %d", i, saves[i].Slot, slot)
+		}
 	}
-	if !slots[2].Exists || slots[2].HasThumbnail {
-		t.Errorf("slot 2: %+v", slots[2])
+	if saves[0].Thumbnail != "" {
+		t.Errorf("slot 2 has no thumbnail, got %q", saves[0].Thumbnail)
 	}
-	if !slots[5].Exists || !slots[5].HasThumbnail {
-		t.Errorf("slot 5: %+v", slots[5])
-	}
-	if slots[0].Exists || slots[7].Exists {
-		t.Error("unexpected occupied slots")
+	if saves[1].Thumbnail != thumbnailPath(dir, title, 5) {
+		t.Errorf("slot 5 thumbnail = %q", saves[1].Thumbnail)
 	}
 
-	newest := NewestSavestate(slots)
-	if newest == nil {
-		t.Fatal("expected a newest slot")
-	}
 	// st5 was written last; keep the high-numbered slot older so it does not
 	// win the newest-state check.
 	old := time.Now().Add(-time.Minute)
@@ -450,8 +448,8 @@ func TestFindSavestates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	slots = FindSavestates(dir, title)
-	if newest := NewestSavestate(slots); newest == nil || newest.Slot != 5 {
+	saves = FindSavestates(dir, title)
+	if newest := newestSave(saves); newest == nil || newest.Slot != 5 {
 		t.Fatalf("expected newest slot 5, got %+v", newest)
 	}
 }
@@ -478,7 +476,7 @@ func TestCompactSlots(t *testing.T) {
 	if err := fc.DeleteState(2); err != nil {
 		t.Fatalf("DeleteState: %v", err)
 	}
-	if slots := FindSavestates(dir, title); !slots[3].Exists || slots[2].Exists {
+	if slots := FindSavestates(dir, title); len(slots) != 3 || slots[2].Slot != 3 {
 		t.Fatalf("expected the hole to stay while the menu is open: %+v", slots)
 	}
 
@@ -694,7 +692,7 @@ func TestUnmatchedScreenshotUsesNewestNonBlackSavestate(t *testing.T) {
 	root := t.TempDir()
 	saveDir := filepath.Join(root, "saves")
 	romPath := filepath.Join(root, "roms", "gb", "Adventure (USA).gb")
-	game := GameEntry{Root: root, System: "gb", Title: "Adventure", Versions: []GameVersion{{Path: romPath}}}
+	game := Game{Root: root, System: "gb", Title: "Adventure", Versions: []struct{ Label, Path, RelPath string }{{Path: romPath}}}
 	title := GameTitle(romPath)
 	oldState := stateFilePath(saveDir, title, 0)
 	newState := stateFilePath(saveDir, title, 1)
