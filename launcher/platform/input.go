@@ -157,10 +157,15 @@ func shortcutForPress(prev, btn uint32) (Shortcut, bool) {
 
 // Linux evdev constants.
 const (
-	evSyn                 = 0x00
-	evKey                 = 0x01
-	evSw                  = 0x05
-	synDropped            = 0x03
+	evSyn      = 0x00
+	evKey      = 0x01
+	evAbs      = 0x03
+	evSw       = 0x05
+	synDropped = 0x03
+	// Bluetooth HID pads describe the d-pad as a hat axis instead of four
+	// BTN_DPAD keys, so it arrives as an EV_ABS pair.
+	absHat0X              = 0x10
+	absHat0Y              = 0x11
 	keyMax                = 0x2ff // KEY_MAX: the highest key code of the bitset
 	keyPower              = 116
 	keyVolumeUp           = 115
@@ -193,6 +198,9 @@ type inputNode struct {
 	port     int
 
 	mask atomic.Uint32
+	// dpad holds the directions of an analog hat d-pad (EV_ABS), separate
+	// from mask because that one is only ever written by EV_KEY events.
+	dpad atomic.Uint32
 	// volChord marks the held volume keys whose press fired the brightness
 	// chord, so their repeats keep that action. Touched only by the node's
 	// own listener goroutine.
@@ -392,9 +400,39 @@ func (is *InputService) claimPortLocked(uniq string) int {
 	return len(is.published) - 1
 }
 
+// buttons returns every held button on the node, including an analog hat d-pad.
+func (n *inputNode) buttons() uint32 { return n.mask.Load() | n.dpad.Load() }
+
+// setHat applies one EV_ABS hat axis event to the node's d-pad directions and
+// returns the directions it newly pressed, so the caller can run its chord
+// matcher. A negative value is the low end of the axis, a positive one the high
+// end, and zero centres it, so a diagonal is just both events of one frame.
+func (n *inputNode) setHat(code uint16, value int32) uint32 {
+	neg, pos := uint32(DeviceIDJoypadLeft), uint32(DeviceIDJoypadRight)
+	if code == absHat0Y {
+		// Hat Y grows downward, while RetroPad Down is the positive direction.
+		neg, pos = uint32(DeviceIDJoypadUp), uint32(DeviceIDJoypadDown)
+	} else if code != absHat0X {
+		return 0
+	}
+	old := n.dpad.Load()
+	next := old
+	switch {
+	case value < 0:
+		next = old&^(1<<pos) | 1<<neg
+	case value > 0:
+		next = old&^(1<<neg) | 1<<pos
+	default:
+		next &^= 1<<neg | 1<<pos
+	}
+	n.dpad.Store(next)
+	return next &^ old
+}
+
 // dropNode forgets a node whose device disappeared and clears its port when it was that controller's last node.
 func (is *InputService) dropNode(n *inputNode) {
 	n.mask.Store(0)
+	n.dpad.Store(0)
 	is.mu.Lock()
 	if is.nodes[n.path] == n {
 		delete(is.nodes, n.path)
@@ -554,7 +592,7 @@ func (is *InputService) RawState() uint32 {
 	mask := is.fallback.mask.Load()
 	is.mu.Lock()
 	for _, n := range is.nodes {
-		mask |= n.mask.Load()
+		mask |= n.buttons()
 	}
 	is.mu.Unlock()
 	return mask
@@ -569,9 +607,9 @@ func (is *InputService) Publish() {
 	for _, n := range is.nodes {
 		if n.external {
 			hasExternal = true
-			ports[n.port] |= n.mask.Load()
+			ports[n.port] |= n.buttons()
 		} else {
-			internal |= n.mask.Load()
+			internal |= n.buttons()
 		}
 	}
 	is.mu.Unlock()
@@ -623,7 +661,7 @@ func (is *InputService) menuHeld() bool {
 	is.mu.Lock()
 	defer is.mu.Unlock()
 	for _, n := range is.nodes {
-		if n.mask.Load()&(1<<ActionMenu) != 0 {
+		if n.buttons()&(1<<ActionMenu) != 0 {
 			return true
 		}
 	}
@@ -762,6 +800,18 @@ func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 		}
 		return
 	}
+	if ev.Type == evAbs {
+		// A hat direction is a button press like any other: while Menu is
+		// held it completes a chord (Menu+direction steps save slots)
+		// instead of moving the cursor.
+		if pressed := n.setHat(ev.Code, ev.Value); pressed != 0 && is.menuHeld() {
+			is.menuChorded.Store(true)
+			if s, ok := shortcutForPress(n.buttons(), pressed); ok {
+				is.emit(s.Action)
+			}
+		}
+		return
+	}
 	if ev.Type == evSw {
 		if ev.Code == SwitchLid || ev.Code == SwitchHeadphoneInsert {
 			if fn := is.switchHandler(); fn != nil {
@@ -826,7 +876,7 @@ func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 		}
 	}
 
-	prev := n.mask.Load()
+	prev := n.buttons()
 	if ev.Value == 1 {
 		if btn == ActionMenu {
 			// A Menu press starts a fresh chord unless another shortcut key
@@ -927,8 +977,8 @@ var evdevBinds = map[uint16]uint32{
 // evdevBindsXbox is the external-pad table: positional RetroPad mapping for a
 // pad with SNES ABXY labels. Only the face buttons move — the physical X on an
 // Xbox-labelled pad is the left face button, which a positional RetroPad mapping
-// calls Y, and vice versa. BTN_MODE (the guide button) still opens the menu when
-// the pad has one, but Select+X is the guaranteed path.
+// calls Y, and vice versa. Both BTN_MODE (the guide button) and KEY_MENU open the
+// menu; pads that expose neither keep Select+X and Select+Start as their path.
 var evdevBindsXbox = func() map[uint16]uint32 {
 	binds := maps.Clone(evdevBinds)
 	for _, code := range []uint16{307, 308} {
@@ -937,7 +987,6 @@ var evdevBindsXbox = func() map[uint16]uint32 {
 			DeviceIDJoypadY: DeviceIDJoypadX,
 		}[binds[code]]
 	}
-	delete(binds, keyMenuAlt) // this pad family has no separate menu key
 	return binds
 }()
 
