@@ -401,7 +401,7 @@ func ssDownload(ctx context.Context, rawURL, dst string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(dst, data, 0644); err != nil {
+	if err := util.WriteFileAtomic(dst, data, 0644); err != nil {
 		return fmt.Errorf("saving media to %s: %w", dst, err)
 	}
 	return nil
@@ -887,7 +887,7 @@ func writeArtCandidates(dir string, candidates []string, name string, data []byt
 			_ = os.Remove(c)
 		}
 	}
-	return writeFileAtomic(target, data, 0644)
+	return util.WriteFileAtomic(target, data, 0644)
 }
 
 // RemoveGameMedia deletes a game's scraped art from its card and empties the .info directory when nothing is left in it, and clears the persisted last-game focus when it pointed at the removed game. Called by the game removal flow and by library reconcile when the watcher finds a game's ROM gone.

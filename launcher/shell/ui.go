@@ -341,7 +341,7 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it MenuItem, sel bool, st row
 		x += 26
 	}
 	if it.icon != "" {
-		drawIcon(dst, it.icon, image.Rect(x, rc-9, x+18, rc+9), IconOptions{Color: nameColor})
+		drawIcon(dst, it.icon, image.Rect(x, rc-9, x+18, rc+9), nameColor)
 		x += 26
 	}
 	if st.centered {
@@ -355,7 +355,7 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it MenuItem, sel bool, st row
 	vx := r.Max.X - padX
 	if it.value != "" {
 		if it.chevron {
-			drawIcon(dst, IconChevronRight, image.Rect(vx-12, rc-6, vx, rc+6), IconOptions{Color: valueColor})
+			drawIcon(dst, IconChevronRight, image.Rect(vx-12, rc-6, vx, rc+6), valueColor)
 			vx -= 16
 		}
 		// The value sits on the label's baseline, not on its own box center.
@@ -368,7 +368,7 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it MenuItem, sel bool, st row
 		ix -= int(TextWidth(it.value, textSmall, weightRegular)) + 4
 	}
 	for _, icon := range slices.Backward(it.valueIcons) {
-		drawIcon(dst, icon, image.Rect(ix-18, rc-9, ix, rc+9), IconOptions{Color: valueColor})
+		drawIcon(dst, icon, image.Rect(ix-18, rc-9, ix, rc+9), valueColor)
 		ix -= 22
 	}
 }
@@ -576,7 +576,7 @@ func drawFooter(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 		clr = theme.textMuted
 	}
 	if t.AutoScroll {
-		drawAutoScrollText(dst, r, t.Text, time.Since(t.Since), AutoScrollOptions{Color: clr})
+		drawAutoScrollText(dst, r, t.Text, time.Since(t.Since), TextOptions{Color: clr})
 		return
 	}
 	DrawText(dst, t.Text, float64(r.Min.X), float64(r.Min.Y+2), TextOptions{Size: textSmall, Color: clr, Align: t.Align})
@@ -1060,7 +1060,7 @@ func drawRadio(dst *ebiten.Image, x, y int, on, selected bool) {
 			fill, check = theme.onAccent, theme.accent
 		}
 		vector.FillCircle(dst, cx, cy, 8, fill, true)
-		drawIcon(dst, IconCheck, image.Rect(x, y-6, x+16, y+6), IconOptions{Color: check})
+		drawIcon(dst, IconCheck, image.Rect(x, y-6, x+16, y+6), check)
 		return
 	}
 	outline := theme.border
@@ -1499,16 +1499,6 @@ const (
 	autoScrollStep = 2500 * time.Millisecond
 )
 
-// AutoScrollOptions styles one auto-scrolling text block. Zero fields fall
-// back to small muted text and the default pacing.
-type AutoScrollOptions struct {
-	Size   float64
-	Weight float64
-	Color  color.RGBA
-	Hold   time.Duration // initial pause on the opening lines
-	Step   time.Duration // how long each further line stays before scrolling on
-}
-
 // autoScrollLine returns the first line shown at elapsed for a wrapped block of lineCount lines with visible lines on screen. It holds at the start, then steps one line per step, rolling over to the beginning after the last line so the whole text can be read in a loop.
 func autoScrollLine(lineCount, visible int, elapsed, hold, step time.Duration) int {
 	if visible < 1 || lineCount <= visible {
@@ -1521,8 +1511,8 @@ func autoScrollLine(lineCount, visible int, elapsed, hold, step time.Duration) i
 	return (int((elapsed-hold)/step) + 1) % pages
 }
 
-// drawAutoScrollText wraps text to r and draws the visible lines, starting at the top and scrolling up one line at a time so long help strings can be read without a separate screen. elapsed is measured from when the text appeared.
-func drawAutoScrollText(dst *ebiten.Image, r image.Rectangle, text string, elapsed time.Duration, o AutoScrollOptions) {
+// drawAutoScrollText wraps text to r and draws the visible lines, starting at the top and scrolling up one line at a time so long help strings can be read without a separate screen. elapsed is measured from when the text appeared. The pacing is the shared constant below: no caller has ever wanted a different one.
+func drawAutoScrollText(dst *ebiten.Image, r image.Rectangle, text string, elapsed time.Duration, o TextOptions) {
 	if r.Dx() <= 0 || r.Dy() <= 0 || text == "" {
 		return
 	}
@@ -1535,18 +1525,12 @@ func drawAutoScrollText(dst *ebiten.Image, r image.Rectangle, text string, elaps
 	if o.Color == (color.RGBA{}) {
 		o.Color = theme.textMuted
 	}
-	if o.Hold == 0 {
-		o.Hold = autoScrollHold
-	}
-	if o.Step == 0 {
-		o.Step = autoScrollStep
-	}
 	lines := wrapText(text, float64(r.Dx()), func(s string) float64 {
 		return TextWidth(s, o.Size, o.Weight)
 	})
 	lineH := int(math.Round(o.Size * 1.25)) // matches drawText's LineSpacing
 	visible := max(1, r.Dy()/lineH)
-	start := autoScrollLine(len(lines), visible, elapsed, o.Hold, o.Step)
+	start := autoScrollLine(len(lines), visible, elapsed, autoScrollHold, autoScrollStep)
 	y := r.Min.Y + max(0, (r.Dy()-visible*lineH)/2)
 	for i := 0; i < visible && start+i < len(lines); i++ {
 		DrawText(dst, lines[start+i], float64(r.Min.X), float64(y+i*lineH),
@@ -1628,11 +1612,6 @@ func signalIcon(signal int16) IconName {
 	}
 }
 
-// IconOptions styles one drawIcon call; a zero Color falls back to theme.text.
-type IconOptions struct {
-	Color color.RGBA
-}
-
 type iconKey struct {
 	name IconName
 	size int
@@ -1662,8 +1641,8 @@ func iconSprite(name IconName, size int) *ebiten.Image {
 	return sprite
 }
 
-// drawIcon draws a glyph centered in r.
-func drawIcon(dst *ebiten.Image, name IconName, r image.Rectangle, o IconOptions) {
+// drawIcon draws a glyph centered in r; a zero clr falls back to theme.text.
+func drawIcon(dst *ebiten.Image, name IconName, r image.Rectangle, clr color.RGBA) {
 	size := min(r.Dx(), r.Dy())
 	if size <= 0 {
 		return
@@ -1672,7 +1651,6 @@ func drawIcon(dst *ebiten.Image, name IconName, r image.Rectangle, o IconOptions
 	if sprite == nil {
 		return
 	}
-	clr := o.Color
 	if clr == (color.RGBA{}) {
 		clr = theme.text
 	}
@@ -1804,10 +1782,10 @@ func drawPill(dst *ebiten.Image, r image.Rectangle, o PillOptions) {
 		} else if o.Compact {
 			size = 16
 		}
-		drawIcon(dst, o.Icon, image.Rect(cx-size/2, cy-size/2, cx+size/2, cy+size/2), IconOptions{Color: glyph})
+		drawIcon(dst, o.Icon, image.Rect(cx-size/2, cy-size/2, cx+size/2, cy+size/2), glyph)
 	case o.Label == "◀▶" && o.Badge:
-		drawIcon(dst, IconChevronLeft, image.Rect(r.Min.X+6, r.Min.Y+7, r.Min.X+16, r.Min.Y+17), IconOptions{Color: glyph})
-		drawIcon(dst, IconChevronRight, image.Rect(r.Min.X+20, r.Min.Y+7, r.Min.X+30, r.Min.Y+17), IconOptions{Color: glyph})
+		drawIcon(dst, IconChevronLeft, image.Rect(r.Min.X+6, r.Min.Y+7, r.Min.X+16, r.Min.Y+17), glyph)
+		drawIcon(dst, IconChevronRight, image.Rect(r.Min.X+20, r.Min.Y+7, r.Min.X+30, r.Min.Y+17), glyph)
 	case o.Label != "":
 		size, weight := textBody, float64(weightRegular)
 		if o.Badge || o.Compact {
@@ -1960,7 +1938,7 @@ func (b uiBar) drawItem(dst *ebiten.Image, x, y int, it barItem) int {
 		if size == 0 {
 			size = iconSize
 		}
-		drawIcon(dst, it.Icon, image.Rect(x, y, x+size, y+band), IconOptions{Color: fg})
+		drawIcon(dst, it.Icon, image.Rect(x, y, x+size, y+band), fg)
 		return size
 	default:
 		tw := int(TextWidth(it.Text, textSmall, weightRegular))
@@ -2014,11 +1992,16 @@ func drawKeyHints(dst *ebiten.Image, x, y int, hints []barItem) {
 	uiBar{items: hints, band: 24, gap: 18}.draw(dst, x, y)
 }
 
-// drawStatusLine paints a transient status message along the bottom edge in
-// the slot the key hints would otherwise occupy. Every screen uses the same
-// inset and baseline, so a status message lands in one place across the app.
-func drawStatusLine(dst *ebiten.Image, h int, s string) {
-	DrawText(dst, s, 16, float64(h-26), TextOptions{Size: textSmall, Color: theme.textMuted})
+// drawBottomBar paints one screen's bottom strip: the transient status message
+// when there is one, the key hints otherwise. A status always takes the hints'
+// slot rather than stacking above them, so the strip never grows or jumps as
+// messages come and go.
+func drawBottomBar(dst *ebiten.Image, x, y int, status string, clr color.RGBA, hints []barItem) {
+	if status != "" {
+		DrawText(dst, status, float64(x), float64(y+6), TextOptions{Size: textSmall, Color: clr})
+		return
+	}
+	drawKeyHints(dst, x, y, hints)
 }
 
 // keyCapArrows maps the d-pad labels to icons. The bundled font has no arrow
@@ -2231,7 +2214,7 @@ func drawProgressNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
 	x, y := noticeOrigin(w, h, pillW, pillH, o.Placement)
 
 	DrawSurface(screen, image.Rect(x, y, x+pillW, y+pillH), SurfaceOptions{Radius: RadiusPill, Fill: theme.surface})
-	drawIcon(screen, o.Icon, image.Rect(x+14, y+10, x+14+iconSize, y+30), IconOptions{})
+	drawIcon(screen, o.Icon, image.Rect(x+14, y+10, x+14+iconSize, y+30), color.RGBA{})
 	bar := image.Rect(x+14+iconSize+10, y+pillH/2-barH/2, x+14+iconSize+10+barW, y+pillH/2+barH/2)
 	drawProgressBar(screen, bar, frac)
 	DrawText(screen, pct, float64(bar.Max.X+12), float64(vcenterY(y, pillH, textSmall, weightRegular)),
@@ -2267,7 +2250,7 @@ func drawToastNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
 		}
 		badge := image.Rect(x+margin, y+pillH/2-badgeSize/2, x+margin+badgeSize, y+pillH/2+badgeSize/2)
 		DrawSurface(screen, badge, SurfaceOptions{Radius: 10, Fill: badgeColor})
-		drawIcon(screen, o.Icon, image.Rect(badge.Min.X+6, badge.Min.Y+6, badge.Max.X-6, badge.Max.Y-6), IconOptions{Color: theme.onAccent})
+		drawIcon(screen, o.Icon, image.Rect(badge.Min.X+6, badge.Min.Y+6, badge.Max.X-6, badge.Max.Y-6), theme.onAccent)
 		tx += badgeSize + 12
 	}
 	if o.Subtitle != "" {

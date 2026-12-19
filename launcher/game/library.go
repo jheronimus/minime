@@ -223,7 +223,7 @@ func saveLibraryLocked(romsDir string, lib Library) error {
 		return fmt.Errorf("create ROM directory %s: %w", romsDir, err)
 	}
 	path := libraryPath(romsDir)
-	if err := writeFileAtomic(path, data, 0644); err != nil {
+	if err := util.WriteFileAtomic(path, data, 0644); err != nil {
 		return fmt.Errorf("write game library %s: %w", path, err)
 	}
 	return nil
@@ -686,20 +686,7 @@ func (l *GameLibrary) evictArtLocked(near map[string]bool) {
 	for k := range l.art {
 		if !near[k] {
 			slot := l.art[k]
-			// Drop the composites before releasing the textures they were
-			// built from, or the cache would keep a freed pointer.
-			if l.releaseArt != nil {
-				l.releaseArt(slot.img)
-			}
-			if l.releaseArt != nil {
-				l.releaseArt(slot.logo)
-			}
-			if slot.img != nil {
-				slot.img.Deallocate()
-			}
-			if slot.logo != nil {
-				slot.logo.Deallocate()
-			}
+			slot.release(l.releaseArt)
 			delete(l.art, k)
 		}
 	}
@@ -714,18 +701,7 @@ func (l *GameLibrary) DrainArt() {
 			slot := l.art[res.key]
 			if slot != nil {
 				slot.state = artReady
-				if l.releaseArt != nil {
-					l.releaseArt(slot.img)
-				}
-				if l.releaseArt != nil {
-					l.releaseArt(slot.logo)
-				}
-				if slot.img != nil {
-					slot.img.Deallocate()
-				}
-				if slot.logo != nil {
-					slot.logo.Deallocate()
-				}
+				slot.release(l.releaseArt)
 				if res.bg != nil {
 					slot.img = ebiten.NewImageFromImage(res.bg)
 				}
@@ -1111,6 +1087,22 @@ type ArtSlot struct {
 	state artState
 	img   *ebiten.Image // screenshot background
 	logo  *ebiten.Image // wheel logo drawn over the background
+}
+
+// release drops the render-cache composites built from this slot's textures,
+// then the textures themselves. Order matters: a composite holds a pointer to
+// the artwork it was drawn from, so releasing the texture first would leave the
+// cache holding a freed image. releaseArt is nil when no cache is wired.
+func (s *ArtSlot) release(releaseArt func(*ebiten.Image)) {
+	for _, img := range []*ebiten.Image{s.img, s.logo} {
+		if img == nil {
+			continue
+		}
+		if releaseArt != nil {
+			releaseArt(img)
+		}
+		img.Deallocate()
+	}
 }
 
 // Ready reports whether the slot has finished loading art.

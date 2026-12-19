@@ -481,9 +481,9 @@ func (b *Browser) render(dst *ebiten.Image, w, h int) {
 			r := []rune(s)
 			s = string(r[:max(1, len(r)*int(w-32)/int(tw))])
 		}
-		drawStatusLine(dst, h, s)
+		drawBottomBar(dst, 16, h-32, s, theme.textMuted, b.shelf.FocusedHints())
 	} else {
-		drawKeyHints(dst, 16, h-32, b.shelf.FocusedHints())
+		drawBottomBar(dst, 16, h-32, "", theme.textMuted, b.shelf.FocusedHints())
 	}
 
 	if b.prompt != nil {
@@ -1151,7 +1151,7 @@ func (ge *gameEdit) pageItems() []MenuItem {
 // no list of its own, so it names its own keys.
 func (ge *gameEdit) drawHints(screen *ebiten.Image, h int) {
 	if ge.status != "" {
-		drawStatusLine(screen, h, ge.status)
+		drawBottomBar(screen, 16, h-32, ge.status, theme.textMuted, nil)
 		return
 	}
 	var hints []barItem
