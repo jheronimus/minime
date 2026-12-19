@@ -164,11 +164,11 @@ tasks:
     desc: Validate Go and shell code (formatting, vet, tests, linters, shellcheck, board checks)
     cmds:
       - test -z "$(gofmt -s -l launcher)" || (echo "Unformatted Go files:" && gofmt -s -l launcher && exit 1)
-      - GOOS=linux GOARCH=arm64 go vet ./launcher
-      - GOOS=linux GOARCH=arm64 deadcode ./launcher
-      - GOOS=linux GOARCH=arm64 golangci-lint run --config .golangci.yml ./launcher
-      - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./launcher
-      - go test -race -v ./launcher
+      - GOOS=linux GOARCH=arm64 go vet ./...
+      - GOOS=linux GOARCH=arm64 deadcode ./...
+      - GOOS=linux GOARCH=arm64 golangci-lint run --config .golangci.yml ./...
+      - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./...
+      - go test -race -v ./...
       - ./scripts/check-boards.sh
       - ./scripts/check-packages.sh
       - set -eu

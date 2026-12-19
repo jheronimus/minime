@@ -109,8 +109,3 @@ func sameCards(a, b []Card) bool {
 	}
 	return true
 }
-
-// Once probes every endpoint and applies the result a single time.
-func Once(ctx context.Context, voice Voice) {
-	apply(voice, probe())
-}
