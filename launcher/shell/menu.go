@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"slices"
 	"strconv"
 	"strings"
@@ -552,27 +553,7 @@ func (m *Menu) updateMain(pressed uint32) Signal {
 		m.sfx.PlayNav()
 		m.focusSlot(page.Selected())
 	}
-	it := page.Selected()
-
-	switch ev {
-	case listLeft, listRight:
-		if it.cycle != nil {
-			dir := 1
-			if ev == listLeft {
-				dir = -1
-			}
-			it.cycle(dir)
-		}
-	case listConfirm:
-		if it.open != nil {
-			return it.open()
-		}
-	case listAux:
-		if it.aux != nil {
-			it.aux()
-		}
-	}
-	return signalNone
+	return dispatchItem(page.Selected(), ev)
 }
 
 // --- Save states ---
@@ -832,13 +813,7 @@ func (m *Menu) optionsItems() []MenuItem {
 // updateOptions routes the Options page to the service and settings pages.
 func (m *Menu) updateOptions(pressed uint32) Signal {
 	page, ev, _ := m.pagePoll(pressed, m.optionsItems())
-	if ev != listConfirm {
-		return signalNone
-	}
-	if it := page.Selected(); it.open != nil {
-		return it.open()
-	}
-	return signalNone
+	return dispatchItem(page.Selected(), ev)
 }
 
 // --- Interface page ---
@@ -903,22 +878,7 @@ func (m *Menu) interfaceItems() []MenuItem {
 
 func (m *Menu) updateInterface(pressed uint32) Signal {
 	page, ev, _ := m.pagePoll(pressed, m.interfaceItems())
-	it := page.Selected()
-	switch ev {
-	case listLeft, listRight:
-		if it.cycle != nil {
-			dir := 1
-			if ev == listLeft {
-				dir = -1
-			}
-			it.cycle(dir)
-		}
-	case listConfirm:
-		if it.open != nil {
-			return it.open()
-		}
-	}
-	return signalNone
+	return dispatchItem(page.Selected(), ev)
 }
 
 // --- ScreenScraper account page ---
@@ -962,13 +922,7 @@ func (m *Menu) screenScraperItems() []MenuItem {
 
 func (m *Menu) updateScreenScraper(pressed uint32) Signal {
 	page, ev, _ := m.pagePoll(pressed, m.screenScraperItems())
-	if ev != listConfirm {
-		return signalNone
-	}
-	if it := page.Selected(); it.open != nil {
-		return it.open()
-	}
-	return signalNone
+	return dispatchItem(page.Selected(), ev)
 }
 
 // askScraperCredential opens the keyboard for one credential. The field starts
@@ -1477,10 +1431,10 @@ func (m *Menu) updateConfirm(pressed uint32) Signal {
 }
 
 // drawUpdateProgress renders the OTA install screen: status line, progress bar and a no-power-off note. Input is locked until the reboot.
-func (m *Menu) drawUpdateProgress(screen *ebiten.Image, w, h int) {
+func (m *Menu) drawUpdateProgress(screen *ebiten.Image) {
 	p := m.upd.Progress()
 
-	content := m.drawScreen(screen, w, h)
+	content := m.drawScreen(screen)
 
 	DrawText(screen, p.Message, float64(content.Min.X), float64(content.Min.Y+2),
 		TextOptions{Size: textBody, Weight: weightSemiBold, Color: theme.text})
@@ -1645,7 +1599,7 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		return
 	}
 
-	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
+	h := screen.Bounds().Dy()
 
 	if m.updOverlay == updConfirm {
 		// Blocking confirmation: its own centered Dialog, no card behind. A
@@ -1657,15 +1611,13 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		}
 		m.updDlg.body = msg
 		m.updDlg.Draw(screen, screen.Bounds())
-		if st := m.getStatus(); st != "" {
-			drawMenuStatus(screen, h, st)
-		}
+		drawBottomBar(screen, 24, h-52, m.getStatus(), theme.text, nil)
 		return
 	}
 
 	if m.updOverlay == updProgress {
 		// Install in flight: a dedicated screen, input locked.
-		m.drawUpdateProgress(screen, w, h)
+		m.drawUpdateProgress(screen)
 		return
 	}
 
@@ -1674,7 +1626,7 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 		// is untouched and resumes when the prompt closes.
 		m.drawOSK(screen)
 	} else {
-		m.drawPage(screen, w, h)
+		m.drawPage(screen)
 
 		if m.page == menuPageMain && m.ssConfirmSlot >= 0 {
 			m.ssConfirm.Draw(screen, screen.Bounds())
@@ -1686,17 +1638,7 @@ func (m *Menu) Draw(screen *ebiten.Image) {
 
 	// Contextual key hints along the bottom; a transient status message takes
 	// their place while set.
-	if st := m.getStatus(); st != "" {
-		drawMenuStatus(screen, h, st)
-	} else {
-		drawKeyHints(screen, 24, h-52, m.footerHints())
-	}
-}
-
-// drawMenuStatus paints a transient status message along the menu's bottom
-// edge, in the slot the key hints would otherwise occupy.
-func drawMenuStatus(screen *ebiten.Image, h int, st string) {
-	DrawText(screen, st, 24, float64(h-48), TextOptions{Size: textSmall, Color: theme.text})
+	drawBottomBar(screen, 24, h-52, m.getStatus(), theme.text, m.footerHints())
 }
 
 // cardTitle is the heading drawn at the top-left of the menu.
@@ -1757,10 +1699,23 @@ const menuMarginX = 28
 // instead of running underneath it.
 const menuTrayReserve = 190
 
+// pageHeader paints the full-screen heading over the dimmed backdrop and
+// returns the content column the page lays its rows and panels into. Every
+// full-screen page — menu, keyboard — starts here so the heading never drifts
+// between them.
+func pageHeader(dst *ebiten.Image, title string, bg color.RGBA) image.Rectangle {
+	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	dst.Fill(bg)
+	const size, weight = textTitle + 6, weightBold
+	DrawText(dst, ellipsizeText(title, float64(w-menuMarginX-menuTrayReserve), size, weight),
+		float64(menuMarginX), 20, TextOptions{Size: size, Weight: weight, Color: theme.text})
+	return image.Rect(menuMarginX, 64, w-menuMarginX, h-64)
+}
+
 // drawPage paints the page on screen: its shell, its rows through the one
 // render path, and whatever the page adds around them.
-func (m *Menu) drawPage(screen *ebiten.Image, w, h int) {
-	content := m.drawScreen(screen, w, h)
+func (m *Menu) drawPage(screen *ebiten.Image) {
+	content := m.drawScreen(screen)
 	page := m.cur()
 
 	if m.optionPageOpen() {
@@ -1838,13 +1793,33 @@ func (m *Menu) pageItems() ([]MenuItem, string) {
 }
 
 // drawScreen paints the full-screen menu shell over the frozen frame — the backdrop scrim and the page heading — and returns the content column pages render into. There is no panel: entries sit directly on the dimmed frame.
-func (m *Menu) drawScreen(screen *ebiten.Image, w, h int) image.Rectangle {
-	screen.Fill(theme.overlay())
-	const titleSize, titleWeight = textTitle + 6, weightBold
-	title := ellipsizeText(m.cardTitle(), float64(w-menuMarginX-menuTrayReserve), titleSize, titleWeight)
-	DrawText(screen, title, float64(menuMarginX), 20,
-		TextOptions{Size: titleSize, Weight: titleWeight, Color: theme.text})
-	return image.Rect(menuMarginX, 64, w-menuMarginX, h-64)
+func (m *Menu) drawScreen(screen *ebiten.Image) image.Rectangle {
+	return pageHeader(screen, m.cardTitle(), theme.overlay())
+}
+
+// dispatchItem runs the focused row's behaviour for one list event: ◀/▶ cycle,
+// A opens, X/Y takes the aux action. A row with no closure for the event is
+// inert, so pages pass every event they receive.
+func dispatchItem(it MenuItem, ev listEventKind) Signal {
+	switch ev {
+	case listLeft, listRight:
+		if it.cycle != nil {
+			dir := 1
+			if ev == listLeft {
+				dir = -1
+			}
+			it.cycle(dir)
+		}
+	case listConfirm:
+		if it.open != nil {
+			return it.open()
+		}
+	case listAux:
+		if it.aux != nil {
+			it.aux()
+		}
+	}
+	return signalNone
 }
 
 // pollList feeds items through the current page's list and returns the page,

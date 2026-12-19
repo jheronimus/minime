@@ -96,15 +96,7 @@ func (p *oskPrompt) draw(screen *ebiten.Image, r image.Rectangle) {
 // optional hint line and the key grid centered in the content column. The
 // host adds its own chrome — status tray, footer hints — on top.
 func (p *oskPrompt) drawPage(dst *ebiten.Image, bg color.RGBA) {
-	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
-	dst.Fill(bg)
-
-	const titleSize, titleWeight = textTitle + 6, weightBold
-	title := ellipsizeText(p.heading, float64(w-menuMarginX-menuTrayReserve), titleSize, titleWeight)
-	DrawText(dst, title, float64(menuMarginX), 20,
-		TextOptions{Size: titleSize, Weight: titleWeight, Color: theme.text})
-
-	content := image.Rect(menuMarginX, 64, w-menuMarginX, h-64)
+	content := pageHeader(dst, p.heading, bg)
 	kbW := min(content.Dx(), 560)
 	hintH := 0
 	if p.hint != "" {
