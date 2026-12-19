@@ -1188,8 +1188,15 @@ func drawWrappedText(dst *ebiten.Image, r image.Rectangle, s string, o TextOptio
 	case AlignRight:
 		x = float64(r.Max.X)
 	}
+	// The block is centered in the band it was given, so a one-line label sits
+	// on the middle line of a row instead of hanging from its top edge. Text
+	// taller than the band falls back to top alignment rather than escaping it.
+	y := r.Min.Y
+	if total := len(lines) * lineH; total < r.Dy() {
+		y += (r.Dy() - total) / 2
+	}
 	for i, line := range lines {
-		DrawText(dst, line, x, float64(r.Min.Y+i*lineH), o)
+		DrawText(dst, line, x, float64(y+i*lineH), o)
 	}
 	return len(lines) * lineH
 }
