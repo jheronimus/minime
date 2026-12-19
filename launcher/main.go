@@ -1,41 +1,86 @@
-// Command minime is the launcher. It currently runs the platform refresh alone,
-// so the endpoint detection can be checked on a device before the UI exists.
+// Command minime is the launcher. It currently draws the platform state alone,
+// so the display path can be checked on a device before any other domain exists.
 package main
 
 import (
-	"context"
 	"fmt"
+	"image/color"
+	"log"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
+
+	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 
 	"github.com/jheronimus/minime/launcher/platform"
 )
 
+const (
+	width  = 640
+	height = 480
+)
+
+type app struct {
+	p *platform.Platform
+}
+
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	runtimeCache()
 
 	path := filepath.Join(os.Getenv("HOME"), ".minime", "platform.json")
 	p, err := platform.Load(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		log.Print(err)
+	}
+	p.Refresh()
+
+	if err := ebiten.RunGame(&app{p: p}); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// runtimeCache moves Mesa's shader cache to RAM before the GL context exists.
+// The card is FAT, and Mesa reads this path during Ebiten's GL initialization.
+func runtimeCache() {
+	dir := "/dev/shm/minime-shader-cache"
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	_ = os.Setenv("MESA_SHADER_CACHE_DIR", dir)
+}
+
+func (a *app) Update() error {
+	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
+		return ebiten.Termination
+	}
+	a.p.Refresh()
+	return nil
+}
+
+func (a *app) Draw(screen *ebiten.Image) {
+	screen.Fill(color.RGBA{0x1e, 0x1e, 0x1c, 0xff})
+
+	y := float64(24)
+	line := func(format string, args ...any) {
+		ebitenutil.DebugPrintAt(screen, fmt.Sprintf(format, args...), 24, int(y))
+		y += 20
 	}
 
-	report := func() {
-		fmt.Printf("audio=%s video=%s brightness=%d volume=%d wifi=%v bt=%v\n",
-			p.Audio, p.Video, p.Brightness, p.Volume, p.WiFi, p.Bluetooth)
-		fmt.Printf("hdmi=%v headphones=%v bt-audio=%v charger=%v battery=%d\n",
-			p.HDMI, p.Headphones, p.BluetoothAudio, p.Charger, p.Battery)
-		for _, c := range p.Storage {
-			fmt.Printf("card: %s %s\n", c.Root, c.Device)
-		}
-		for _, g := range p.Controls {
-			fmt.Printf("pad: %s %s\n", g.Device, g.Name)
-		}
+	line("audio   %s", a.p.Audio)
+	line("video   %s", a.p.Video)
+	line("")
+	line("hdmi %v  headphones %v  bt-audio %v", a.p.HDMI, a.p.Headphones, a.p.BluetoothAudio)
+	line("charger %v  battery %d", a.p.Charger, a.p.Battery)
+	line("brightness %d  volume %d  wifi %v  bt %v", a.p.Brightness, a.p.Volume, a.p.WiFi, a.p.Bluetooth)
+	line("")
+	for _, c := range a.p.Storage {
+		line("card  %s  %s", c.Root, c.Device)
 	}
+	for _, g := range a.p.Controls {
+		line("pad   %s  %s", g.Device, g.Name)
+	}
+}
 
-	report()
-	platform.Loop(ctx, p, report)
+func (a *app) Layout(int, int) (int, int) {
+	return width, height
 }
