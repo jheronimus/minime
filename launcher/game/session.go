@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"errors"
 	"fmt"
-	"github.com/jheronimus/minime/launcher/platform"
 	"image/color"
 	"io"
 	"maps"
@@ -19,21 +18,18 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/jheronimus/minime/launcher/platform"
+
 	"github.com/ebitengine/oto/v3"
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
 // SessionConfig provides the dependencies needed to execute an emulation session.
-// Title is the clean display name for the menu; empty falls back to a cleaned
-// ROM filename.
+// Game carries the identity and the card: the ROM, the core, the system and the
+// saves all resolve from it, so the session re-derives none of them.
 type SessionConfig struct {
-	CorePath  string
-	ROMPath   string
-	Title     string
-	System    string // system folder, used to pick bezel artwork
+	Game      Game // ROM and CorePath set by the launch flow
 	SystemDir string
-	SaveDir   string
-	RomsDir   string // card's roms/ folder; game-scoped settings live in its library
 	Video     *platform.Video
 	Input     *platform.InputService
 	Audio     *platform.Audio
@@ -42,12 +38,12 @@ type SessionConfig struct {
 
 // GameSession coordinates execution of an active Libretro core and ROM.
 type GameSession struct {
-	title        string // storage key for savestates and screenshots
-	displayTitle string // clean name shown in the menu
-	core         *Core
-	video        *platform.Video
-	input        *platform.InputService
-	effects      *Effects
+	game    Game   // the game being run: identity, card, saves and record
+	title   string // storage key for savestates and screenshots
+	core    *Core
+	video   *platform.Video
+	input   *platform.InputService
+	effects *Effects
 	// Embedded so the session *is* the menu's SavestatesBackend: slots,
 	// load/save and thumbnails are served without a forwarding layer.
 	*FrameController
@@ -60,11 +56,7 @@ type GameSession struct {
 	emuFrames atomic.Int64 // retro_run frames since the last FPS sample
 	emuFPS    float64      // smoothed emulation rate for the FPS overlay
 	fpsSample time.Time    // last emuFPS sample; app goroutine only
-	saveDir   string
 	tempDir   string
-	system    string // roms/ folder name
-	gameTitle string // clean title, the identity that joins all versions
-	romsDir   string
 
 	// The core runs on its own goroutine and hands finished frames to the app
 	// loop through frames; aspect is published for the presenter because the
@@ -142,9 +134,9 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	core, err := Load(cfg.CorePath)
+	core, err := Load(cfg.Game.CorePath)
 	if err != nil {
-		return nil, fmt.Errorf("load core %s: %w", cfg.CorePath, err)
+		return nil, fmt.Errorf("load core %s: %w", cfg.Game.CorePath, err)
 	}
 
 	sysInfo := core.GetSystemInfo()
@@ -168,11 +160,12 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		return nil, err
 	}
 
+	romPath := cfg.Game.ROM
 	switch {
-	case !sysInfo.BlockExtract && strings.EqualFold(filepath.Ext(cfg.ROMPath), ".zip"):
-		entryPath, tempDir, err = extractZipToTemp(cfg.ROMPath)
+	case !sysInfo.BlockExtract && strings.EqualFold(filepath.Ext(romPath), ".zip"):
+		entryPath, tempDir, err = extractZipToTemp(romPath)
 		if err != nil {
-			return fail(fmt.Errorf("extract ROM %s: %w", cfg.ROMPath, err))
+			return fail(fmt.Errorf("extract ROM %s: %w", romPath, err))
 		}
 		if !sysInfo.NeedFullpath {
 			romData, err = os.ReadFile(entryPath)
@@ -181,40 +174,36 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			}
 		}
 	case sysInfo.NeedFullpath:
-		entryPath, err = filepath.Abs(cfg.ROMPath)
+		entryPath, err = filepath.Abs(romPath)
 		if err != nil {
-			return fail(fmt.Errorf("resolve ROM path %s: %w", cfg.ROMPath, err))
+			return fail(fmt.Errorf("resolve ROM path %s: %w", romPath, err))
 		}
 	default:
-		romData, entryPath, err = loadROMFile(cfg.ROMPath)
+		romData, entryPath, err = loadROMFile(romPath)
 		if err != nil {
-			return fail(fmt.Errorf("read ROM %s: %w", cfg.ROMPath, err))
+			return fail(fmt.Errorf("read ROM %s: %w", romPath, err))
 		}
 	}
 
-	title := GameTitle(cfg.ROMPath)
-	displayTitle := cfg.Title
-	if displayTitle == "" {
-		displayTitle = ParseBaseTitle(filepath.Base(cfg.ROMPath))
+	game := cfg.Game
+	if game.Title == "" {
+		game.Title = ParseBaseTitle(filepath.Base(romPath))
 	}
-	coreID := coreName(cfg.CorePath)
+	game.Saves = FindSavestates(game.SaveDir(), GameTitle(romPath))
+	coreID := coreName(cfg.Game.CorePath)
 	s := &GameSession{
-		title:            title,
-		displayTitle:     displayTitle,
+		game:             game,
+		title:            GameTitle(romPath),
 		core:             core,
 		video:            cfg.Video,
 		input:            cfg.Input,
 		audio:            cfg.Audio,
 		audioBuf:         NewAudioBuffer(),
-		saveDir:          cfg.SaveDir,
 		tempDir:          tempDir,
-		system:           cfg.System,
-		gameTitle:        displayTitle,
-		romsDir:          cfg.RomsDir,
 		coreName:         coreID,
 		settings:         cfg.Settings,
 		coreOptions:      make(map[string]string),
-		persistedOptions: persistedCoreOptions(cfg.Settings, cfg.RomsDir, cfg.System, displayTitle, coreID),
+		persistedOptions: persistedCoreOptions(cfg.Settings, game.RomsDir(), game.System, game.Title, coreID),
 		prof:             newFrameProfiler(),
 	}
 
@@ -238,7 +227,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			SetString(data, cfg.SystemDir)
 			return true
 		case EnvironmentGetSaveDirectory:
-			SetString(data, cfg.SaveDir)
+			SetString(data, game.SaveDir())
 			return true
 		case EnvironmentSetVariables:
 			for _, v := range GetVariables(data) {
@@ -428,14 +417,14 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		panelW, panelH = cfg.Video.PanelSize()
 		internal = !cfg.Video.HDMI()
 	}
-	s.effects = NewEffects(cfg.Settings, cfg.System, panelW, panelH, internal)
+	s.effects = NewEffects(cfg.Settings, game.System, panelW, panelH, internal)
 
 	s.FrameController = NewFrameController(FrameConfig{
 		Core:     core,
 		Input:    cfg.Input,
 		FPS:      s.fps,
-		Title:    title,
-		SaveDir:  cfg.SaveDir,
+		Title:    s.title,
+		SaveDir:  game.SaveDir(),
 		Snapshot: s.snapshot,
 
 		SuspendAudio: s.suspendPlayback,
@@ -508,12 +497,20 @@ func (s *GameSession) hwFrame(width, height int) {
 // Effects exposes the session's video effects to the menu.
 func (s *GameSession) Effects() *Effects { return s.effects }
 
-// Title returns the clean display title of the running ROM.
+// Title returns the clean display title of the running game.
 func (s *GameSession) Title() string {
-	if s.displayTitle != "" {
-		return s.displayTitle
+	if s.game.Title != "" {
+		return s.game.Title
 	}
 	return s.title
+}
+
+// Game returns the running game with its saves re-read from the card, so the
+// menu and the shortcuts never act on the list as it stood at launch.
+func (s *GameSession) Game() Game {
+	game := s.game
+	game.Saves = s.Slots()
+	return game
 }
 
 // Start begins emulation on its own goroutine. Everything that touches the core from the app loop (menu options, savestates) must happen before Start or between Pause and Resume.
@@ -716,7 +713,7 @@ func persistedCoreOptions(settings *platform.SettingsStore, romsDir, system, tit
 	}
 	if romsDir != "" && title != "" {
 		if lib, err := loadLibrary(romsDir); err == nil {
-			if record, ok := lib.game(system, title); ok {
+			if record, ok := lib.Game(system, title); ok {
 				maps.Copy(merged, record.CoreOptions[coreID])
 			}
 		}
@@ -759,10 +756,10 @@ func (s *GameSession) ApplyOptions(values map[string]string, scope CoreOptionSco
 
 // persistGameOptions stores overrides in the game's library record.
 func (s *GameSession) persistGameOptions(values map[string]string) error {
-	if s.romsDir == "" || s.gameTitle == "" {
+	if s.game.Root == "" || s.game.Title == "" {
 		return errors.New("no game library to store settings in")
 	}
-	return libraryUpdate(s.romsDir, s.system, s.gameTitle, func(record *LibraryGame) {
+	return libraryUpdate(s.game.RomsDir(), s.game.System, s.game.Title, func(record *Game) {
 		if record.CoreOptions == nil {
 			record.CoreOptions = make(map[string]map[string]string)
 		}
@@ -792,10 +789,10 @@ func (s *GameSession) persistCoreOptions(values map[string]string) error {
 			return fmt.Errorf("persist core options: %w", err)
 		}
 	}
-	if s.romsDir == "" || s.gameTitle == "" {
+	if s.game.Root == "" || s.game.Title == "" {
 		return nil
 	}
-	return libraryUpdate(s.romsDir, s.system, s.gameTitle, func(record *LibraryGame) {
+	return libraryUpdate(s.game.RomsDir(), s.game.System, s.game.Title, func(record *Game) {
 		options := record.CoreOptions[s.coreName]
 		if options == nil {
 			return

@@ -359,8 +359,8 @@ func TestScraperDownloadsArt(t *testing.T) {
 	}
 
 	s, infoHits, _, art, _ := scraperHarness(t, romsDir)
-	game := GameEntry{Title: "Super Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}
-	s.Enqueue([]GameEntry{game})
+	game := Game{Title: "Super Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}
+	s.Enqueue([]Game{game})
 
 	mediaDir := filepath.Join(romsDir, "sfc", ".info", "media")
 	waitFor(t, 5*time.Second, func() bool {
@@ -385,7 +385,7 @@ func TestScraperDownloadsArt(t *testing.T) {
 	}
 
 	// Re-enqueueing the same game must not hit the API again.
-	s.Enqueue([]GameEntry{game})
+	s.Enqueue([]Game{game})
 	time.Sleep(300 * time.Millisecond)
 	if n := infoHits.Load(); n != 1 {
 		t.Errorf("info requests = %d, want 1", n)
@@ -436,7 +436,7 @@ func TestScraperNameFallback(t *testing.T) {
 	s := NewScraper(settings, platformtest.NewWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
-	s.Enqueue([]GameEntry{{Title: "Super Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}})
+	s.Enqueue([]Game{{Title: "Super Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}})
 	mediaDir := filepath.Join(romsDir, "sfc", ".info", "media")
 	waitFor(t, 5*time.Second, func() bool {
 		return util.FileExists(filepath.Join(mediaDir, "Super Game.png")) &&
@@ -466,8 +466,8 @@ func TestScraperBackfillsWheel(t *testing.T) {
 	}
 
 	s, infoHits, _, _, _ := scraperHarness(t, romsDir)
-	game := GameEntry{Title: "Super Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}
-	s.Enqueue([]GameEntry{game})
+	game := Game{Title: "Super Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}
+	s.Enqueue([]Game{game})
 
 	waitFor(t, 5*time.Second, func() bool {
 		return util.FileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
@@ -477,7 +477,7 @@ func TestScraperBackfillsWheel(t *testing.T) {
 	}
 
 	// Once both layers exist the game is complete and is not looked up again.
-	s.Enqueue([]GameEntry{game})
+	s.Enqueue([]Game{game})
 	time.Sleep(300 * time.Millisecond)
 	if n := infoHits.Load(); n != 1 {
 		t.Errorf("info requests after complete = %d, want 1", n)
@@ -498,7 +498,7 @@ func TestScraperDisabledWithoutCredentials(t *testing.T) {
 	s := NewScraper(settings, platformtest.NewWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
-	s.Enqueue([]GameEntry{{Title: "Game", System: "sfc", Versions: []GameVersion{{Path: "x"}}}})
+	s.Enqueue([]Game{{Title: "Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: "x"}}}})
 	time.Sleep(300 * time.Millisecond)
 	if n := infoHits.Load(); n != 0 {
 		t.Errorf("info requests = %d, want 0 without credentials", n)
@@ -531,8 +531,8 @@ func TestScraperPersistsUnmatchedStatus(t *testing.T) {
 	s := NewScraper(settings, platformtest.NewWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
-	game := GameEntry{Title: "Obscure", System: "sfc", Versions: []GameVersion{{Path: rom}}}
-	s.Enqueue([]GameEntry{game})
+	game := Game{Title: "Obscure", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}
+	s.Enqueue([]Game{game})
 
 	waitFor(t, 5*time.Second, func() bool {
 		return LibraryRecord(romsDir, "sfc", "Obscure").ScrapeStatus == ScrapeStatusUnmatched
@@ -545,7 +545,7 @@ func TestScraperPersistsUnmatchedStatus(t *testing.T) {
 	}
 
 	// The library status suppresses retries.
-	s.Enqueue([]GameEntry{game})
+	s.Enqueue([]Game{game})
 	time.Sleep(300 * time.Millisecond)
 	if n := infoHits.Load(); n != 2 {
 		t.Errorf("info requests = %d, want 2", n)
@@ -555,7 +555,7 @@ func TestScraperPersistsUnmatchedStatus(t *testing.T) {
 func TestNeedsArtUsesLibraryStatus(t *testing.T) {
 	romsDir := t.TempDir()
 	s := &Scraper{romsDir: romsDir}
-	g := GameEntry{Title: "Game", System: "sfc"}
+	g := Game{Title: "Game", System: "sfc"}
 	if !s.needsArt(g) {
 		t.Fatal("pending game should be queued")
 	}
@@ -600,8 +600,8 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 	s := NewScraper(settings, wifi, romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
-	game := GameEntry{Title: "Game", System: "sfc", Versions: []GameVersion{{Path: rom}}}
-	s.Enqueue([]GameEntry{game})
+	game := Game{Title: "Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}
+	s.Enqueue([]Game{game})
 	time.Sleep(300 * time.Millisecond)
 	if n := infoHits.Load(); n != 0 {
 		t.Errorf("info requests = %d, want 0 while offline", n)
@@ -703,7 +703,7 @@ func TestScraperInteractiveRescrape(t *testing.T) {
 		t.Fatalf("write stale art: %v", err)
 	}
 
-	game := GameEntry{Root: filepath.Dir(romsDir), System: "md", Title: "Sonic"}
+	game := Game{Root: filepath.Dir(romsDir), System: "md", Title: "Sonic"}
 	if err := s.ApplyMatch(game, art); err != nil {
 		t.Fatalf("ApplyMatch: %v", err)
 	}

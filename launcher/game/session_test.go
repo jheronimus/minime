@@ -11,7 +11,7 @@ import (
 
 // TestSessionTitleUsesDisplayName keeps the in-game menu on the clean game name while savestates stay keyed by the ROM-derived storage title.
 func TestSessionTitleUsesDisplayName(t *testing.T) {
-	s := &GameSession{title: "Final Fantasy VII (USA) (Disc 1)", displayTitle: "Final Fantasy VII"}
+	s := &GameSession{title: "Final Fantasy VII (USA) (Disc 1)", game: Game{Title: "Final Fantasy VII"}}
 	if got := s.Title(); got != "Final Fantasy VII" {
 		t.Fatalf("Title() = %q, want the clean display name", got)
 	}
@@ -61,9 +61,7 @@ func TestApplyOptionsForGameWritesLibraryOnly(t *testing.T) {
 	s := &GameSession{
 		coreName:    "mgba",
 		settings:    platform.NewSettingsStore(settingsPath),
-		romsDir:     roms,
-		system:      "gba",
-		gameTitle:   "Metroid Fusion",
+		game:        Game{Root: filepath.Dir(roms), System: "gba", Title: "Metroid Fusion"},
 		coreOptions: map[string]string{"color": "off"},
 		optionDefs:  []CoreOption{{Key: "color", Default: "off"}},
 	}
@@ -89,7 +87,7 @@ func TestApplyOptionsForGameWritesLibraryOnly(t *testing.T) {
 
 func TestApplyOptionsForCorePromotesGameOverrides(t *testing.T) {
 	roms := filepath.Join(t.TempDir(), "roms")
-	if err := libraryUpdate(roms, "gba", "Metroid Fusion", func(record *LibraryGame) {
+	if err := libraryUpdate(roms, "gba", "Metroid Fusion", func(record *Game) {
 		record.CoreOptions = map[string]map[string]string{"mgba": {"color": "off", "region": "pal"}}
 	}); err != nil {
 		t.Fatalf("seed library: %v", err)
@@ -98,9 +96,7 @@ func TestApplyOptionsForCorePromotesGameOverrides(t *testing.T) {
 	s := &GameSession{
 		coreName:    "mgba",
 		settings:    platform.NewSettingsStore(settingsPath),
-		romsDir:     roms,
-		system:      "gba",
-		gameTitle:   "Metroid Fusion",
+		game:        Game{Root: filepath.Dir(roms), System: "gba", Title: "Metroid Fusion"},
 		coreOptions: map[string]string{"color": "off", "region": "pal"},
 		optionDefs:  []CoreOption{{Key: "color", Default: "off"}, {Key: "region", Default: "ntsc"}},
 	}
@@ -143,7 +139,7 @@ func TestPersistedCoreOptionsMergesScopes(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
-	if err := libraryUpdate(roms, "gba", "Metroid Fusion", func(record *LibraryGame) {
+	if err := libraryUpdate(roms, "gba", "Metroid Fusion", func(record *Game) {
 		record.CoreOptions = map[string]map[string]string{"mgba": {"region": "ntsc", "extra": "x"}}
 	}); err != nil {
 		t.Fatalf("seed library: %v", err)

@@ -316,7 +316,7 @@ func TestBrowserLaunchVersionDefaults(t *testing.T) {
 	g := ge.game
 
 	req := b.launchOrPick(g)
-	if req == nil || req.ROMPath != g.Versions[0].Path {
+	if req == nil || req.ROM != g.Versions[0].Path {
 		t.Fatalf("default launch = %+v, want the original version", req)
 	}
 
@@ -324,7 +324,7 @@ func TestBrowserLaunchVersionDefaults(t *testing.T) {
 		t.Fatalf("set version: %v", err)
 	}
 	req = b.launchOrPick(g)
-	if req == nil || req.ROMPath != g.Versions[1].Path {
+	if req == nil || req.ROM != g.Versions[1].Path {
 		t.Fatalf("launch = %+v, want the remembered version", req)
 	}
 }
@@ -332,11 +332,11 @@ func TestBrowserLaunchVersionDefaults(t *testing.T) {
 // TestBrowserSelectOpensOptions covers the Select trigger: Select opens the game options menu, A still launches.
 func TestBrowserSelectOpensOptions(t *testing.T) {
 	b, ge, _ := gameEditFixture(t)
-	b.games = []game.GameEntry{ge.game}
+	b.games = []game.Game{ge.game}
 	b.edit = nil // drive the browser directly, not the open flow
 
 	// A launches.
-	if req := b.update(1 << platform.DeviceIDJoypadA); req == nil || req.ROMPath != ge.game.Versions[0].Path {
+	if req := b.update(1 << platform.DeviceIDJoypadA); req == nil || req.ROM != ge.game.Versions[0].Path {
 		t.Fatalf("launch = %+v, want the original version", req)
 	}
 	b.edit = nil

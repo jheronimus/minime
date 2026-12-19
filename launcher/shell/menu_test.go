@@ -2,7 +2,6 @@ package shell
 
 import (
 	"errors"
-	"image"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -543,23 +542,29 @@ func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
 
 // stubSavestates records savestate backend calls for menu page tests.
 type stubSavestates struct {
-	slots   []game.SavestateSlot
+	slots   []game.Save
 	active  int
 	saved   []int
 	loaded  []int
 	deleted []int
 }
 
+func (s *stubSavestates) Game() game.Game {
+	return game.Game{Title: "Test", Saves: s.slots}
+}
+
 func (s *stubSavestates) SaveStateSlot(slot int) error {
 	s.saved = append(s.saved, slot)
-	s.slots[slot].Exists = true
-	s.active = (slot + 1) % len(s.slots)
+	if slot >= len(s.slots) {
+		s.slots = append(s.slots, game.Save{Slot: slot, ModTime: time.Now()})
+	}
+	s.active = slot + 1
 	return nil
 }
 
 func (s *stubSavestates) ActiveStateSlot() int { return s.active }
 
-func (s *stubSavestates) Slots() []game.SavestateSlot { return s.slots }
+func (s *stubSavestates) Slots() []game.Save { return s.slots }
 
 func (s *stubSavestates) LoadState(slot int) error {
 	s.loaded = append(s.loaded, slot)
@@ -573,14 +578,11 @@ func (s *stubSavestates) DeleteState(slot int) error {
 
 func (s *stubSavestates) CompactSlots() error { return nil }
 
-func (s *stubSavestates) Thumbnail(int) (image.Image, bool) { return nil, false }
-
 func TestMenuSaveLoadEntries(t *testing.T) {
-	slots := make([]game.SavestateSlot, 8)
-	for i := range slots {
-		slots[i].Slot = i
-	}
-	slots[0] = game.SavestateSlot{Slot: 0, Exists: true, ModTime: time.Now()}
+	// Slot 1 is a hole: the Save target. The strip walks the existing slots and
+	// the spare one past the tail, never the hole itself.
+	now := time.Now()
+	slots := []game.Save{{Slot: 0, ModTime: now}, {Slot: 2, ModTime: now.Add(time.Minute)}}
 	backend := &stubSavestates{slots: slots, active: 1}
 	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
 	m.SetSavestates(backend)
@@ -594,8 +596,8 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 	}
 
 	m.Open(true, "Test")
-	if len(m.ssSlots) != len(backend.slots) {
-		t.Fatalf("expected %d slots, got %d", len(backend.slots), len(m.ssSlots))
+	if len(m.ssGame.Saves) != len(backend.slots) {
+		t.Fatalf("expected %d slots, got %d", len(backend.slots), len(m.ssGame.Saves))
 	}
 	if m.ssSlot != 1 {
 		t.Fatalf("expected the preview to open on the active empty slot 1, got %d", m.ssSlot)
@@ -622,33 +624,39 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 		t.Fatalf("expected Save on slot %d, cursor=%d slot=%d", backend.active, m.cur().sel, m.ssSlot)
 	}
 
-	// Left/right walk the slots while Save is focused.
+	// Left/right walk the strip: the existing slots, then the spare one past
+	// the tail. The hole at slot 1 is not a stop.
 	m.updateMain(1 << platform.DeviceIDJoypadRight)
 	if m.ssSlot != 2 {
 		t.Fatalf("expected slot 2 after Right, got %d", m.ssSlot)
+	}
+	m.updateMain(1 << platform.DeviceIDJoypadRight)
+	if m.ssSlot != 3 {
+		t.Fatalf("expected the spare slot 3 after Right, got %d", m.ssSlot)
 	}
 
 	// A saves into the previewed empty slot and keeps the preview there.
 	if act := m.updateMain(1 << platform.DeviceIDJoypadA); act != signalNone {
 		t.Fatalf("expected the save to stay in the menu, act=%v", act)
 	}
-	if len(backend.saved) != 1 || backend.saved[0] != 2 {
-		t.Fatalf("expected SaveStateSlot(2), got %v", backend.saved)
+	if len(backend.saved) != 1 || backend.saved[0] != 3 {
+		t.Fatalf("expected SaveStateSlot(3), got %v", backend.saved)
 	}
-	if m.ssSlot != 2 {
-		t.Fatalf("expected the preview to stay on the saved slot 2, got %d", m.ssSlot)
+	if m.ssSlot != 3 {
+		t.Fatalf("expected the preview to stay on the saved slot 3, got %d", m.ssSlot)
 	}
 
-	// Load opens on the newest state and A restores it.
+	// Load opens on the newest state and A restores it. The stub records no
+	// timestamp for the slot it just saved, so slot 2 stays the newest.
 	m.updateMain(1 << platform.DeviceIDJoypadDown)
-	if m.cur().sel != loadRow || m.ssSlot != 0 {
-		t.Fatalf("expected Load on newest slot 0, cursor=%d slot=%d", m.cur().sel, m.ssSlot)
+	if m.cur().sel != loadRow || m.ssSlot != 2 {
+		t.Fatalf("expected Load on newest slot 2, cursor=%d slot=%d", m.cur().sel, m.ssSlot)
 	}
 	if act := m.updateMain(1 << platform.DeviceIDJoypadA); act != SignalClose || m.IsOpen() {
 		t.Fatalf("expected SignalClose on load, act=%v open=%v", act, m.IsOpen())
 	}
-	if len(backend.loaded) != 1 || backend.loaded[0] != 0 {
-		t.Fatalf("expected LoadState(0), got %v", backend.loaded)
+	if len(backend.loaded) != 1 || backend.loaded[0] != 2 {
+		t.Fatalf("expected LoadState(2), got %v", backend.loaded)
 	}
 
 	// Saving over an occupied slot asks first; B keeps the state.

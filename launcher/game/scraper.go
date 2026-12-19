@@ -468,7 +468,7 @@ type Scraper struct {
 // ssJob pairs a game with its attempt count so permanently failing entries
 // are dropped instead of looping forever.
 type ssJob struct {
-	entry    GameEntry
+	entry    Game
 	attempts int
 }
 
@@ -495,7 +495,7 @@ func (s *Scraper) Close() error {
 }
 
 // Enqueue adds games to the scrape queue. Safe to call on every rescan; entries whose library status is already final are skipped when processed.
-func (s *Scraper) Enqueue(games []GameEntry) {
+func (s *Scraper) Enqueue(games []Game) {
 	s.mu.Lock()
 	inQueue := make(map[string]bool, len(s.pending))
 	for _, j := range s.pending {
@@ -527,12 +527,12 @@ func (s *Scraper) Nudge() {
 }
 
 // ssJobKey identifies a game within the queue. The card is part of the key: the same title can exist on both cards.
-func ssJobKey(g GameEntry) string {
+func ssJobKey(g Game) string {
 	return g.Root + "\x00" + g.System + "\x00" + g.Title
 }
 
 // romsDirFor resolves the ROM root a game belongs to. Art is always written next to the ROMs it belongs to, on that game's card.
-func (s *Scraper) romsDirFor(g GameEntry) string {
+func (s *Scraper) romsDirFor(g Game) string {
 	if g.Root != "" {
 		return filepath.Join(g.Root, "roms")
 	}
@@ -638,7 +638,7 @@ func (s *Scraper) next() (ssJob, bool) {
 }
 
 // needsArt reports whether the library still considers a game pending. A screenshot alone is not complete: it gets one lookup for the wheel.
-func (s *Scraper) needsArt(g GameEntry) bool {
+func (s *Scraper) needsArt(g Game) bool {
 	// fileExists reports whether path is a regular file or directory.
 	fileExists := func(path string) bool {
 		_, err := os.Stat(path)
@@ -665,7 +665,7 @@ func (s *Scraper) requeue(job ssJob) {
 }
 
 // scrapeOne fetches and saves the artwork of a single game: the screenshot background and the wheel logo. A hash miss is retried by filename before it is persisted as unmatched.
-func (s *Scraper) scrapeOne(g GameEntry) error {
+func (s *Scraper) scrapeOne(g Game) error {
 	if len(g.Versions) == 0 {
 		return nil
 	}
@@ -773,7 +773,7 @@ func (s *Scraper) sleep(d time.Duration) {
 }
 
 // markMissing persists that the API could not match this game.
-func (s *Scraper) markMissing(g GameEntry) error {
+func (s *Scraper) markMissing(g Game) error {
 	romsDir := s.romsDirFor(g)
 	if err := librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusUnmatched); err != nil {
 		return err
@@ -785,7 +785,7 @@ func (s *Scraper) markMissing(g GameEntry) error {
 }
 
 // markScraped persists that the API provided artwork for this game.
-func (s *Scraper) markScraped(g GameEntry) error {
+func (s *Scraper) markScraped(g Game) error {
 	romsDir := s.romsDirFor(g)
 	return librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped)
 }
@@ -849,7 +849,7 @@ func (s *Scraper) MatchArt(ctx context.Context, match SSMatch) (SSMatchArt, erro
 }
 
 // ApplyMatch writes a match's art under the game's title — the on-disk naming contract the browser reads — and marks the game scraped.
-func (s *Scraper) ApplyMatch(g GameEntry, art SSMatchArt) error {
+func (s *Scraper) ApplyMatch(g Game, art SSMatchArt) error {
 	romsDir := s.romsDirFor(g)
 	dir := SSMediaDir(romsDir, g.System)
 	if err := os.MkdirAll(dir, 0755); err != nil {

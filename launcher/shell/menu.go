@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -122,10 +123,11 @@ type Menu struct {
 	// savestates exposes the running game's savestate slots; a no-op backend while no game runs.
 	savestates SavestatesBackend
 
-	// Savestates strip snapshot, refreshed on open and after each edit
-	ssSlots []game.SavestateSlot
-	ssImgs  map[int]*ebiten.Image
-	ssSlot  int // strip slot cursor
+	// The running game drives the savestate strip through its Saves list,
+	// refreshed on open and after each edit. ssSlot is the previewed slot.
+	ssGame game.Game
+	ssImgs map[int]*ebiten.Image
+	ssSlot int
 
 	// ssCompact latches a deleted slot: the stack renumbers its survivors only
 	// when the user leaves the menu, so the hole stays visible while deleting.
@@ -236,15 +238,16 @@ func (m *Menu) SetEffects(e EffectsBackend) {
 // SavestatesBackend exposes the running game's savestate slots to the menu. It
 // is implemented by game.GameSession; while no game runs the menu binds nopSavestates.
 type SavestatesBackend interface {
+	// Game is the running game, its Saves refreshed from the card.
+	Game() game.Game
 	SaveStateSlot(slot int) error
 	ActiveStateSlot() int
-	Slots() []game.SavestateSlot
+	Slots() []game.Save
 	LoadState(slot int) error
 	DeleteState(slot int) error
 	// CompactSlots renumbers the existing slots to fill the gaps left by
 	// deleted states, like a stack.
 	CompactSlots() error
-	Thumbnail(slot int) (image.Image, bool)
 }
 
 // SetSavestates binds the running game's savestate backend; nil restores the no-op backend.
@@ -286,13 +289,13 @@ func (nopCoreOptions) ApplyOptions(map[string]string, game.CoreOptionScope) erro
 // Load rows inert while no game runs.
 type nopSavestates struct{}
 
-func (nopSavestates) SaveStateSlot(int) error           { return errNoGameBackend }
-func (nopSavestates) ActiveStateSlot() int              { return 0 }
-func (nopSavestates) Slots() []game.SavestateSlot       { return nil }
-func (nopSavestates) LoadState(int) error               { return errNoGameBackend }
-func (nopSavestates) DeleteState(int) error             { return errNoGameBackend }
-func (nopSavestates) CompactSlots() error               { return nil }
-func (nopSavestates) Thumbnail(int) (image.Image, bool) { return nil, false }
+func (nopSavestates) Game() game.Game         { return game.Game{} }
+func (nopSavestates) SaveStateSlot(int) error { return errNoGameBackend }
+func (nopSavestates) ActiveStateSlot() int    { return 0 }
+func (nopSavestates) Slots() []game.Save      { return nil }
+func (nopSavestates) LoadState(int) error     { return errNoGameBackend }
+func (nopSavestates) DeleteState(int) error   { return errNoGameBackend }
+func (nopSavestates) CompactSlots() error     { return nil }
 
 // nopDiscs reports an empty tray, so the Switch Disc entry never appears.
 type nopDiscs struct{}
@@ -550,13 +553,11 @@ func (m *Menu) mainItems() []MenuItem {
 		items := []MenuItem{
 			{name: "Continue", open: func() Signal { m.sfx.PlayBack(); m.Close(); return SignalClose }},
 			{
-				name:  "Save",
-				open:  func() Signal { m.saveSlot(m.ssSlot); return signalNone },
-				cycle: func(dir int) { m.stepSlot(dir, true) },
-				aux:   func() { m.deleteState(m.ssSlot) },
-				focus: func() {
-					m.ssSlot = min(m.savestates.ActiveStateSlot(), m.slotCount(true)-1)
-				},
+				name:    "Save",
+				open:    func() Signal { m.saveSlot(m.ssSlot); return signalNone },
+				cycle:   func(dir int) { m.stepSlot(dir, true) },
+				aux:     func() { m.deleteState(m.ssSlot) },
+				focus:   func() { m.ssSlot = m.savestates.ActiveStateSlot() },
 				preview: func(dst *ebiten.Image, r image.Rectangle) { m.drawSlotPreview(dst, r, true) },
 				hints:   []barItem{{Badge: "A", Text: "Save"}, {Badge: "X", Text: "Delete"}, {Badge: "B", Text: "Resume"}},
 			},
@@ -652,13 +653,20 @@ func (m *Menu) updateMain(pressed uint32) Signal {
 // The Save and Load rows act on a previewed slot: left/right steps it, A
 // writes or restores it, X deletes it. Overwrites and restores ask first.
 
-// slotCount is the number of preview positions for Save or Load. Save always offers one extra empty slot at the end; Load lists only existing slots.
-func (m *Menu) slotCount(save bool) int {
-	n := len(m.ssSlots)
-	if save {
-		n++
+// slotPositions lists the slots the strip steps through in order: every
+// existing slot, plus the next free one when Save may extend the list.
+func (m *Menu) slotPositions(save bool) []int {
+	saves := m.ssGame.Saves
+	positions := make([]int, 0, len(saves)+1)
+	after := -1
+	for _, s := range saves {
+		positions = append(positions, s.Slot)
+		after = s.Slot
 	}
-	return n
+	if save {
+		positions = append(positions, game.NextEmptySlot(saves, after))
+	}
+	return positions
 }
 
 // focusSlot seeds the row's preview state when it takes the cursor.
@@ -670,27 +678,31 @@ func (m *Menu) focusSlot(it MenuItem) {
 
 // focusNewestState seeds the Load preview on the newest existing state.
 func (m *Menu) focusNewestState() {
-	if newest := game.NewestSavestate(m.ssSlots); newest != nil {
+	if newest := m.ssGame.NewestSave(); newest != nil {
 		m.ssSlot = newest.Slot
 		return
 	}
 	m.ssSlot = 0
 }
 
-// stepSlot moves the Save/Load preview by one slot, wrapping over the used
-// slots (plus the spare Save slot).
+// stepSlot moves the Save/Load preview to the next position, wrapping over the
+// existing slots (plus the spare Save slot).
 func (m *Menu) stepSlot(dir int, save bool) {
-	count := m.slotCount(save)
-	if count == 0 {
+	positions := m.slotPositions(save)
+	if len(positions) == 0 {
 		return
 	}
-	m.ssSlot = (m.ssSlot + dir + count) % count
+	idx := slices.Index(positions, m.ssSlot)
+	if idx < 0 {
+		idx = 0
+	}
+	m.ssSlot = positions[(idx+dir+len(positions))%len(positions)]
 	m.sfx.PlayNav()
 }
 
 // saveSlot writes into the previewed slot, asking before overwriting.
 func (m *Menu) saveSlot(slot int) {
-	if slot >= 0 && slot < len(m.ssSlots) && m.ssSlots[slot].Exists {
+	if _, exists := m.ssGame.Save(slot); exists {
 		m.requestConfirm(slot, false, false)
 		return
 	}
@@ -699,11 +711,11 @@ func (m *Menu) saveSlot(slot int) {
 
 // loadSlot restores the previewed slot and resumes the game.
 func (m *Menu) loadSlot(slot int) Signal {
-	if len(m.ssSlots) == 0 {
+	if len(m.ssGame.Saves) == 0 {
 		m.setStatus("No saves found")
 		return signalNone
 	}
-	if slot < 0 || slot >= len(m.ssSlots) || !m.ssSlots[slot].Exists {
+	if _, exists := m.ssGame.Save(slot); !exists {
 		m.setStatus(fmt.Sprintf("Slot %d is empty", slot+1))
 		return signalNone
 	}
@@ -798,7 +810,7 @@ func (m *Menu) updateSaveConfirm(pressed uint32) Signal {
 
 // deleteState removes the given savestate slot and refreshes the strip. The preview falls back to the preceding slot (or the newest survivor), so it never lands on the hole the delete just left.
 func (m *Menu) deleteState(slot int) {
-	if slot < 0 || slot >= len(m.ssSlots) || !m.ssSlots[slot].Exists {
+	if _, exists := m.ssGame.Save(slot); !exists {
 		m.setStatus("No save to delete")
 		return
 	}
@@ -809,7 +821,7 @@ func (m *Menu) deleteState(slot int) {
 		m.ssCompact = true
 	}
 	m.refreshSavestates()
-	m.ssSlot = game.PreviousStateSlot(m.ssSlots, slot)
+	m.ssSlot = game.PreviousSlot(m.ssGame.Saves, slot)
 }
 
 // restoreState loads a confirmed slot, reporting failures in the menu.
@@ -823,28 +835,29 @@ func (m *Menu) restoreState(slot int) bool {
 
 // refreshSavestates re-snapshots the slots and clears cached thumbnails.
 func (m *Menu) refreshSavestates() {
-	m.ssSlots = m.savestates.Slots()
+	m.ssGame.Saves = m.savestates.Slots()
 	for _, img := range m.ssImgs {
 		if img != nil {
 			img.Deallocate()
 		}
 	}
 	m.ssImgs = make(map[int]*ebiten.Image)
-	if m.ssSlot > len(m.ssSlots) {
-		m.ssSlot = len(m.ssSlots)
+	if m.ssSlot > len(m.ssGame.Saves) {
+		m.ssSlot = len(m.ssGame.Saves)
 	}
 }
 
 // stateThumb decodes and caches the preview thumbnail of a slot, returning nil when the slot has none.
 func (m *Menu) stateThumb(slot int) *ebiten.Image {
-	if slot >= len(m.ssSlots) || !m.ssSlots[slot].HasThumbnail {
+	save, exists := m.ssGame.Save(slot)
+	if !exists || save.Thumbnail == "" {
 		return nil
 	}
 	if img, ok := m.ssImgs[slot]; ok {
 		return img
 	}
 	var img *ebiten.Image
-	if src, has := m.savestates.Thumbnail(slot); has {
+	if src, err := util.DecodeImageFile(save.Thumbnail); err == nil {
 		img = ebiten.NewImageFromImage(src)
 	}
 	m.ssImgs[slot] = img
@@ -859,27 +872,22 @@ func (m *Menu) drawSlotPreview(screen *ebiten.Image, content image.Rectangle, sa
 	)
 	r := image.Rect(content.Max.X-thumbW, content.Min.Y, content.Max.X, content.Min.Y+thumbH)
 
-	if m.ssSlot < 0 || (!save && len(m.ssSlots) == 0) {
+	positions := m.slotPositions(save)
+	idx := slices.Index(positions, m.ssSlot)
+	if idx < 0 {
 		DrawText(screen, "No saves found", float64(r.Min.X), float64(vcenterY(r.Min.Y, r.Dy(), textBody, weightRegular)),
 			TextOptions{Size: textBody, Color: theme.menuTextMuted})
 		return
 	}
-	if m.ssSlot >= m.slotCount(save) {
-		return
-	}
 
-	var info game.SavestateSlot
-	if m.ssSlot < len(m.ssSlots) {
-		info = m.ssSlots[m.ssSlot]
-	}
 	caption := fmt.Sprintf("Slot %d · Empty", m.ssSlot+1)
-	if info.Exists {
+	if info, exists := m.ssGame.Save(m.ssSlot); exists {
 		caption = fmt.Sprintf("Slot %d · %s ago", m.ssSlot+1, util.DescribeAge(time.Since(info.ModTime)))
 	}
 	// A slot with no thumbnail still occupies the card's box, so the preview
 	// keeps its geometry and the caption reads as the title.
 	drawMedia(screen, r, Media{Image: m.stateThumb(m.ssSlot)}, caption, "", true, true)
-	drawPageDots(screen, (r.Min.X+r.Max.X)/2, r.Max.Y+12, m.slotCount(save), m.ssSlot, true)
+	drawPageDots(screen, (r.Min.X+r.Max.X)/2, r.Max.Y+12, len(positions), idx, true)
 }
 
 // --- Options page ---

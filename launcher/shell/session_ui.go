@@ -20,8 +20,7 @@ func (a *App) pausedForTouch(fn func() error) error {
 // saveStateSlot serializes the running game into the active slot. Saving into an occupied slot asks for confirmation first, hosted by the pause menu.
 func (a *App) saveStateSlot() {
 	slot := a.session.ActiveStateSlot()
-	slots := a.session.Slots()
-	if slot >= 0 && slot < len(slots) && slots[slot].Exists {
+	if _, exists := a.session.Game().Save(slot); exists {
 		if a.menu != nil {
 			a.session.Pause()
 			a.menu.Open(true, a.session.Title())
