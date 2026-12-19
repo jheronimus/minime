@@ -39,7 +39,7 @@ func TestOSKCoversAllPrintableASCII(t *testing.T) {
 }
 
 func TestMenuContextSwitching(t *testing.T) {
-	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
@@ -94,11 +94,23 @@ func TestMenuContextSwitching(t *testing.T) {
 	}
 }
 
-// stubCoreOptions records ApplyOptions calls for menu page tests.
-type stubCoreOptions struct {
+// stubRun is the menu's game backend for the page tests: it records every call
+// the Emulation, Effects, savestate and tray pages make. Fields left zero
+// behave like an option-less, slot-less, single-disc game.
+type stubRun struct {
 	options []game.CoreOption
-	applied []appliedCoreOptions
+	effects *game.Screen
 	err     error
+
+	applied []appliedCoreOptions
+	slots   []game.Save
+	active  int
+	saved   []int
+	loaded  []int
+	deleted []int
+	discs   int
+	current int
+	swapped []int
 }
 
 type appliedCoreOptions struct {
@@ -106,9 +118,9 @@ type appliedCoreOptions struct {
 	scope  game.CoreOptionScope
 }
 
-func (s *stubCoreOptions) Options() []game.CoreOption { return s.options }
+func (s *stubRun) Options() []game.CoreOption { return s.options }
 
-func (s *stubCoreOptions) ApplyOptions(values map[string]string, scope game.CoreOptionScope) error {
+func (s *stubRun) ApplyOptions(values map[string]string, scope game.CoreOptionScope) error {
 	if s.err != nil {
 		return s.err
 	}
@@ -116,8 +128,57 @@ func (s *stubCoreOptions) ApplyOptions(values map[string]string, scope game.Core
 	return nil
 }
 
+func (s *stubRun) EffectOptions() []game.CoreOption {
+	if s.effects == nil {
+		return nil
+	}
+	return s.effects.Options()
+}
+
+func (s *stubRun) SetEffect(key, value string) {
+	if s.effects != nil {
+		s.effects.SetOption(key, value)
+	}
+}
+
+func (s *stubRun) Game() game.Game { return game.Game{Title: "Test", Saves: s.slots} }
+
+func (s *stubRun) SaveStateSlot(slot int) error {
+	s.saved = append(s.saved, slot)
+	if slot >= len(s.slots) {
+		s.slots = append(s.slots, game.Save{Slot: slot, ModTime: time.Now()})
+	}
+	s.active = slot + 1
+	return nil
+}
+
+func (s *stubRun) ActiveStateSlot() int { return s.active }
+
+func (s *stubRun) Slots() []game.Save { return s.slots }
+
+func (s *stubRun) LoadState(slot int) error {
+	s.loaded = append(s.loaded, slot)
+	return nil
+}
+
+func (s *stubRun) DeleteState(slot int) error {
+	s.deleted = append(s.deleted, slot)
+	return nil
+}
+
+func (s *stubRun) CompactSlots() error { return nil }
+
+func (s *stubRun) DiskCount() int   { return s.discs }
+func (s *stubRun) CurrentDisk() int { return s.current }
+
+func (s *stubRun) SwapDisk(index int) error {
+	s.current = index
+	s.swapped = append(s.swapped, index)
+	return nil
+}
+
 func TestMenuGameSettingsPage(t *testing.T) {
-	backend := &stubCoreOptions{options: []game.CoreOption{
+	backend := &stubRun{options: []game.CoreOption{
 		{
 			Key: "region", Label: "Region", Default: "auto", Value: "auto",
 			Choices: []game.CoreOptionChoice{
@@ -128,12 +189,12 @@ func TestMenuGameSettingsPage(t *testing.T) {
 		},
 		{Key: "locked", Label: "Locked", Default: "on", Value: "on"},
 	}}
-	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
-	m.SetCoreOptions(backend)
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
+	m.BindRun(backend)
 	m.Open(true, "Test")
 
 	// Without a backend bound, selecting game.Core Options must not enter the page.
-	plain := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
+	plain := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
 	plain.Open(true, "Test")
 	plain.cur().sel = 3 // Options
 	if act := plain.updateMain(1 << platform.DeviceIDJoypadA); act != signalNone || plain.page != menuPageOptions {
@@ -152,8 +213,8 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	if act := m.updateOptions(1 << platform.DeviceIDJoypadA); act != signalNone || m.page != menuPageGameSettings {
 		t.Fatalf("expected core options page, page=%v act=%v", m.page, act)
 	}
-	if len(m.gs.items) != 2 {
-		t.Fatalf("expected 2 options, got %d", len(m.gs.items))
+	if len(m.opt) != 2 {
+		t.Fatalf("expected 2 options, got %d", len(m.opt))
 	}
 
 	// Right stages a change; the backend is untouched until a save.
@@ -161,14 +222,14 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	if len(backend.applied) != 0 {
 		t.Fatalf("editing reached the core: %+v", backend.applied)
 	}
-	if m.gs.draft["region"] != "ntsc-u" || m.gs.items[0].Value != "ntsc-u" {
-		t.Fatalf("draft = %v value = %q", m.gs.draft, m.gs.items[0].Value)
+	if m.draft["region"] != "ntsc-u" || m.opt[0].Value != "ntsc-u" {
+		t.Fatalf("draft = %v value = %q", m.draft, m.opt[0].Value)
 	}
 
 	// Left stages the previous choice.
 	m.updateGameSettings(1 << platform.DeviceIDJoypadLeft)
-	if m.gs.draft["region"] != "auto" || m.gs.items[0].Value != "auto" {
-		t.Fatalf("draft = %v value = %q", m.gs.draft, m.gs.items[0].Value)
+	if m.draft["region"] != "auto" || m.opt[0].Value != "auto" {
+		t.Fatalf("draft = %v value = %q", m.draft, m.opt[0].Value)
 	}
 
 	// Down to the choice-less option; Left/Right must not add a draft entry.
@@ -177,33 +238,33 @@ func TestMenuGameSettingsPage(t *testing.T) {
 		t.Fatalf("expected cursor 1, got %d", m.cur().Cursor())
 	}
 	m.updateGameSettings(1<<platform.DeviceIDJoypadLeft | 1<<platform.DeviceIDJoypadRight)
-	if _, ok := m.gs.draft["locked"]; ok {
-		t.Fatalf("choice-less option was staged: %v", m.gs.draft)
+	if _, ok := m.draft["locked"]; ok {
+		t.Fatalf("choice-less option was staged: %v", m.draft)
 	}
 
 	// X resets the focused option to its default in the draft.
 	m.updateGameSettings(1 << platform.DeviceIDJoypadUp)
 	m.updateGameSettings(1 << platform.DeviceIDJoypadRight)
 	m.updateGameSettings(1 << platform.DeviceIDJoypadX)
-	if m.gs.draft["region"] != "auto" || m.gs.items[0].Value != "auto" {
-		t.Fatalf("X did not reset the draft: %v", m.gs.draft)
+	if m.draft["region"] != "auto" || m.opt[0].Value != "auto" {
+		t.Fatalf("X did not reset the draft: %v", m.draft)
 	}
 
 	// B opens the save-scope prompt; B again returns to the list.
 	m.updateGameSettings(1 << platform.DeviceIDJoypadB)
-	if !m.gs.saveAsk || m.page != menuPageGameSettings {
-		t.Fatalf("expected save prompt, prompt=%v page=%v", m.gs.saveAsk, m.page)
+	if !m.saveAsk || m.page != menuPageGameSettings {
+		t.Fatalf("expected save prompt, prompt=%v page=%v", m.saveAsk, m.page)
 	}
 	m.updateGameSettings(1 << platform.DeviceIDJoypadB)
-	if m.gs.saveAsk || m.page != menuPageGameSettings {
-		t.Fatalf("B should return to the list, prompt=%v page=%v", m.gs.saveAsk, m.page)
+	if m.saveAsk || m.page != menuPageGameSettings {
+		t.Fatalf("B should return to the list, prompt=%v page=%v", m.saveAsk, m.page)
 	}
 
 	// X in the prompt discards the draft and leaves; nothing was saved.
 	m.updateGameSettings(1 << platform.DeviceIDJoypadB)
 	m.updateGameSettings(1 << platform.DeviceIDJoypadX)
-	if m.gs.saveAsk || m.page != menuPageOptions || len(backend.applied) != 0 {
-		t.Fatalf("discard: prompt=%v page=%v applied=%v", m.gs.saveAsk, m.page, backend.applied)
+	if m.saveAsk || m.page != menuPageOptions || len(backend.applied) != 0 {
+		t.Fatalf("discard: prompt=%v page=%v applied=%v", m.saveAsk, m.page, backend.applied)
 	}
 
 	// Re-enter, stage a change and save it for this game.
@@ -237,8 +298,8 @@ func TestMenuGameSettingsPage(t *testing.T) {
 	m.updateGameSettings(1 << platform.DeviceIDJoypadRight)
 	m.updateGameSettings(1 << platform.DeviceIDJoypadB)
 	m.updateGameSettings(1 << platform.DeviceIDJoypadA)
-	if !m.gs.saveAsk || m.page != menuPageGameSettings {
-		t.Fatalf("failed save closed the prompt, prompt=%v page=%v", m.gs.saveAsk, m.page)
+	if !m.saveAsk || m.page != menuPageGameSettings {
+		t.Fatalf("failed save closed the prompt, prompt=%v page=%v", m.saveAsk, m.page)
 	}
 	if m.getStatus() == "" {
 		t.Fatal("failed save did not report an error")
@@ -258,49 +319,33 @@ func TestMenuGameSettingsPage(t *testing.T) {
 }
 
 func TestMenuCloseDropsCoreOptionDraft(t *testing.T) {
-	backend := &stubCoreOptions{options: []game.CoreOption{
+	backend := &stubRun{options: []game.CoreOption{
 		{Key: "region", Label: "Region", Default: "auto", Value: "auto",
 			Choices: []game.CoreOptionChoice{{Value: "auto"}, {Value: "pal"}}},
 	}}
-	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
-	m.SetCoreOptions(backend)
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
+	m.BindRun(backend)
 	m.Open(true, "Test")
 	m.enterGameSettings()
 	m.updateGameSettings(1 << platform.DeviceIDJoypadRight)
-	if m.gs.draft == nil {
+	if m.draft == nil {
 		t.Fatal("expected a staged edit")
 	}
 
 	m.Close()
-	if m.gs.draft != nil || m.gs.saveAsk {
-		t.Fatalf("close kept the draft: %v prompt=%v", m.gs.draft, m.gs.saveAsk)
+	if m.draft != nil || m.saveAsk {
+		t.Fatalf("close kept the draft: %v prompt=%v", m.draft, m.saveAsk)
 	}
 	if len(backend.applied) != 0 {
 		t.Fatalf("close applied staged edits: %+v", backend.applied)
 	}
 }
 
-// stubDiscs records tray changes for the multi-disc menu tests.
-type stubDiscs struct {
-	count   int
-	current int
-	swapped []int
-}
-
-func (s *stubDiscs) DiskCount() int   { return s.count }
-func (s *stubDiscs) CurrentDisk() int { return s.current }
-
-func (s *stubDiscs) SwapDisk(index int) error {
-	s.current = index
-	s.swapped = append(s.swapped, index)
-	return nil
-}
-
 func TestMenuDiskPage(t *testing.T) {
-	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
 
 	// Single-disc games never get a tray entry.
-	m.SetDiscs(&stubDiscs{count: 1})
+	m.BindRun(&stubRun{discs: 1})
 	m.Open(true, "Test")
 	for _, it := range m.mainItems() {
 		if it.name == "Switch disc" {
@@ -308,8 +353,8 @@ func TestMenuDiskPage(t *testing.T) {
 		}
 	}
 
-	discs := &stubDiscs{count: 3}
-	m.SetDiscs(discs)
+	discs := &stubRun{discs: 3}
+	m.BindRun(discs)
 	m.Open(true, "Test")
 	items := m.mainItems()
 	diskRow := -1
@@ -417,7 +462,7 @@ func TestMenuScreenScraperPage(t *testing.T) {
 	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	scraper := game.NewScraper(settings, platformtest.NewWiFi(), t.TempDir(), nil, nil)
 	t.Cleanup(func() { _ = scraper.Close() })
-	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth(), Settings: settings, Scraper: scraper})
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), settings, scraper, nil, nil)
 	m.Open(false, "")
 
 	// The Interface page hosts the ScreenScraper account entry.
@@ -439,14 +484,14 @@ func TestMenuScreenScraperPage(t *testing.T) {
 	if m.updateScreenScraper(1<<platform.DeviceIDJoypadA) != signalNone || m.osk == nil {
 		t.Fatalf("expected OSK from login row, page=%v", m.page)
 	}
-	if m.osk.req.masked {
+	if m.osk.masked {
 		t.Errorf("login prompt must not be masked")
 	}
 	if got := m.osk.kb.text(); got != "" {
 		t.Errorf("login prompt must start empty, got %q", got)
 	}
-	if !strings.Contains(m.osk.req.hint, "not set") {
-		t.Errorf("login hint must report the stored state, got %q", m.osk.req.hint)
+	if !strings.Contains(m.osk.hint, "not set") {
+		t.Errorf("login hint must report the stored state, got %q", m.osk.hint)
 	}
 	m.osk.kb.buf = []rune("myuser")
 	m.submitOSK()
@@ -462,7 +507,7 @@ func TestMenuScreenScraperPage(t *testing.T) {
 	if m.updateScreenScraper(1<<platform.DeviceIDJoypadA) != signalNone || m.osk == nil {
 		t.Fatalf("expected OSK from password row, page=%v", m.page)
 	}
-	if !m.osk.req.masked {
+	if !m.osk.masked {
 		t.Errorf("password prompt must be masked")
 	}
 	m.osk.kb.buf = []rune("secret")
@@ -483,8 +528,8 @@ func TestMenuScreenScraperPage(t *testing.T) {
 	if got := m.osk.kb.text(); got != "" {
 		t.Errorf("login prompt must never prefill the stored value, got %q", got)
 	}
-	if !strings.Contains(m.osk.req.hint, "set") {
-		t.Errorf("reopened login hint must report the stored state, got %q", m.osk.req.hint)
+	if !strings.Contains(m.osk.hint, "set") {
+		t.Errorf("reopened login hint must report the stored state, got %q", m.osk.hint)
 	}
 	m.submitOSK()
 	if m.osk == nil {
@@ -510,9 +555,9 @@ func TestMenuScreenScraperPage(t *testing.T) {
 
 func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth(), Settings: settings})
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), settings, nil, nil, nil)
 	m.Open(false, "")
-	m.openOSK(oskRequest{heading: "ScreenScraper login", submit: func(string) {}})
+	m.openOSK(&oskPrompt{heading: "ScreenScraper login", submit: func(string) {}})
 	m.osk.kb.buf = nil
 	m.submitOSK()
 	if m.osk == nil {
@@ -524,14 +569,14 @@ func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 }
 
 func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
-	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
 	m.Open(false, "")
 	m.page = menuPageWiFi
 	m.openOSK(m.wifiOSK(platform.WiFiNetwork{SSID: "CoffeeShop"}, ""))
-	if m.osk == nil || m.osk.req.heading != "Password: CoffeeShop" {
-		t.Fatalf("unexpected OSK state: page=%v req=%+v", m.page, m.osk.req)
+	if m.osk == nil || m.osk.heading != "Password: CoffeeShop" {
+		t.Fatalf("unexpected OSK state: page=%v req=%+v", m.page, m.osk)
 	}
-	if !m.osk.req.masked {
+	if !m.osk.masked {
 		t.Errorf("wifi passphrase prompt must be masked")
 	}
 	m.osk.kb.buf = []rune("hunter2")
@@ -540,55 +585,17 @@ func TestMenuOSKCancelReturnsToWiFi(t *testing.T) {
 	}
 }
 
-// stubSavestates records savestate backend calls for menu page tests.
-type stubSavestates struct {
-	slots   []game.Save
-	active  int
-	saved   []int
-	loaded  []int
-	deleted []int
-}
-
-func (s *stubSavestates) Game() game.Game {
-	return game.Game{Title: "Test", Saves: s.slots}
-}
-
-func (s *stubSavestates) SaveStateSlot(slot int) error {
-	s.saved = append(s.saved, slot)
-	if slot >= len(s.slots) {
-		s.slots = append(s.slots, game.Save{Slot: slot, ModTime: time.Now()})
-	}
-	s.active = slot + 1
-	return nil
-}
-
-func (s *stubSavestates) ActiveStateSlot() int { return s.active }
-
-func (s *stubSavestates) Slots() []game.Save { return s.slots }
-
-func (s *stubSavestates) LoadState(slot int) error {
-	s.loaded = append(s.loaded, slot)
-	return nil
-}
-
-func (s *stubSavestates) DeleteState(slot int) error {
-	s.deleted = append(s.deleted, slot)
-	return nil
-}
-
-func (s *stubSavestates) CompactSlots() error { return nil }
-
 func TestMenuSaveLoadEntries(t *testing.T) {
 	// Slot 1 is a hole: the Save target. The strip walks the existing slots and
 	// the spare one past the tail, never the hole itself.
 	now := time.Now()
 	slots := []game.Save{{Slot: 0, ModTime: now}, {Slot: 2, ModTime: now.Add(time.Minute)}}
-	backend := &stubSavestates{slots: slots, active: 1}
-	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
-	m.SetSavestates(backend)
+	backend := &stubRun{slots: slots, active: 1}
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
+	m.BindRun(backend)
 
 	// Save without a backend is inert instead of panicking.
-	plain := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
+	plain := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
 	plain.Open(true, "Test")
 	plain.cur().sel = 1 // Save
 	if act := plain.updateMain(1 << platform.DeviceIDJoypadA); act != signalNone || !plain.IsOpen() {
@@ -692,13 +699,13 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 }
 
 func TestMenuEffectsPage(t *testing.T) {
-	e := game.NewEffects(nil, "gba", 640, 480, true)
-	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
-	m.SetEffects(e)
+	e := game.NewScreen(nil, "gba", 640, 480, true)
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
+	m.BindRun(&stubRun{effects: e})
 	m.Open(true, "Test")
 
 	// Without a session bound, Effects must not enter the page.
-	plain := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
+	plain := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
 	plain.Open(true, "Test")
 	plain.cur().sel = 3 // Options
 	plain.updateMain(1 << platform.DeviceIDJoypadA)
@@ -715,8 +722,8 @@ func TestMenuEffectsPage(t *testing.T) {
 	if act := m.updateOptions(1 << platform.DeviceIDJoypadA); act != signalNone || m.page != menuPageEffects {
 		t.Fatalf("expected Effects page, page=%v act=%v", m.page, act)
 	}
-	if len(m.fx.items) != 4 { // scaling, effect, sharpness, bezel
-		t.Fatalf("expected 4 rows in Aspect, got %d", len(m.fx.items))
+	if len(m.opt) != 4 { // scaling, effect, sharpness, bezel
+		t.Fatalf("expected 4 rows in Aspect, got %d", len(m.opt))
 	}
 
 	// Aspect -> Native adds the Scale Factor row.
@@ -731,12 +738,12 @@ func TestMenuEffectsPage(t *testing.T) {
 	if scaling != "native" {
 		t.Fatalf("scaling = %q, want native", scaling)
 	}
-	if len(m.fx.items) != 5 {
-		t.Fatalf("expected 5 rows in Native, got %d", len(m.fx.items))
+	if len(m.opt) != 5 {
+		t.Fatalf("expected 5 rows in Native, got %d", len(m.opt))
 	}
 
 	// The Bezel row is last and enables the artwork for the session.
-	m.cur().sel = len(m.fx.items) - 1
+	m.cur().sel = len(m.opt) - 1
 	m.updateEffects(1 << platform.DeviceIDJoypadRight)
 	if !e.BezelOn() {
 		t.Fatal("expected the bezel to be enabled")
@@ -771,14 +778,11 @@ func (u *stubUpdater) Apply(start func(), fail func(error), reboot func()) {
 
 func TestMenuUpdateProgressScreen(t *testing.T) {
 	upd := &stubUpdater{pending: &Update{Available: true, Board: "h700", AssetSize: 1 << 20}}
-	m := NewMenu(MenuConfig{
-		WiFi: platformtest.NewWiFi(),
-		BT:   platformtest.NewBluetooth(),
-		NewUpdater: func(onMain func(func()), setStatus func(string), setBusy func(bool)) Updater {
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil,
+		func(onMain func(func()), setStatus func(string), setBusy func(bool)) Updater {
 			upd.onMain, upd.setBusy = onMain, setBusy
 			return upd
-		},
-	})
+		})
 	m.Open(false, "")
 
 	m.startUpdateCheck()

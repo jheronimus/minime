@@ -81,7 +81,7 @@ type App struct {
 	// any prompt waits until no game is running.
 	cards                   *platform.CardManager
 	replica                 *platform.SettingsReplica
-	dialog                  *Dialog
+	dialog                  *MenuList
 	cardPrompted            bool
 	firstFrameLogged        bool
 	launcherFirstDrawLogged bool
@@ -242,7 +242,7 @@ func (a *App) drawChromeSurface(dst *ebiten.Image, painted bool) {
 // drawDialogSurface renders the modal dialog (card format, settings sync).
 func (a *App) drawDialogSurface(dst *ebiten.Image) {
 	if a.dialog != nil {
-		a.dialog.Draw(dst)
+		a.dialog.Draw(dst, dst.Bounds())
 	}
 }
 
@@ -332,16 +332,7 @@ func (a *App) initServices() {
 	scraper := game.NewScraper(a.settings, wifi, a.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
 	browser.SetScraper(scraper)
 
-	menu := NewMenu(MenuConfig{
-		Audio:      audioSvc,
-		Input:      input,
-		WiFi:       wifi,
-		BT:         bt,
-		Settings:   a.settings,
-		Scraper:    scraper,
-		Sounds:     sfx,
-		NewUpdater: a.newUpdater,
-	})
+	menu := NewMenu(audioSvc, input, wifi, bt, a.settings, scraper, sfx, a.newUpdater)
 	menu.OnRestart = a.requestRestart
 
 	a.input = input
@@ -513,10 +504,7 @@ func (a *App) launch(g game.Game) {
 	}
 	a.session = session
 	a.currentLaunch = &g
-	a.menu.SetCoreOptions(session)
-	a.menu.SetSavestates(session)
-	a.menu.SetDiscs(session)
-	a.menu.SetEffects(session.Effects())
+	a.menu.BindRun(session)
 	// The app loop presents the newest frame; the session paces the core on its
 	// own goroutine from here on.
 	ebiten.SetTPS(ebiten.SyncWithFPS)
@@ -536,10 +524,7 @@ func (a *App) closeSession() {
 			Placement: platform.PlacementTopLeft,
 		})
 	}
-	a.menu.SetCoreOptions(nil)
-	a.menu.SetSavestates(nil)
-	a.menu.SetDiscs(nil)
-	a.menu.SetEffects(nil)
+	a.menu.BindRun(nil)
 	_ = a.session.Close()
 	a.session = nil
 	// The quit game becomes the launcher's boot focus for next time.
@@ -895,7 +880,7 @@ func (a *App) draw(screen *ebiten.Image) {
 // updateDialog routes one input poll through the open dialog, plays the matching interface Sound and runs its answer when it closes. pressed is edge-only: the arbiter gives dialog owners no auto-repeat.
 func (a *App) updateDialog(pressed uint32) {
 	d := a.dialog
-	switch d.Update(pressed) {
+	switch d.ClassifyDialog(pressed) {
 	case DialogMoved:
 		a.sfx.PlayNav()
 	case DialogConfirmed:
@@ -906,8 +891,8 @@ func (a *App) updateDialog(pressed uint32) {
 		return
 	}
 	a.dialog = nil
-	if d.OnAnswer != nil {
-		d.OnAnswer(d.Cursor())
+	if d.onAnswer != nil {
+		d.onAnswer(d.Cursor())
 	}
 }
 
@@ -934,7 +919,6 @@ func (a *App) chromeStatus() StatusBar {
 		s.Charging = bat.Charging
 	}
 	s.Time = time.Now().Format("15:04")
-	s.OnScrim = a.menu != nil && a.menu.IsOpen()
 	return s
 }
 
@@ -957,11 +941,11 @@ func (a *App) Layout(w, h int) (int, int) {
 // raiseFormatPrompt offers to prepare an unusable card. Formatting erases the card, so it always takes an explicit yes.
 func (a *App) raiseFormatPrompt() {
 	a.cardPrompted = true
-	a.dialog = &Dialog{}
+	a.dialog = new(MenuList)
 	*a.dialog = NewDialog("TF2 is not FAT32",
 		"Format it as a Minime TF2 card?\nEverything on it will be erased.",
 		"Format", "Cancel")
-	a.dialog.OnAnswer = func(choice int) {
+	a.dialog.onAnswer = func(choice int) {
 		if choice != 0 {
 			return
 		}
@@ -984,7 +968,7 @@ func (a *App) promptSettingsSync(d platform.SyncDecision) bool {
 	a.dispatch.Post(func() {
 		a.cardPrompted = true
 		dlg := NewDialog(d.Title, d.Body, "Apply TF2's", "Keep TF1's")
-		dlg.OnAnswer = func(choice int) { answer <- choice }
+		dlg.onAnswer = func(choice int) { answer <- choice }
 		a.dialog = &dlg
 	})
 	return <-answer == 0
@@ -995,9 +979,9 @@ func (a *App) promptSettingsSync(d platform.SyncDecision) bool {
 // adopted file so a pre-reboot save cannot write the stale copy back.
 func (a *App) confirmSettingsAdoption() {
 	_ = a.settings.Reload()
-	a.dialog = &Dialog{}
+	a.dialog = new(MenuList)
 	*a.dialog = NewDialog("Settings applied", "Reboot the device to take effect?", "Reboot", "Later")
-	a.dialog.OnAnswer = func(choice int) {
+	a.dialog.onAnswer = func(choice int) {
 		if choice == 0 {
 			a.requestRestart()
 		}

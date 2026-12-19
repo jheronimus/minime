@@ -316,7 +316,7 @@ func (b *Browser) withPrompt(g game.Game) *game.Game {
 // updatePrompt resolves the Resume / Start Over chooser and returns the game with its savestate slot set when the player confirms. pressed is edge-only: the arbiter gives Dialog owners no auto-repeat.
 func (b *Browser) updatePrompt(pressed uint32) *game.Game {
 	p := b.prompt
-	switch p.dlg.Update(pressed) {
+	switch p.dlg.ClassifyDialog(pressed) {
 	case DialogMoved:
 		b.sfx.PlayNav()
 	case DialogCancelled:
@@ -483,11 +483,11 @@ func (b *Browser) render(dst *ebiten.Image, w, h int) {
 		}
 		drawStatusLine(dst, h, s)
 	} else {
-		drawKeyHints(dst, 16, h-32, b.shelf.FocusedHints(), false)
+		drawKeyHints(dst, 16, h-32, b.shelf.FocusedHints())
 	}
 
 	if b.prompt != nil {
-		b.prompt.dlg.Draw(dst)
+		b.prompt.dlg.Draw(dst, dst.Bounds())
 	}
 }
 
@@ -632,8 +632,8 @@ type gameEdit struct {
 
 	status string // transient message shown in place of the key hints
 
-	kb       *oskPrompt  // the rescrape keyboard covers the screen while open
-	kbReopen *oskRequest // B on the results reopens the keyboard with this request
+	kb       *oskPrompt // the rescrape keyboard covers the screen while open
+	kbReopen *oskPrompt // B on the results reopens the keyboard with this prompt
 
 	searching      bool
 	matches        []game.SSMatch
@@ -643,8 +643,8 @@ type gameEdit struct {
 	previewLogo    *ebiten.Image
 	chosen         game.SSMatch
 
-	confirm *Dialog // delete confirmation on geScreenDelete
-	deleted bool    // set once deleteGame succeeds
+	confirm *MenuList // delete confirmation on geScreenDelete
+	deleted bool      // set once deleteGame succeeds
 }
 
 // newGameEdit opens the editor for g.
@@ -716,8 +716,8 @@ func (ge *gameEdit) editItems() []MenuItem {
 	}
 	return append(items,
 		MenuItem{name: "Rescrape", open: func() Signal {
-			ge.kb = &oskPrompt{}
-			ge.kb.open(ge.scrapeOSK(ge.game.Title))
+			ge.kb = ge.scrapePrompt(ge.game.Title)
+			ge.kb.open()
 			ge.kbReopen = nil
 			return signalNone
 		}},
@@ -829,8 +829,7 @@ func (ge *gameEdit) update(b *Browser, pressed uint32) {
 		case oskSubmit:
 			text := ge.kb.text()
 			ge.kb = nil
-			req := ge.scrapeOSK(text)
-			ge.kbReopen = &req
+			ge.kbReopen = ge.scrapePrompt(text)
 			ge.startSearch(b, text)
 		}
 		return
@@ -870,10 +869,10 @@ func (ge *gameEdit) updateEdit(b *Browser, pressed uint32) {
 	}
 }
 
-// scrapeOSK builds the rescrape keyboard request; the B-reopen path reuses it
+// scrapePrompt builds the rescrape keyboard prompt; the B-reopen path reuses it
 // so the heading and hint survive.
-func (ge *gameEdit) scrapeOSK(initial string) oskRequest {
-	return oskRequest{
+func (ge *gameEdit) scrapePrompt(initial string) *oskPrompt {
+	return &oskPrompt{
 		heading: "Rescrape",
 		hint:    ge.game.Title + " · " + ge.game.System,
 		initial: initial,
@@ -903,8 +902,8 @@ func (ge *gameEdit) updateMatches(b *Browser, pressed uint32) {
 	if pressed&(1<<platform.DeviceIDJoypadB) != 0 {
 		b.sfx.PlayBack()
 		if ge.kbReopen != nil {
-			ge.kb = &oskPrompt{}
-			ge.kb.open(*ge.kbReopen)
+			ge.kb = ge.kbReopen
+			ge.kb.open()
 			ge.kbReopen = nil
 		}
 		ge.backToParent()
@@ -950,7 +949,7 @@ func (ge *gameEdit) updateDelete(b *Browser, pressed uint32) {
 	if ge.confirm == nil {
 		return
 	}
-	switch ge.confirm.Update(pressed) {
+	switch ge.confirm.ClassifyDialog(pressed) {
 	case DialogCancelled:
 		b.sfx.PlayBack()
 		ge.confirm = nil
@@ -1106,7 +1105,7 @@ func (ge *gameEdit) draw(screen *ebiten.Image, w, h int, thumb *game.ArtSlot) {
 			MenuItem{name: ge.chosen.Name, value: ge.chosen.Value()}, false, rowStyle{centered: true})
 	case geScreenDelete:
 		if ge.confirm != nil {
-			ge.confirm.Draw(screen)
+			ge.confirm.Draw(screen, screen.Bounds())
 		}
 	default:
 		page.SetItems(ge.pageItems())
@@ -1169,7 +1168,7 @@ func (ge *gameEdit) drawHints(screen *ebiten.Image, h int) {
 			hints = []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
 		}
 	}
-	drawKeyHints(screen, 16, h-32, hints, false)
+	drawKeyHints(screen, 16, h-32, hints)
 }
 
 // SetScraper attaches the scraper after construction: the scraper itself needs

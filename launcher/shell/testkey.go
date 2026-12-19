@@ -69,7 +69,7 @@ func (m *Menu) keyTestExtra(screen *ebiten.Image, content image.Rectangle) {
 	for i, g := range m.testGroups() {
 		r := image.Rect(content.Min.X, content.Min.Y+i*testRowH, content.Max.X, content.Min.Y+(i+1)*testRowH)
 		DrawText(screen, g.label, float64(r.Min.X+16), float64(vcenterY(r.Min.Y, r.Dy(), textSmall, weightRegular)),
-			TextOptions{Size: textSmall, Color: theme.menuTextMuted})
+			TextOptions{Size: textSmall, Color: theme.textMuted})
 		x := r.Min.X + 150
 		y := r.Min.Y + (r.Dy()-30)/2
 		for _, k := range g.keys {

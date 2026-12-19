@@ -5,7 +5,7 @@ import (
 )
 
 func TestAudioBufferPassThroughAndWrap(t *testing.T) {
-	ab := NewAudioBuffer()
+	ab := NewSound()
 	ab.SetRates(48000, 48000)
 
 	// Write 4 frames (16 bytes) and read them back in two chunks.
@@ -43,7 +43,7 @@ func TestAudioBufferPassThroughAndWrap(t *testing.T) {
 }
 
 func TestAudioBufferResample(t *testing.T) {
-	ab := NewAudioBuffer()
+	ab := NewSound()
 	ab.SetRates(44100, 48000)
 
 	// 441 stereo frames (~10ms at 44.1kHz) should produce ~480 frames (~1920 bytes) at 48kHz.

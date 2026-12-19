@@ -43,24 +43,3 @@ func TestChromeDrivesPresentOnChange(t *testing.T) {
 		t.Fatal("tray should show Wi-Fi as disconnected")
 	}
 }
-
-// TestChromeScrimTracksMenu checks the tray restyles with the menu without
-// that counting as a content change on its own: OnScrim is part of the value,
-// so opening the menu repaints the tray once and then settles.
-func TestChromeScrimTracksMenu(t *testing.T) {
-	a := &App{}
-	if got := a.chromeStatus().OnScrim; got {
-		t.Fatal("tray should not be on a scrim with no menu")
-	}
-
-	a.menu = func() *Menu { m := NewMenu(MenuConfig{}); m.Open(false, ""); return m }()
-	a.chrome = a.chromeStatus()
-	if !a.chrome.OnScrim {
-		t.Fatal("an open menu should restyle the tray")
-	}
-	a.chromeShown = a.chrome
-	a.chrome = a.chromeStatus()
-	if a.chrome != a.chromeShown {
-		t.Fatal("a settled menu should not keep requesting frames")
-	}
-}

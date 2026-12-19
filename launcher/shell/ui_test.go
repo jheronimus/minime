@@ -595,22 +595,22 @@ func TestForgetArtDropsCompositesForReleasedImage(t *testing.T) {
 // between any number of actions, not just the two the old classifier allowed.
 func TestDialogStepsEveryAction(t *testing.T) {
 	d := NewDialog("Delete game", "Removes the ROM.", "Cancel", "Keep saves", "Delete")
-	if ev := d.Update(1 << platform.DeviceIDJoypadDown); ev != DialogMoved || d.sel != 1 {
+	if ev := d.ClassifyDialog(1 << platform.DeviceIDJoypadDown); ev != DialogMoved || d.sel != 1 {
 		t.Fatalf("Down: ev=%v sel=%d, want DialogMoved and 1", ev, d.sel)
 	}
-	if ev := d.Update(1 << platform.DeviceIDJoypadRight); ev != DialogMoved || d.sel != 2 {
+	if ev := d.ClassifyDialog(1 << platform.DeviceIDJoypadRight); ev != DialogMoved || d.sel != 2 {
 		t.Fatalf("Right: ev=%v sel=%d, want DialogMoved and 2", ev, d.sel)
 	}
 	// Arrows wrap, so a two-action Dialog toggles exactly as it used to.
-	if ev := d.Update(1 << platform.DeviceIDJoypadDown); ev != DialogMoved || d.sel != 0 {
+	if ev := d.ClassifyDialog(1 << platform.DeviceIDJoypadDown); ev != DialogMoved || d.sel != 0 {
 		t.Fatalf("wrapping Down: ev=%v sel=%d, want DialogMoved and 0", ev, d.sel)
 	}
-	if ev := d.Update(1 << platform.DeviceIDJoypadB); ev != DialogCancelled || d.sel != 2 {
+	if ev := d.ClassifyDialog(1 << platform.DeviceIDJoypadB); ev != DialogCancelled || d.sel != 2 {
 		t.Fatalf("B: ev=%v sel=%d, want DialogCancelled onto the last action", ev, d.sel)
 	}
 	// Up/Left on a two-action Dialog must still toggle, not cancel out.
 	d.sel = 0
-	if ev := d.Update(1 << platform.DeviceIDJoypadUp); ev != DialogMoved || d.sel != 2 {
+	if ev := d.ClassifyDialog(1 << platform.DeviceIDJoypadUp); ev != DialogMoved || d.sel != 2 {
 		t.Fatalf("Up: ev=%v sel=%d, want a wrap to 2", ev, d.sel)
 	}
 }

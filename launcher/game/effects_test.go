@@ -58,7 +58,7 @@ func TestEffectsBezelAvailability(t *testing.T) {
 		{"gba", 1280, 720, true, "", false},       // bezels are 640x480 only
 	}
 	for _, tt := range tests {
-		e := NewEffects(nil, tt.system, tt.panelW, tt.panelH, tt.internal)
+		e := NewScreen(nil, tt.system, tt.panelW, tt.panelH, tt.internal)
 		e.SetOption("scaling", tt.scaling)
 		if got := e.HasBezel(); got != tt.wantBezel {
 			t.Errorf("%s %dx%d scaling=%q: HasBezel = %v, want %v",
@@ -87,7 +87,7 @@ func TestEffectsOptionsRows(t *testing.T) {
 		return true
 	}
 
-	e := NewEffects(nil, "gba", 640, 480, true)
+	e := NewScreen(nil, "gba", 640, 480, true)
 	if got, want := keys(e.Options()), []string{"scaling", "effect", "sharpness", "bezel"}; !equal(got, want) {
 		t.Fatalf("aspect rows = %v, want %v", got, want)
 	}
@@ -101,7 +101,7 @@ func TestEffectsOptionsRows(t *testing.T) {
 	}
 
 	// No artwork: the Bezel row is not offered at all.
-	plain := NewEffects(nil, "sfc", 640, 480, true)
+	plain := NewScreen(nil, "sfc", 640, 480, true)
 	for _, it := range plain.Options() {
 		if it.Key == "bezel" {
 			t.Fatal("Bezel row offered for a system without artwork")
@@ -109,7 +109,7 @@ func TestEffectsOptionsRows(t *testing.T) {
 	}
 }
 func TestEffectsIntegerScale(t *testing.T) {
-	e := &Effects{}
+	e := &Screen{}
 	// Game Boy 160x144 on a 640x480 panel: three whole multiples fit.
 	if got := e.integerScale(160, 144, 640, 480); got != 3 {
 		t.Fatalf("auto scale = %v, want 3", got)
