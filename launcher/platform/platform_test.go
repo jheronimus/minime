@@ -7,9 +7,9 @@ import "testing"
 func TestTVConnectedNeverUsesSpeakers(t *testing.T) {
 	for _, headphones := range []bool{false, true} {
 		for _, bluetooth := range []bool{false, true} {
-			s := State{HDMI: true, Jack: headphones, BluetoothAudio: bluetooth}
-			if s.Audio() == AudioSpeakers {
-				t.Fatalf("hdmi=true jack=%v bluetooth=%v: got speakers", headphones, bluetooth)
+			p := &Platform{HDMI: true, Headphones: headphones, BluetoothAudio: bluetooth}
+			if got := resolveAudio(p); got == AudioSpeakers {
+				t.Fatalf("hdmi=true headphones=%v bluetooth=%v: got speakers", headphones, bluetooth)
 			}
 		}
 	}
@@ -18,61 +18,75 @@ func TestTVConnectedNeverUsesSpeakers(t *testing.T) {
 // TestHeadphonesBeatBluetooth pins the order: a cable is deliberate, and a
 // headset whose battery dies must not move the sound mid-session.
 func TestHeadphonesBeatBluetooth(t *testing.T) {
-	s := State{Jack: true, BluetoothAudio: true}
-	if got := s.Audio(); got != AudioHeadphones {
-		t.Fatalf("wired and bluetooth attached: got %v, want headphones", got)
+	p := &Platform{Headphones: true, BluetoothAudio: true}
+	if got := resolveAudio(p); got != AudioHeadphones {
+		t.Fatalf("wired and bluetooth attached: got %s, want headphones", got)
 	}
 }
 
 // TestBluetoothBeatsHDMI pins the order for a paired headset with a TV attached.
 func TestBluetoothBeatsHDMI(t *testing.T) {
-	s := State{HDMI: true, BluetoothAudio: true}
-	if got := s.Audio(); got != AudioBluetooth {
-		t.Fatalf("hdmi and bluetooth attached: got %v, want bluetooth", got)
+	p := &Platform{HDMI: true, BluetoothAudio: true}
+	if got := resolveAudio(p); got != AudioBluetooth {
+		t.Fatalf("hdmi and bluetooth attached: got %s, want bluetooth", got)
 	}
 }
 
 // TestSpeakersWhenNothingIsAttached pins the fallback.
 func TestSpeakersWhenNothingIsAttached(t *testing.T) {
-	if got := (State{}).Audio(); got != AudioSpeakers {
-		t.Fatalf("nothing attached: got %v, want speakers", got)
+	if got := resolveAudio(&Platform{}); got != AudioSpeakers {
+		t.Fatalf("nothing attached: got %s, want speakers", got)
 	}
 }
 
 // TestHDMIVideoLeavesAudioAlone pins that video and audio are separate choices:
 // a TV changes where the picture goes and not what the audio endpoint is.
 func TestHDMIVideoLeavesAudioAlone(t *testing.T) {
-	if got := (State{HDMI: true}).Video(); got != VideoHDMI {
-		t.Fatalf("hdmi attached: got video %v", got)
+	p := &Platform{HDMI: true, Headphones: true}
+	if got := resolveVideo(p); got != VideoHDMI {
+		t.Fatalf("hdmi attached: got video %s", got)
 	}
-	if got := (State{HDMI: true, Jack: true}).Audio(); got != AudioHeadphones {
-		t.Fatalf("hdmi with headphones: got audio %v", got)
+	if got := resolveAudio(p); got != AudioHeadphones {
+		t.Fatalf("hdmi with headphones: got audio %s", got)
 	}
 }
 
 // TestPanelWithoutTV pins the fallback display.
 func TestPanelWithoutTV(t *testing.T) {
-	if got := (State{}).Video(); got != VideoPanel {
-		t.Fatalf("no hdmi: got video %v", got)
+	if got := resolveVideo(&Platform{}); got != VideoPanel {
+		t.Fatalf("no hdmi: got video %s", got)
 	}
 }
 
-// TestPadNameChangeIsAChange pins that the loop notices a renamed node: two pads
-// with the same device but a different name are not the same set.
-func TestPadNameChangeIsAChange(t *testing.T) {
-	before := State{Pads: []Pad{{Device: "/dev/input/event3", Name: "Pad A"}}}
-	after := State{Pads: []Pad{{Device: "/dev/input/event3", Name: "Pad B"}}}
-	if !changed(before, after) {
-		t.Fatal("a renamed pad did not count as a change")
+// TestSaveKeepsOnlyPreferences pins that the settings file carries the four user
+// preferences and nothing read from the OS.
+func TestSaveKeepsOnlyPreferences(t *testing.T) {
+	path := t.TempDir() + "/platform.json"
+	p := &Platform{Brightness: 30, Volume: 70, WiFi: true, HDMI: true, Battery: 42}
+	if err := p.Save(path); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Brightness != 30 || got.Volume != 70 || !got.WiFi {
+		t.Fatalf("preferences did not survive: %+v", got)
+	}
+	if got.HDMI || got.Battery != 0 {
+		t.Fatalf("detected hardware leaked into the settings file: %+v", got)
 	}
 }
 
-// TestCardOrderIsAChange pins that the same cards in another order are a change,
-// because the boot card is listed first.
-func TestCardOrderIsAChange(t *testing.T) {
-	a := State{Cards: []Card{{Root: "/"}, {Root: "/mnt/sdcard2", Data: true}}}
-	b := State{Cards: []Card{{Root: "/mnt/sdcard2", Data: true}, {Root: "/"}}}
-	if !changed(a, b) {
-		t.Fatal("a reordered card set did not count as a change")
+// TestLoadMissingFileIsFirstBoot pins that an absent settings file is not an
+// error and yields the coded defaults.
+func TestLoadMissingFileIsFirstBoot(t *testing.T) {
+	got, err := Load(t.TempDir() + "/absent.json")
+	if err != nil {
+		t.Fatalf("missing file reported an error: %v", err)
+	}
+	if got.Volume == 0 {
+		t.Fatal("defaults were not applied")
 	}
 }
