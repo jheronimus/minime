@@ -122,6 +122,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 
 	sysInfo := core.GetSystemInfo()
 
+	s := &GameSession{core: core, video: cfg.Video, input: cfg.Input, sound: NewSound()}
+
 	var (
 		romData   []byte
 		entryPath string
@@ -134,6 +136,9 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			core.Deinit()
 		} else {
 			core.UnloadHandle()
+		}
+		if s.screen != nil {
+			s.screen.Close()
 		}
 		if tempDir != "" {
 			_ = os.RemoveAll(tempDir)
@@ -172,20 +177,26 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	}
 	game.Saves = FindSavestates(game.SaveDir(), GameTitle(romPath))
 	coreID := coreName(cfg.Game.CorePath)
-	s := &GameSession{
-		game:             game,
-		title:            GameTitle(romPath),
-		core:             core,
-		video:            cfg.Video,
-		input:            cfg.Input,
-		sound:            NewSound(),
-		tempDir:          tempDir,
-		coreName:         coreID,
-		settings:         cfg.Settings,
-		coreOptions:      make(map[string]string),
-		persistedOptions: persistedCoreOptions(cfg.Settings, game.RomsDir(), game.System, game.Title, coreID),
-		prof:             newFrameProfiler(),
+	s.game = game
+	s.title = GameTitle(romPath)
+	s.tempDir = tempDir
+	s.coreName = coreID
+	s.settings = cfg.Settings
+	s.coreOptions = make(map[string]string)
+	s.persistedOptions = persistedCoreOptions(cfg.Settings, game.RomsDir(), game.System, game.Title, coreID)
+	s.prof = newFrameProfiler()
+
+	// The screen exists before the core can publish geometry: retro_init and
+	// retro_load_game both fire SET_GEOMETRY callbacks through applyGeometry.
+	panelW, panelH := platform.DefaultWidth, platform.DefaultHeight
+	// Bezel art belongs to the handheld panel. A hotplug re-execs the launcher,
+	// so the HDMI state captured here stays valid for the whole session.
+	internal := true
+	if cfg.Video != nil {
+		panelW, panelH = cfg.Video.PanelSize()
+		internal = !cfg.Video.HDMI()
 	}
+	s.screen = NewScreen(cfg.Settings, game.System, panelW, panelH, internal)
 
 	pixelFormat := PixelFormat0RGB1555
 
@@ -382,16 +393,6 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	}
 	s.sound.SetRates(sampleRate, platform.OutputSampleRate)
 	s.sound.Open(cfg.Audio)
-
-	panelW, panelH := platform.DefaultWidth, platform.DefaultHeight
-	// Bezel art belongs to the handheld panel. A hotplug re-execs the launcher,
-	// so the HDMI state captured here stays valid for the whole session.
-	internal := true
-	if cfg.Video != nil {
-		panelW, panelH = cfg.Video.PanelSize()
-		internal = !cfg.Video.HDMI()
-	}
-	s.screen = NewScreen(cfg.Settings, game.System, panelW, panelH, internal)
 
 	s.FrameController = NewFrameController(FrameConfig{
 		Core:     core,

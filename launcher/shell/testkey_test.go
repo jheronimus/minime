@@ -10,22 +10,22 @@ import (
 func TestMenuKeyTesterLauncherOnly(t *testing.T) {
 	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
 	m.Open(false, "")
-	m.cur().sel = 2 // Interface
-	if act := m.updateMain(1 << platform.DeviceIDJoypadA); act != signalNone || m.page != menuPageInterface {
+	m.Cur().sel = idxOf(m.mainItems(), "Interface")
+	if act := m.Update(press(platform.DeviceIDJoypadA)); act != signalNone || m.page != int(pageInterface) {
 		t.Fatalf("expected interface page, page=%v act=%v", m.page, act)
 	}
-	m.cur().sel = 3 // Key tester, below Theme, Interface sounds and game.Scraper account
-	if act := m.updateInterface(1 << platform.DeviceIDJoypadA); act != signalNone || m.page != menuPageKeyTest {
+	m.Cur().sel = idxOf(m.interfaceItems(), "Key tester")
+	if act := m.Update(press(platform.DeviceIDJoypadA)); act != signalNone || m.page != int(pageKeyTest) {
 		t.Fatalf("expected key tester page, page=%v act=%v", m.page, act)
 	}
 	// B is swallowed so the tester can report it; Start+Select quits.
-	if act := m.updateKeyTest(1 << platform.DeviceIDJoypadB); act != signalNone || m.page != menuPageKeyTest {
+	if act := m.Update(press(platform.DeviceIDJoypadB)); act != signalNone || m.page != int(pageKeyTest) {
 		t.Fatalf("B must not leave the tester, page=%v act=%v", m.page, act)
 	}
 	if !m.CapturesInput() {
 		t.Fatal("key tester must capture global input")
 	}
-	if act := m.updateKeyTest(1<<platform.DeviceIDJoypadStart | 1<<platform.DeviceIDJoypadSelect); act != signalNone || m.page != menuPageInterface {
+	if act := m.Update(press(platform.DeviceIDJoypadStart) | press(platform.DeviceIDJoypadSelect)); act != signalNone || m.page != int(pageInterface) {
 		t.Fatalf("expected Start+Select back on Interface, page=%v act=%v", m.page, act)
 	}
 

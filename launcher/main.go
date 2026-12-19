@@ -66,7 +66,7 @@ func main() {
 	splashStop := make(chan struct{})
 	go boot.RunFramebufferSplash(splash, splashStop)
 
-	app := shell.NewApp(shell.AppConfig{
+	app := shell.NewShell(shell.Config{
 		Stop:       stop,
 		Cards:      cards,
 		Settings:   settings,
@@ -169,11 +169,10 @@ func initRuntime() {
 	util.BootProfile("startup.cleanup.done")
 }
 
-// bootSettings loads the persisted settings and applies the saved interface theme. It runs before anything that needs the theme or the user's volume.
+// bootSettings loads the persisted settings. It runs before anything that needs the user's volume.
 func bootSettings() *platform.SettingsStore {
 	util.BootProfile("settings.load.begin")
 	settings := platform.NewSettingsStore(platform.DefaultSettingsPath())
-	shell.UseTheme(shell.ThemeByName(settings.Snapshot().InterfaceTheme))
 	util.BootProfile("settings.load.done")
 	return settings
 }

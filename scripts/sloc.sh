@@ -1,12 +1,15 @@
 #!/bin/sh
-# Count production Go SLOC in launcher/: excludes tests, blank lines, comments.
+# Count production Go SLOC in launcher/, every package included: excludes
+# tests, test support, blank lines and comments.
 set -eu
 
 cd "$(dirname "$0")/.."
 
+# The launcher is a main package plus one subdirectory per domain, so the file
+# list has to descend into the packages rather than glob one level. platformtest
+# is imported only by _test.go files, so it is test support, not production.
 set --
-for f in launcher/*.go; do
-    case "$f" in *_test.go) continue ;; esac
+for f in $(find launcher -name '*.go' ! -name '*_test.go' ! -path '*/platformtest/*' | sort); do
     set -- "$@" "$f"
 done
 

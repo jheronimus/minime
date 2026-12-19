@@ -1,4 +1,5 @@
-// testkey.go is the key tester: the launcher-only page that reports every physical button's pressed state
+// testkey.go is the key tester: the launcher-only page that reports every
+// physical button's pressed state.
 package shell
 
 import (
@@ -15,7 +16,9 @@ type testKey struct {
 	bit   uint32
 }
 
-// every physical button grouped by where it sits on the handheld. Pressed state comes from the same raw mask the input service dispatches shortcuts from. L3/R3 only appear when the board actually has clickable sticks.
+// testGroups lists every physical button grouped by where it sits on the
+// handheld. Pressed state comes from the same raw mask the input service
+// dispatches shortcuts from.
 func (m *Menu) testGroups() []struct {
 	label string
 	keys  []testKey
@@ -44,38 +47,34 @@ func (m *Menu) testGroups() []struct {
 
 const testRowH = 34
 
-// enterKeyTest opens the button tester, which exists only in launcher mode. While it is open the app stops dispatching global shortcuts, so system keys such as B or MENU cannot leave the launcher behind the tester's back.
-func (m *Menu) enterKeyTest() {
-	m.enterPage(menuPageKeyTest)
-}
+// enterKeyTest opens the button tester, which exists only in launcher mode.
+func (m *Menu) enterKeyTest() { m.enterPage(pageKeyTest) }
 
 // CapturesInput reports whether the open page swallows global shortcut input.
 func (m *Menu) CapturesInput() bool {
-	return m.open && m.page == menuPageKeyTest
+	return m.open && m.page == int(pageKeyTest)
 }
 
-func (m *Menu) updateKeyTest(pressed uint32) Signal {
-	// Start+Select is the only way out; B and every other system chord are
-	// deliberately ignored so the tester can report them.
-	if pressed&(1<<platform.DeviceIDJoypadStart) != 0 && pressed&(1<<platform.DeviceIDJoypadSelect) != 0 {
-		m.backToParent()
-	}
-	return signalNone
-}
-
-// keyTestExtra paints the key matrix in place of the page's rows.
-func (m *Menu) keyTestExtra(screen *ebiten.Image, content image.Rectangle) {
-	raw := m.currentMask()
+// drawKeyTest paints the key matrix in place of the page's rows.
+func (m *Menu) drawKeyTest(dst *ebiten.Image, content image.Rectangle) {
 	for i, g := range m.testGroups() {
 		r := image.Rect(content.Min.X, content.Min.Y+i*testRowH, content.Max.X, content.Min.Y+(i+1)*testRowH)
-		DrawText(screen, g.label, float64(r.Min.X+16), float64(vcenterY(r.Min.Y, r.Dy(), textSmall, weightRegular)),
+		DrawText(dst, g.label, float64(r.Min.X+16), float64(vcenterY(r.Min.Y, r.Dy(), textSmall, weightRegular)),
 			TextOptions{Size: textSmall, Color: theme.textMuted})
 		x := r.Min.X + 150
 		y := r.Min.Y + (r.Dy()-30)/2
 		for _, k := range g.keys {
-			kw := keyCapWidth(k.label)
-			drawKeyCap(screen, image.Rect(x, y, x+kw, y+30), k.label, raw&k.bit != 0)
+			kw := keyCapWidthOf(k.label)
+			drawKeyCap(dst, image.Rect(x, y, x+kw, y+30), k.label, m.mask&k.bit != 0)
 			x += kw + 8
 		}
 	}
+}
+
+// keyCapWidthOf sizes one keycap for its label.
+func keyCapWidthOf(label string) int {
+	if _, ok := keyCapArrows[label]; ok {
+		return 38
+	}
+	return max(38, int(TextWidth(label, textTiny, weightSemiBold))+18)
 }
