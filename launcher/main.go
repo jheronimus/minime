@@ -205,19 +205,37 @@ func bootAudio(settings *platform.SettingsStore, boot, shutdown shell.Sound) *au
 		defer close(b.ready)
 		// The launcher may now start before PipeWire; retry the Pulse connection
 		// instead of failing the whole boot on the first refused socket. This
-		// runs behind the splash, so it never delays Ebiten.
+		// runs behind the splash, so it never delays Ebiten. Each attempt is
+		// bounded: a sound server that accepts the connection but never answers
+		// must not hold the boot forever, and retrying a wedged server only
+		// leaks more half-open clients, so a timeout ends the warm-up.
 		deadline := time.Now().Add(10 * time.Second)
 		var lastErr error
 		for {
-			a, err := platform.NewAudio(settings, nil)
-			if err == nil {
-				b.audio = a
-				util.BootProfile("audio.init.done")
-				b.sfx = shell.NewSoundEffects(a, settings, boot, shutdown)
-				util.BootProfile("sfx.init.done")
+			type attempt struct {
+				a   *platform.Audio
+				err error
+			}
+			ch := make(chan attempt, 1)
+			go func() {
+				a, err := platform.NewAudio(settings, nil)
+				ch <- attempt{a, err}
+			}()
+			select {
+			case r := <-ch:
+				if r.err == nil {
+					b.audio = r.a
+					util.BootProfile("audio.init.done")
+					b.sfx = shell.NewSoundEffects(r.a, settings, boot, shutdown)
+					util.BootProfile("sfx.init.done")
+					return
+				}
+				lastErr = r.err
+			case <-time.After(5 * time.Second):
+				lastErr = errors.New("audio init timed out")
+				b.err = lastErr
 				return
 			}
-			lastErr = err
 			if time.Now().After(deadline) {
 				b.err = lastErr
 				return

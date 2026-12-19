@@ -267,7 +267,10 @@ func (a *App) drawSurfaces(dst *ebiten.Image) {
 func (a *App) initServices() {
 	audioSvc, sfx, err := a.audioWait()
 	if err != nil {
-		fatal(err)
+		// A wedged sound server must not keep the UI on a blank screen:
+		// run silent instead. Every consumer below tolerates nil audio.
+		fmt.Fprintf(os.Stderr, "audio unavailable, continuing silent: %v\n", err)
+		audioSvc, sfx = nil, nil
 	}
 
 	wifi := platform.NewWiFiService(a.notify)
@@ -287,14 +290,18 @@ func (a *App) initServices() {
 	// consumers. The input listeners report the raw lid and jack switches, the
 	// power domain applies the sleep policy, the audio domain owns the route,
 	// and the cards domain owns the slot transitions.
-	audioSvc.SetNotify(a.notify)
-	audioSvc.SetRouteInputs(bt, a.video.HDMI)
+	if audioSvc != nil {
+		audioSvc.SetNotify(a.notify)
+		audioSvc.SetRouteInputs(bt, a.video.HDMI)
+	}
 	input.SetSwitchHandler(func(code uint16, value int32) {
 		switch code {
 		case platform.SwitchLid:
 			a.power.LidClosed(value == 1)
 		case platform.SwitchHeadphoneInsert:
-			audioSvc.SetHeadphones(value == 1)
+			if audioSvc != nil {
+				audioSvc.SetHeadphones(value == 1)
+			}
 		}
 	})
 	a.cards.SetNotify(a.notify)
@@ -312,7 +319,9 @@ func (a *App) initServices() {
 			}
 		})
 	})
-	audioSvc.Watch()
+	if audioSvc != nil {
+		audioSvc.Watch()
+	}
 	a.cards.Watch()
 
 	browser := NewBrowser(BrowserConfig{

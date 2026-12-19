@@ -243,7 +243,7 @@ func (b *Browser) SetStatus(msg string) {
 func (b *Browser) Update(pressed uint32) *game.LaunchRequest {
 	b.dispatch.Drain()
 	b.refreshGames()
-	return b.Update(pressed)
+	return b.update(pressed)
 }
 
 // update routes one input poll through the open overlays and the list itself.
