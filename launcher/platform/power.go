@@ -3,6 +3,8 @@ package platform
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 // probeCharger reports whether external power is connected.
@@ -26,7 +28,8 @@ func probeBattery() int {
 		if err != nil {
 			continue
 		}
-		if n, ok := atoi(data); ok && n >= 0 && n <= 100 {
+		n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err == nil && n >= 0 && n <= 100 {
 			return n
 		}
 	}
@@ -36,8 +39,8 @@ func probeBattery() int {
 		if err != nil {
 			continue
 		}
-		uv, ok := atoi(data)
-		if !ok || uv <= 0 {
+		uv, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || uv <= 0 {
 			continue
 		}
 		return liionPercent(uv)

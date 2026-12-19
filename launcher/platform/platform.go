@@ -15,7 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
+	"strings"
 	"time"
 )
 
@@ -172,17 +172,5 @@ func readTrimmed(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return string(trimSpace(data)), nil
-}
-
-func trimSpace(data []byte) []byte {
-	for len(data) > 0 && (data[len(data)-1] == '\n' || data[len(data)-1] == ' ' || data[len(data)-1] == '\t') {
-		data = data[:len(data)-1]
-	}
-	return data
-}
-
-func atoi(data []byte) (int, bool) {
-	n, err := strconv.Atoi(string(trimSpace(data)))
-	return n, err == nil
+	return strings.TrimSpace(string(data)), nil
 }
