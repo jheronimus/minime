@@ -1,14 +1,15 @@
 #!/bin/sh
-# Count production Go SLOC in launcher/: excludes tests, blank lines, comments.
+# Count production Go SLOC in cmd/ and platform/: excludes tests, blank lines, comments.
 set -eu
 
 cd "$(dirname "$0")/.."
 
 set --
-for f in launcher/*.go; do
+for f in $(find launcher -name "*.go" 2>/dev/null | sort); do
     case "$f" in *_test.go) continue ;; esac
     set -- "$@" "$f"
 done
+[ "$#" -gt 0 ] || exit 0
 
 awk '
 BEGIN { state = "code" }
