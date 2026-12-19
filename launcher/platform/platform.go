@@ -8,7 +8,6 @@
 package platform
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,10 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
-
-const interval = time.Second
 
 // Route is where the picture or the sound goes. The prefixes keep the two lists
 // apart: video and audio both have an "hdmi" destination, and a bare string
@@ -108,7 +104,9 @@ func (p *Platform) Save(path string) error {
 
 // Refresh re-reads the endpoints, re-derives both routes, and reports whether
 // anything a caller acts on changed. It is called from the frame loop, so it
-// takes no lock and runs on one goroutine.
+// takes no lock and runs on one goroutine. That is also why there is no poll
+// loop here: a background goroutine writing these fields and the frame loop
+// reading them would need a lock the launcher does not otherwise have.
 func (p *Platform) Refresh() bool {
 	prev := *p
 	p.HDMI = probeHDMI()
@@ -125,21 +123,6 @@ func (p *Platform) Refresh() bool {
 		prev.HDMI != p.HDMI || prev.Headphones != p.Headphones ||
 		prev.Charger != p.Charger || prev.Battery != p.Battery ||
 		!slices.Equal(prev.Storage, p.Storage) || !slices.Equal(prev.Controls, p.Controls)
-}
-
-// Loop refreshes the device twice a second until ctx is done, and calls onChange
-// only when something changed. The frame loop may call Refresh itself instead.
-func Loop(ctx context.Context, p *Platform, onChange func()) {
-	for {
-		if p.Refresh() {
-			onChange()
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(interval):
-		}
-	}
 }
 
 func readTrimmed(path string) (string, error) {
