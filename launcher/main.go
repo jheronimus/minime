@@ -8,7 +8,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"unsafe"
 
+	"github.com/ebitengine/purego"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 
@@ -25,6 +27,7 @@ type app struct {
 }
 
 func main() {
+	initMusl()
 	runtimeCache()
 
 	path := filepath.Join(os.Getenv("HOME"), ".minime", "platform.json")
@@ -78,6 +81,31 @@ func (a *app) Draw(screen *ebiten.Image) {
 	}
 	for _, g := range a.p.Controls {
 		line("pad   %s  %s", g.Device, g.Name)
+	}
+}
+
+// initMusl fills the libc process-name pointers before any GL or DRM call. A
+// purego binary bypasses musl's __libc_start_main, so they stay NULL, and Mesa
+// queries them while it selects a device: the lookup returns 0 and GBM calls a
+// null pointer.
+func initMusl() {
+	for _, libName := range []string{"libc.musl-aarch64.so.1", "libc.musl-armhf.so.1", "libc.musl-x86_64.so.1"} {
+		libc, err := purego.Dlopen(libName, purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if err != nil {
+			continue
+		}
+		nameBytes := []byte("minime\x00")
+		namePtr := uintptr(unsafe.Pointer(&nameBytes[0]))
+		for _, sym := range []string{"program_invocation_name", "program_invocation_short_name", "__progname", "__progname_full"} {
+			addr, err := purego.Dlsym(libc, sym)
+			if err != nil || addr == 0 {
+				continue
+			}
+			var slot *uintptr
+			*(*uintptr)(unsafe.Pointer(&slot)) = addr
+			*slot = namePtr
+		}
+		return
 	}
 }
 
