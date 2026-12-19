@@ -18,8 +18,41 @@ linters:
     - staticcheck
     - tagalign
     - whitespace
+
+    # Size limits from STYLE.md. These gate new code only (see
+    # issues.new-from-rev), because the current tree predates the limit.
+    - funlen
+    - gocognit
+    - cyclop
+    - dupl
   settings:
     revive:
       rules:
         - name: unused-parameter
           disabled: true
+    funlen:
+      lines: 50
+      statements: 40
+    gocognit:
+      min-complexity: 25
+    cyclop:
+      max-complexity: 12
+    dupl:
+      threshold: 100
+  exclusions:
+    rules:
+      # A test case is allowed to be long and to repeat its setup.
+      - path: _test\.go
+        linters:
+          - funlen
+          - gocognit
+          - cyclop
+          - dupl
+
+issues:
+  # Report every instance, not a sample.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # Only fail on code that changed since the merge base. Delete this line to
+  # see the full backlog that STYLE.md is meant to pay down.
+  new-from-merge-base: main
