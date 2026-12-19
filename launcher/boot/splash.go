@@ -372,9 +372,9 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 	// Fill the buffer with the splash background before modesetting so the
 	// panel lights up off-white instead of flashing the buffer's initial black.
 	for i := 0; i+3 < len(mmapBuf); i += 4 {
-		mmapBuf[i+0] = shell.ActiveTheme().BG().B
-		mmapBuf[i+1] = shell.ActiveTheme().BG().G
-		mmapBuf[i+2] = shell.ActiveTheme().BG().R
+		mmapBuf[i+0] = shell.Palette.BG.B
+		mmapBuf[i+1] = shell.Palette.BG.G
+		mmapBuf[i+2] = shell.Palette.BG.R
 		mmapBuf[i+3] = 0xFF
 	}
 
@@ -1086,20 +1086,20 @@ func bootScene(w, h int) *scene {
 	xEEnd := xStart + totalW - 3
 
 	word := func(text string, x float64, dur, fade float64) *prim {
-		return &prim{kind: primWord, dur: dur, ease: util.EaseOutBack, fade: fade, rise: 14, text: text, x: x, y: yLogo, size: logoSize, weight: shell.WeightBold, color: shell.ActiveTheme().Text()}
+		return &prim{kind: primWord, dur: dur, ease: util.EaseOutBack, fade: fade, rise: 14, text: text, x: x, y: yLogo, size: logoSize, weight: shell.WeightBold, color: shell.Palette.Text}
 	}
 	me := word("me", xStart+wMi+wNi, 0.22, 0.10)
 
 	return &scene{steps: []step{
 		// The opening dot is also the idle frame shown while audio warms up.
-		{at: 0, prims: []*prim{{kind: primDot, dur: 0.25, ease: util.EaseOutBack, r: 5, cx: float64(w) / 2, cy: yLogo + 46, until: 0.30, color: shell.ActiveTheme().Accent()}}},
+		{at: 0, prims: []*prim{{kind: primDot, dur: 0.25, ease: util.EaseOutBack, r: 5, cx: float64(w) / 2, cy: yLogo + 46, until: 0.30, color: shell.Palette.Accent}}},
 		// mi-ni-mē, each note timed to the word it belongs to.
 		{at: 0.30, note: noteBootMi, prims: []*prim{word("mi", xStart, 0.16, 0.08)}},
 		{at: 0.48, note: noteBootNi, prims: []*prim{word("ni", xStart+wMi, 0.16, 0.08)}},
 		{at: 0.68, note: noteBootMe, prims: []*prim{
 			me,
 			// The macron grows under "me" a beat after the word lands.
-			{kind: primBar, delay: 0.04, dur: 0.40, x: xEStart, x1: xEEnd, y: yLogo + 21, h: 7, rad: 3, color: shell.ActiveTheme().Accent(), host: me},
+			{kind: primBar, delay: 0.04, dur: 0.40, x: xEStart, x1: xEEnd, y: yLogo + 21, h: 7, rad: 3, color: shell.Palette.Accent, host: me},
 		}},
 	}}
 }
@@ -1118,7 +1118,7 @@ func shutdownScene(w, h int) *scene {
 	xEEnd := xStart + totalW - 3
 
 	word := func(text string, x float64, dur, fade float64) *prim {
-		return &prim{kind: primWord, dur: dur, ease: util.EaseOutCubic, fade: fade, rise: -8, text: text, x: x, y: yLogo, size: logoSize, weight: shell.WeightBold, color: shell.ActiveTheme().Text(), sceneFade: true}
+		return &prim{kind: primWord, dur: dur, ease: util.EaseOutCubic, fade: fade, rise: -8, text: text, x: x, y: yLogo, size: logoSize, weight: shell.WeightBold, color: shell.Palette.Text, sceneFade: true}
 	}
 	good := word("good", xStart, 0.22, 0.14)
 	bye := word("bye", xStart+wGood, 0.26, 0.16)
@@ -1127,10 +1127,10 @@ func shutdownScene(w, h int) *scene {
 		{at: 0.25, note: noteShutdownGood, prims: []*prim{good}},
 		{at: 0.55, note: noteShutdownBye, prims: []*prim{
 			bye,
-			{kind: primBar, delay: 0.05, dur: 0.45, x: xEStart, x1: xEEnd, y: yLogo + 21, h: 7, rad: 3, color: shell.ActiveTheme().Accent(), host: bye, sceneFade: true},
+			{kind: primBar, delay: 0.05, dur: 0.45, x: xEStart, x1: xEEnd, y: yLogo + 21, h: 7, rad: 3, color: shell.Palette.Accent, host: bye, sceneFade: true},
 		}},
 		// Closing dot bookend mirroring the opening dot of minimē.
-		{at: 2.40, prims: []*prim{{kind: primDot, dur: 0.20, outAt: 2.60, outDur: 0.30, outEase: util.EaseInCubic, alphaFollows: true, r: 5, cx: float64(w) / 2, cy: yLogo + 46, color: shell.ActiveTheme().Accent()}}},
+		{at: 2.40, prims: []*prim{{kind: primDot, dur: 0.20, outAt: 2.60, outDur: 0.30, outEase: util.EaseInCubic, alphaFollows: true, r: 5, cx: float64(w) / 2, cy: yLogo + 46, color: shell.Palette.Accent}}},
 	}}
 }
 
@@ -1161,9 +1161,9 @@ func chargingScene(w, h int) *scene {
 
 	return &scene{steps: []step{
 		{at: 0, prims: []*prim{
-			{kind: primWord, text: title, x: x, y: y, size: titleSize, weight: shell.WeightBold, color: shell.ActiveTheme().Text()},
-			{kind: primWord, text: hint, x: (float64(w) - hw) / 2, y: float64(h - 64), size: hintSize, weight: shell.WeightBold, color: shell.ActiveTheme().TextMuted()},
-			{kind: primHopDot, cy: y + 12, r: 4, color: shell.ActiveTheme().Accent(), stops: stops},
+			{kind: primWord, text: title, x: x, y: y, size: titleSize, weight: shell.WeightBold, color: shell.Palette.Text},
+			{kind: primWord, text: hint, x: (float64(w) - hw) / 2, y: float64(h - 64), size: hintSize, weight: shell.WeightBold, color: shell.Palette.TextMuted},
+			{kind: primHopDot, cy: y + 12, r: 4, color: shell.Palette.Accent, stops: stops},
 		}},
 	}}
 }
@@ -1378,7 +1378,7 @@ func (s *SplashState) Update() bool {
 // Draw renders the scene through Ebiten primitives plus the status pill.
 func (s *SplashState) Draw(screen *ebiten.Image) {
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
-	screen.Fill(shell.ActiveTheme().BG())
+	screen.Fill(shell.Palette.BG)
 	t, _ := s.Elapsed()
 	s.scene(w, h).draw(ebitenCanvas{dst: screen}, t)
 	s.drawPillE(screen, w, h)
@@ -1409,27 +1409,27 @@ func (s *SplashState) drawPillE(dst *ebiten.Image, w, h int) {
 	py0 := h - 72
 	shell.DrawSurface(dst, image.Rect(px0, py0, px0+pw, py0+ph), shell.SurfaceOptions{
 		Radius:  shell.RadiusPill,
-		Fill:    shell.ActiveTheme().Surface(),
-		Border:  shell.ActiveTheme().Border(),
+		Fill:    shell.Palette.Surface,
+		Border:  shell.Palette.Border,
 		BorderW: 1,
 	})
 	shell.DrawText(dst, msg, float64(w)/2, float64(py0+7), shell.TextOptions{
 		Size:   shell.TextSmall,
 		Weight: shell.WeightSemiBold,
-		Color:  shell.ActiveTheme().Text(),
+		Color:  shell.Palette.Text,
 		Align:  shell.AlignCenter,
 	})
 	if pct >= 0 {
 		bx0, by0, bx1, by1 := px0+24, py0+27, px0+pw-24, py0+32
 		shell.DrawSurface(dst, image.Rect(bx0, by0, bx1, by1), shell.SurfaceOptions{
 			Radius: 2,
-			Fill:   shell.ActiveTheme().SurfaceMuted(),
+			Fill:   shell.Palette.SurfaceMuted,
 		})
 		fw := int(float64(bx1-bx0) * pct)
 		if fw > 4 {
 			shell.DrawSurface(dst, image.Rect(bx0, by0, bx0+fw, by1), shell.SurfaceOptions{
 				Radius: 2,
-				Fill:   shell.ActiveTheme().Accent(),
+				Fill:   shell.Palette.Accent,
 			})
 		}
 	}
@@ -1444,17 +1444,17 @@ func (s *SplashState) drawPillC(dst *image.RGBA, w, h int, fonts *cpuFonts) {
 	const pw, ph = 256, 38
 	px0 := (w - pw) / 2
 	py0 := h - 72
-	fillRoundedRectRGBA(dst, px0, py0, px0+pw, py0+ph, ph/2, shell.ActiveTheme().Surface())
+	fillRoundedRectRGBA(dst, px0, py0, px0+pw, py0+ph, ph/2, shell.Palette.Surface)
 	if face := fonts.get(13, shell.WeightRegular); face != nil {
 		mw := face.width(msg)
-		face.draw(dst, msg, float64(px0)+(float64(pw)-mw)/2, float64(py0+7), shell.ActiveTheme().Text())
+		face.draw(dst, msg, float64(px0)+(float64(pw)-mw)/2, float64(py0+7), shell.Palette.Text)
 	}
 	if pct >= 0 {
 		bx0, by0, bx1, by1 := px0+24, py0+27, px0+pw-24, py0+32
-		fillRoundedRectRGBA(dst, bx0, by0, bx1, by1, 2, shell.ActiveTheme().SurfaceMuted())
+		fillRoundedRectRGBA(dst, bx0, by0, bx1, by1, 2, shell.Palette.SurfaceMuted)
 		fw := int(float64(bx1-bx0) * pct)
 		if fw > 4 {
-			fillRoundedRectRGBA(dst, bx0, by0, bx0+fw, by1, 2, shell.ActiveTheme().Accent())
+			fillRoundedRectRGBA(dst, bx0, by0, bx0+fw, by1, 2, shell.Palette.Accent)
 		}
 	}
 }
@@ -1525,7 +1525,7 @@ func scenePainter(s *SplashState, fonts *cpuFonts, frame *image.RGBA) func() boo
 			wasStarted = true
 			util.BootProfile("splash.animation-started")
 		}
-		draw.Draw(frame, frame.Bounds(), image.NewUniform(shell.ActiveTheme().BG()), image.Point{}, draw.Src)
+		draw.Draw(frame, frame.Bounds(), image.NewUniform(shell.Palette.BG), image.Point{}, draw.Src)
 		s.drawCPU(frame, fonts)
 		if firstFrame {
 			util.BootProfile("splash.first-frame")
@@ -1626,7 +1626,7 @@ func RunChargingScreen() int {
 
 	firstFrame := true
 	runSceneDisplay(disp, frame, quit, func() bool {
-		draw.Draw(frame, frame.Bounds(), image.NewUniform(shell.ActiveTheme().BG()), image.Point{}, draw.Src)
+		draw.Draw(frame, frame.Bounds(), image.NewUniform(shell.Palette.BG), image.Point{}, draw.Src)
 		splash.drawCPU(frame, fonts)
 		if firstFrame {
 			util.BootProfile("charging.first-frame")
@@ -1684,7 +1684,7 @@ func RunStatusScreen(fifo string) int {
 
 	frame := image.NewRGBA(image.Rect(0, 0, disp.w, disp.h))
 	runSceneDisplay(disp, frame, quit, func() bool {
-		draw.Draw(frame, frame.Bounds(), image.NewUniform(shell.ActiveTheme().BG()), image.Point{}, draw.Src)
+		draw.Draw(frame, frame.Bounds(), image.NewUniform(shell.Palette.BG), image.Point{}, draw.Src)
 		splash.drawCPU(frame, fonts)
 		return false
 	})

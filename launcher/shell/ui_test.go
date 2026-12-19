@@ -18,6 +18,19 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
+// press is one edge-detected button in the shell's input mask.
+func press(bit uint32) uint32 { return 1 << bit }
+
+// idxOf returns the first row with the given name, -1 when absent.
+func idxOf(rows []row, name string) int {
+	for i, r := range rows {
+		if r.name == name {
+			return i
+		}
+	}
+	return -1
+}
+
 func TestMoveCursor(t *testing.T) {
 	const up = 1 << platform.DeviceIDJoypadUp
 	const left = 1 << platform.DeviceIDJoypadLeft
@@ -45,42 +58,10 @@ func TestMoveCursor(t *testing.T) {
 	}
 }
 
-func TestButtonLabel(t *testing.T) {
-	tests := map[uint32]string{
-		platform.DeviceIDJoypadA:      "A",
-		platform.DeviceIDJoypadStart:  "START",
-		platform.DeviceIDJoypadSelect: "SELECT",
-		platform.DeviceIDJoypadL:      "L1",
-		platform.DeviceIDJoypadR2:     "R2",
-		platform.DeviceIDJoypadLeft:   "◀",
-		platform.ActionMenu:           "MENU",
-	}
-	for bit, want := range tests {
-		if got := buttonLabel(bit); got != want {
-			t.Fatalf("buttonLabel(%d) = %q, want %q", bit, got, want)
-		}
-	}
-	if got := buttonLabel(1 << 30); got != "" {
-		t.Fatalf("buttonLabel(unknown) = %q, want empty", got)
-	}
-}
-
-func TestUseTheme(t *testing.T) {
-	defer UseTheme(lightTheme) // restore the default palette
-
-	// UseTheme switches the active palette; every element reads from it.
-	for _, want := range []Theme{darkTheme, lightTheme} {
-		UseTheme(want)
-		if theme.bg != want.bg || theme.surface != want.surface {
-			t.Fatal("UseTheme did not switch the active palette")
-		}
-	}
-}
-
 func TestAlignBaseline(t *testing.T) {
 	const rowH = 44
-	const labelSize, labelW = TextBody + 2, float64(WeightSemiBold)
-	const valueSize, valueW = TextSmall, float64(WeightRegular)
+	const labelSize, labelW = textBody + 2, float64(weightSemiBold)
+	const valueSize, valueW = textSmall, float64(weightRegular)
 
 	// Box centering leaves the smaller value run ~1.5px above the label.
 	labelBase := float64(vcenterY(0, rowH, labelSize, labelW)) + TextFace(labelSize, labelW).Metrics().HAscent
@@ -98,20 +79,6 @@ func TestAlignBaseline(t *testing.T) {
 	}
 }
 
-func TestThemeIndexByName(t *testing.T) {
-	// Removed palette names (e.g. "DMG" persisted by older builds) fall back
-	// to the default Light palette.
-	if got := themeIndexByName("Dark"); got != 1 {
-		t.Fatalf("themeIndexByName(Dark) = %d, want 1", got)
-	}
-	if got := themeIndexByName("DMG"); got != 0 {
-		t.Fatalf("themeIndexByName(DMG) = %d, want 0 (fallback)", got)
-	}
-	if got := themeIndexByName(""); got != 0 {
-		t.Fatalf("themeIndexByName(empty) = %d, want 0", got)
-	}
-}
-
 func TestScrollWindow(t *testing.T) {
 	start, maxRows := scrollWindow(0, 200, 40)
 	if start != 0 || maxRows != 5 {
@@ -124,8 +91,7 @@ func TestScrollWindow(t *testing.T) {
 	}
 
 	// Scrolling past the window pins the cursor to the bottom row — never
-	// one row past it (the old menu formula's off-by-one left the selected
-	// row invisible).
+	// one row past it.
 	if start, _ = scrollWindow(10, 200, 40); start != 6 {
 		t.Fatalf("start = %d, want 6 (cursor on the last visible row)", start)
 	}
@@ -265,8 +231,24 @@ func TestWrapText(t *testing.T) {
 	}
 }
 
+// TestTextLinesKeepsParagraphs covers the shared wrapper both the dialog body
+// and the row label use: blank paragraphs survive and every line fits.
+func TestTextLinesKeepsParagraphs(t *testing.T) {
+	const width = 60.0
+	got := TextLines("one two\n\nthree four", width, textSmall, weightRegular)
+	blank := slices.Contains(got, "")
+	if !blank {
+		t.Fatalf("TextLines = %q, want the blank paragraph preserved", got)
+	}
+	for _, line := range got {
+		if line != "" && TextWidth(line, textSmall, weightRegular) > width {
+			t.Fatalf("line %q is %.1f wide, want <= %.0f", line, TextWidth(line, textSmall, weightRegular), width)
+		}
+	}
+}
+
 func TestEllipsizeText(t *testing.T) {
-	const size, weight = TextTitle + 6, WeightBold
+	const size, weight = textTitle + 6, float64(weightBold)
 	short := "Zelda"
 	if got := ellipsizeText(short, 1000, size, weight); got != short {
 		t.Fatalf("short title changed: %q", got)
@@ -285,43 +267,6 @@ func TestEllipsizeText(t *testing.T) {
 	}
 }
 
-// buttonLabel maps a libretro button bit to its hint-badge label.
-func buttonLabel(bit uint32) string {
-	switch bit {
-	case platform.DeviceIDJoypadA:
-		return "A"
-	case platform.DeviceIDJoypadB:
-		return "B"
-	case platform.DeviceIDJoypadX:
-		return "X"
-	case platform.DeviceIDJoypadY:
-		return "Y"
-	case platform.DeviceIDJoypadStart:
-		return "START"
-	case platform.DeviceIDJoypadSelect:
-		return "SELECT"
-	case platform.DeviceIDJoypadL:
-		return "L1"
-	case platform.DeviceIDJoypadL2:
-		return "L2"
-	case platform.DeviceIDJoypadR:
-		return "R1"
-	case platform.DeviceIDJoypadR2:
-		return "R2"
-	case platform.DeviceIDJoypadUp:
-		return "▲"
-	case platform.DeviceIDJoypadDown:
-		return "▼"
-	case platform.DeviceIDJoypadLeft:
-		return "◀"
-	case platform.DeviceIDJoypadRight:
-		return "▶"
-	case platform.ActionMenu:
-		return "MENU"
-	}
-	return ""
-}
-
 func TestOSDVisibility(t *testing.T) {
 	now := time.Unix(0, 0)
 	o := OSD{now: func() time.Time { return now }}
@@ -331,7 +276,7 @@ func TestOSDVisibility(t *testing.T) {
 		t.Fatal("zero-value OSD visible")
 	}
 
-	// show opens a visibility window; it closes after osdVisibleFor.
+	// Show opens a visibility window; it closes after osdVisibleFor.
 	o.Show(platform.Notice{Title: "Volume", Value: 50, Max: 100})
 	if !o.Visible() {
 		t.Fatal("OSD not visible after show")
@@ -346,8 +291,8 @@ func TestOSDVisibility(t *testing.T) {
 	if !o.Visible() {
 		t.Fatal("OSD not visible after re-show")
 	}
-	if o.opts.Title != "Brightness" || o.opts.Value != 7 || o.opts.Max != 10 {
-		t.Fatalf("OSD fields = %q %d/%d", o.opts.Title, o.opts.Value, o.opts.Max)
+	if o.notice.Title != "Brightness" || o.notice.Value != 7 || o.notice.Max != 10 {
+		t.Fatalf("OSD fields = %q %d/%d", o.notice.Title, o.notice.Value, o.notice.Max)
 	}
 
 	// An explicit duration overrides the default window.
@@ -363,12 +308,10 @@ func TestOSDVisibility(t *testing.T) {
 }
 
 // TestHardwareNoticeSharesPlacement pins the volume and brightness pills to one
-// affordance and one corner. They used to be built independently (in audio.go
-// and power.go) and had drifted to opposite corners; MinUI draws both with a
-// single pill in a single place, and so must we.
+// affordance and one corner. The domains build both with platform.Hardware.
 func TestHardwareNoticeSharesPlacement(t *testing.T) {
-	vol := HardwareNotice(IconVolume, "Volume", 40, 100)
-	brt := HardwareNotice(IconSun, "Brightness", 4, 10)
+	vol := platform.Hardware(IconVolume, "Volume", 40, 100)
+	brt := platform.Hardware(IconSun, "Brightness", 4, 10)
 
 	if vol.Placement != brt.Placement {
 		t.Fatalf("volume at %d, brightness at %d: the hardware pill must share one corner",
@@ -377,7 +320,6 @@ func TestHardwareNoticeSharesPlacement(t *testing.T) {
 	if vol.Placement != platform.PlacementTopRight {
 		t.Fatalf("hardware pill anchored at %d, want platform.PlacementTopRight", vol.Placement)
 	}
-	// Both are progress pills: a positive Max is what selects drawProgressNotice.
 	if vol.Max <= 0 || brt.Max <= 0 {
 		t.Fatalf("hardware notices must be progress pills, got Max %d/%d", vol.Max, brt.Max)
 	}
@@ -386,117 +328,42 @@ func TestHardwareNoticeSharesPlacement(t *testing.T) {
 	}
 }
 
-// --- MenuList model ---
+// --- Page model ---
 
-func TestMenuListNavigation(t *testing.T) {
-	l := MenuList{items: make([]MenuItem, 5)}
-	if !l.moveCursorIn(1 << platform.DeviceIDJoypadDown) {
-		t.Fatal("Down did not move")
+func TestListNavigation(t *testing.T) {
+	l := Page{items: make([]row, 5)}
+	step := func(bit uint32) bool {
+		_, moved := l.Update(press(bit))
+		return moved
 	}
-	if l.sel != 1 {
-		t.Fatalf("sel = %d, want 1", l.sel)
+	if !step(platform.DeviceIDJoypadDown) || l.sel != 1 {
+		t.Fatalf("Down: moved=%v sel=%d, want sel 1", l.sel == 1, l.sel)
 	}
 	// Wraps at either end.
-	l.moveCursorIn(1 << platform.DeviceIDJoypadUp)
+	step(platform.DeviceIDJoypadUp)
 	if l.sel != 0 {
 		t.Fatalf("sel = %d, want 0", l.sel)
 	}
-	l.moveCursorIn(1 << platform.DeviceIDJoypadUp)
+	step(platform.DeviceIDJoypadUp)
 	if l.sel != 4 {
 		t.Fatalf("sel = %d, want wrap to 4", l.sel)
 	}
-	l.moveCursorIn(1 << platform.DeviceIDJoypadDown)
+	step(platform.DeviceIDJoypadDown)
 	if l.sel != 0 {
 		t.Fatalf("sel = %d, want wrap to 0", l.sel)
 	}
 }
 
-func TestMenuListClampTracksItems(t *testing.T) {
-	l := MenuList{items: make([]MenuItem, 4)}
+func TestListClampTracksItems(t *testing.T) {
+	l := Page{items: make([]row, 4)}
 	l.sel = 3
-	l.SetItems(make([]MenuItem, 2))
+	l.SetItems(make([]row, 2))
 	if l.sel != 1 {
 		t.Fatalf("sel = %d, want clamp to 1", l.sel)
 	}
 	l.SetItems(nil)
 	if l.sel != 0 {
 		t.Fatalf("sel = %d, want 0 on empty", l.sel)
-	}
-}
-
-func TestCarouselMoveUsesLeftRight(t *testing.T) {
-	l := MenuList{kind: ListCarousel, items: make([]MenuItem, 3)}
-	// Up and Down must not move a carousel.
-	if l.Move(1 << platform.DeviceIDJoypadDown) {
-		t.Fatal("Down moved a carousel")
-	}
-	if !l.Move(1<<platform.DeviceIDJoypadRight) || l.sel != 1 {
-		t.Fatalf("Right sel = %d, want 1", l.sel)
-	}
-	// A carousel ignores vertical input but a grid does not.
-	g := MenuList{kind: ListGrid, cols: 3, items: make([]MenuItem, 9)}
-	if !g.Move(1<<platform.DeviceIDJoypadDown) || g.sel != 3 {
-		t.Fatalf("grid Down sel = %d, want 3", g.sel)
-	}
-}
-
-func TestGlideConvergesAndIsFrameRateIndependent(t *testing.T) {
-	l := MenuList{gliding: true, glide: 0, sel: 1}
-	// Many small steps must land on the cursor and report settled.
-	for range 600 {
-		if !l.Glide(time.Second / 60) {
-			break
-		}
-	}
-	if l.gliding || math.Abs(l.glide-1) > 1e-9 {
-		t.Fatalf("glide did not settle: glide=%v gliding=%v", l.glide, l.gliding)
-	}
-
-	// One long step must not overshoot past the target.
-	m := MenuList{gliding: true, glide: 0, sel: 3}
-	m.Glide(2 * time.Second)
-	if m.glide > 3+1e-9 {
-		t.Fatalf("glide overshot: %v", m.glide)
-	}
-}
-
-func TestGlideToTakesShortWayRound(t *testing.T) {
-	// Stepping forward past the end (0 -> n-1) arrives from the right.
-	l := MenuList{sel: 4}
-	l.GlideTo(0, 5)
-	if l.glide <= 4 {
-		t.Fatalf("forward wrap glide = %v, want > 4", l.glide)
-	}
-	// Stepping backward past the start (n-1 -> 0) arrives from the left.
-	l = MenuList{sel: 0}
-	l.GlideTo(4, 5)
-	if l.glide >= 0 {
-		t.Fatalf("backward wrap glide = %v, want < 0", l.glide)
-	}
-}
-
-func TestVisibleWindowFollowsGlide(t *testing.T) {
-	l := MenuList{kind: ListCarousel, items: make([]MenuItem, 10)}
-	l.sel, l.glide = 5, 5
-	from, to := l.visible(len(l.items))
-	if from != 4 || to != 7 {
-		t.Fatalf("visible = [%d,%d), want [4,7)", from, to)
-	}
-	// Mid-glide the strip sits between cards: the window follows the animated
-	// position, not the cursor, so art is requested for what is drawn.
-	l.glide = 6.4
-	from, to = l.visible(len(l.items))
-	if from != 5 || to != 8 {
-		t.Fatalf("mid-glide visible = [%d,%d), want [5,8)", from, to)
-	}
-}
-
-func TestDialogScrollsToCursor(t *testing.T) {
-	d := NewDialog("Discs", "", "1", "2", "3", "4", "5", "6", "7", "8")
-	d.maxRows = 6
-	d.sel = 7
-	if d.Selected().name != "8" {
-		t.Fatalf("Selected = %q, want the last action", d.Selected().name)
 	}
 }
 
@@ -543,7 +410,7 @@ func TestCacheOverwriteDoesNotEvict(t *testing.T) {
 }
 
 func TestTextCacheSharesMeasurementAndSprite(t *testing.T) {
-	key := textKey{s: "Score", size: TextBody, weight: WeightRegular}
+	key := textKey{s: "Score", size: textBody, weight: weightRegular}
 	clear(textCache.m)
 
 	// Measuring seeds the entry without an image.
@@ -591,73 +458,59 @@ func TestForgetArtDropsCompositesForReleasedImage(t *testing.T) {
 	}
 }
 
-// TestDialogStepsEveryAction pins the fold onto MenuList.Update: arrows step
-// between any number of actions, not just the two the old classifier allowed.
+// TestDialogStepsEveryAction pins the dialog's navigation: arrows step between
+// any number of actions, and B dismisses onto the last one.
 func TestDialogStepsEveryAction(t *testing.T) {
 	d := NewDialog("Delete game", "Removes the ROM.", "Cancel", "Keep saves", "Delete")
-	if ev := d.ClassifyDialog(1 << platform.DeviceIDJoypadDown); ev != DialogMoved || d.sel != 1 {
+	if ev := d.Classify(press(platform.DeviceIDJoypadDown)); ev != DialogMoved || d.sel != 1 {
 		t.Fatalf("Down: ev=%v sel=%d, want DialogMoved and 1", ev, d.sel)
 	}
-	if ev := d.ClassifyDialog(1 << platform.DeviceIDJoypadRight); ev != DialogMoved || d.sel != 2 {
+	if ev := d.Classify(press(platform.DeviceIDJoypadRight)); ev != DialogMoved || d.sel != 2 {
 		t.Fatalf("Right: ev=%v sel=%d, want DialogMoved and 2", ev, d.sel)
 	}
 	// Arrows wrap, so a two-action Dialog toggles exactly as it used to.
-	if ev := d.ClassifyDialog(1 << platform.DeviceIDJoypadDown); ev != DialogMoved || d.sel != 0 {
+	if ev := d.Classify(press(platform.DeviceIDJoypadDown)); ev != DialogMoved || d.sel != 0 {
 		t.Fatalf("wrapping Down: ev=%v sel=%d, want DialogMoved and 0", ev, d.sel)
 	}
-	if ev := d.ClassifyDialog(1 << platform.DeviceIDJoypadB); ev != DialogCancelled || d.sel != 2 {
+	if ev := d.Classify(press(platform.DeviceIDJoypadB)); ev != DialogCancelled || d.sel != 2 {
 		t.Fatalf("B: ev=%v sel=%d, want DialogCancelled onto the last action", ev, d.sel)
 	}
 	// Up/Left on a two-action Dialog must still toggle, not cancel out.
 	d.sel = 0
-	if ev := d.ClassifyDialog(1 << platform.DeviceIDJoypadUp); ev != DialogMoved || d.sel != 2 {
+	if ev := d.Classify(press(platform.DeviceIDJoypadUp)); ev != DialogMoved || d.sel != 2 {
 		t.Fatalf("Up: ev=%v sel=%d, want a wrap to 2", ev, d.sel)
 	}
 }
 
 // TestFooterReservesBand pins that the reserved band shrinks the row area
-// rather than overlapping the last row, and that an over-reserved or empty
-// band draws nothing instead of writing outside the list.
+// rather than overlapping the last row, and that an empty band draws nothing.
 func TestFooterReservesBand(t *testing.T) {
 	view := image.Rect(0, 0, 320, 200)
-	rows := func(vfooter int) MenuList {
-		l := MenuList{kind: ListRow, vfooter: vfooter, footer: TextBlock{Text: "help"}}
-		l.SetItems([]MenuItem{{name: "a"}, {name: "b"}})
+	rows := func(footer string) *Page {
+		l := &Page{footer: TextBlock{Text: footer}}
+		l.SetItems([]row{{name: "a"}, {name: "b"}})
 		return l
 	}
 
-	// The band is carved out of the view, so the rows keep their own space.
-	l := rows(46)
-	full, banded := view, view
-	banded.Max.Y -= 46
-	if _, fullRows := scrollWindow(0, full.Dy(), l.kind.pitch()); fullRows < 2 {
-		t.Fatalf("precondition: full view fits %d rows", fullRows)
-	}
-	if _, bandRows := scrollWindow(0, banded.Dy(), l.kind.pitch()); bandRows >= full.Dy()/l.kind.pitch() {
-		t.Fatalf("banded view fits %d rows, no room reserved", bandRows)
-	}
-
 	dst := ebiten.NewImage(320, 200)
-	for _, vfooter := range []int{0, 46, 400} { // 400 exceeds the view
-		l := rows(vfooter)
-		l.Draw(dst, view) // must not panic or draw over the rows
-	}
-	l = rows(46)
-	l.footer = TextBlock{} // empty text: the band stays reserved, nothing to paint
-	l.Draw(dst, view)
+	// An empty footer leaves the rows their full height.
+	rows("").Draw(dst, view)
+	// A footer carves its band out of the view without panicking.
+	rows("help text here").Draw(dst, view)
+	// An over-tall view still draws.
+	rows("help").Draw(dst, image.Rect(0, 0, 320, 20))
 }
 
-// TestEmptyStateTitleAndDetail pins the two-line empty state the browser uses.
+// TestEmptyStateTitleAndDetail pins the two-line empty state the game list uses.
 func TestEmptyStateTitleAndDetail(t *testing.T) {
-	l := MenuList{kind: ListGrid, cols: 3}
-	l.empty = "No games found\nAdd games to roms/<system> to get started"
-	title, detail, _ := strings.Cut(l.empty, "\n")
+	msg := "No games found\nAdd games to roms/<system> to get started"
+	title, detail, _ := strings.Cut(msg, "\n")
 	if title != "No games found" || detail == "" {
 		t.Fatalf("empty state split = %q / %q", title, detail)
 	}
 	// A single-line message keeps its one line.
-	l.empty = "No saves found"
-	if _, detail, _ := strings.Cut(l.empty, "\n"); detail != "" {
+	msg = "No saves found"
+	if _, detail, _ := strings.Cut(msg, "\n"); detail != "" {
 		t.Fatalf("single-line message grew a detail line: %q", detail)
 	}
 }

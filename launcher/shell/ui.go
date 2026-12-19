@@ -1,13 +1,12 @@
-// ui.go is the launcher's whole UI: the model (MenuItem, MenuList, Media,
-// MenuKind, ListStack), the one render path from a list to pixels, the theme
-// and text pipeline, icons, surfaces, chrome, dialogs and OSD notices.
-// Screens build MenuLists; nothing else draws.
+// ui.go draws everything the shell shows, and nothing else: text, surfaces,
+// icons, rows, bars, the list and grid renderers, the OSD and the status bar.
+// Screens describe rows and pages (list.go, menus.go, dialogs.go); this file
+// decides how a row, a page and a notice look.
 package shell
 
 import (
 	"bytes"
 	"embed"
-	"fmt"
 	"image"
 	"image/color"
 	_ "image/jpeg"
@@ -16,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jheronimus/minime/launcher/platform"
@@ -29,142 +27,137 @@ import (
 	"github.com/srwiley/rasterx"
 )
 
-// Media is the artwork a row or a screen carries. Both are optional: the
-// renderer draws whatever is present and nothing when both are nil.
+// --- Palette ---
+
+// The palette is fixed: the DMG-inspired warm neutrals from the design doc,
+// one accent, one muted text tone. Every element reads these, so there is no
+// second way to colour anything.
+var (
+	theme = struct {
+		bg           color.RGBA // canvas behind everything
+		surface      color.RGBA // cards, pills, dialogs
+		surfaceMuted color.RGBA // secondary pills, tracks, keycaps
+		border       color.RGBA
+		text         color.RGBA
+		textMuted    color.RGBA
+		accent       color.RGBA
+		onAccent     color.RGBA
+		scrim        color.RGBA // backdrop dim behind modals
+		shadow       color.RGBA // drop-shadow tint under floating surfaces
+	}{
+		bg:           color.RGBA{0xED, 0xEB, 0xE4, 0xFF},
+		surface:      color.RGBA{0xFA, 0xF9, 0xF5, 0xFF},
+		surfaceMuted: color.RGBA{0xE8, 0xE5, 0xDB, 0xFF},
+		border:       color.RGBA{0xD8, 0xD5, 0xC9, 0xFF},
+		text:         color.RGBA{0x17, 0x18, 0x1C, 0xFF},
+		textMuted:    color.RGBA{0x87, 0x8E, 0x98, 0xFF},
+		accent:       color.RGBA{0xBA, 0x29, 0x6C, 0xFF},
+		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
+		scrim:        color.RGBA{0x18, 0x16, 0x14, 0x7E},
+		shadow:       color.RGBA{0x17, 0x18, 0x1C, 0x30},
+	}
+)
+
+// overlay is the canvas tone the full-screen menu dims the frame behind with.
+func overlay() color.RGBA {
+	c := theme.bg
+	c.A = 0xEE
+	return c
+}
+
+// Palette is the fixed palette the shell draws with; the pre-Ebiten splash
+// reads it so the boot screen and the launcher agree.
+var Palette = struct {
+	BG, Surface, SurfaceMuted, Border, Text, TextMuted, Accent color.RGBA
+}{
+	BG:           theme.bg,
+	Surface:      theme.surface,
+	SurfaceMuted: theme.surfaceMuted,
+	Border:       theme.border,
+	Text:         theme.text,
+	TextMuted:    theme.textMuted,
+	Accent:       theme.accent,
+}
+
+// Type scale and weights the splash shares with the launcher.
+const (
+	TextTitle      = textTitle
+	TextBody       = textBody
+	TextSmall      = textSmall
+	TextTiny       = textTiny
+	WeightRegular  = weightRegular
+	WeightSemiBold = weightSemiBold
+	WeightBold     = weightBold
+)
+
+// --- Media ---
+
+// Media is the artwork a row or a screen carries. Both are optional.
 type Media struct {
 	Image *ebiten.Image // screenshot, box art or savestate thumbnail
 	Logo  *ebiten.Image // scraped title logo drawn over Image
 }
 
-// MenuKind selects one of the six presentations a MenuList can take. It is
-// a tag, not a strategy: every kind sets the same fields and goes through
-// the same renderer.
-type MenuKind uint8
+// --- Rows ---
 
-const (
-	// MenuList hugs each row's pill to its label over the screen scrim —
-	// the system menu and Options pages.
-	ListPill MenuKind = iota
-	// MenuRow draws full-width rows on the panel — Wi-Fi, Bluetooth, pickers.
-	ListRow
-	// MenuCard insets filled rows inside a card below the screen's own
-	// media header — the game editor.
-	ListCard
-	// MenuGrid lays art cells out in fixed columns — the TV library.
-	ListGrid
-	// MenuCarousel is the full-bleed sliding art strip — the handheld library.
-	ListCarousel
-	// ListDialog is a modal: a title, a body and stacked actions.
-	ListDialog
-)
-
-// pitch is the vertical distance between row tops.
-func (k MenuKind) pitch() int {
-	switch k {
-	case ListCard:
-		return 44
-	case ListGrid, ListCarousel:
-		return 0
-	case ListDialog:
-		return 48
-	}
-	return 46
-}
-
-// rowH is the drawn height of one row inside its pitch.
-func (k MenuKind) rowH() int {
-	if k == ListCard {
-		return 36
-	}
-	return 40
-}
-
-// art reports whether the kind lays out media instead of text rows.
-func (k MenuKind) art() bool { return k == ListGrid || k == ListCarousel }
-
-// MenuItem is one row: what it shows and what it does. open runs on A and
-// returns the signal that leaves the menu; cycle runs on ◀/▶ and receives
-// the direction.
-type MenuItem struct {
+// row is one line of a list: the label, an optional right-aligned value and
+// the closures that give it behaviour. A row carries its own behaviour, so no
+// caller switches on what a row means.
+type row struct {
 	name        string
 	value       string     // right-aligned secondary text
-	icon        IconName   // leading glyph before the name
 	valueIcons  []IconName // glyphs before the value, keyed first
-	media       Media      // artwork for art kinds and preview strips
+	media       Media      // artwork for the game list
 	checked     bool       // radio state drawn before the name
 	chevron     bool       // value › — the row leads somewhere
-	destructive bool       // accent label (Quit, platform.Power Off)
+	destructive bool       // accent label (Quit, Power off)
 	fixed       bool       // pinned above the scroll window
 
-	// What the row does. open runs on A, cycle on ◀/▶, aux on X/Y — a row
-	// carries its own behaviour instead of a tag the host has to switch on.
-	// focus runs when the row takes the cursor; preview paints any side band
-	// the row owns. Both are nil for ordinary rows.
 	open    func() Signal
 	cycle   func(dir int)
 	aux     func()
 	focus   func()
 	preview func(dst *ebiten.Image, r image.Rectangle)
 
-	hints []barItem // footer hints while this row is focused; nil → Select/Back
+	hints []barItem // footer hints while this row is focused
 }
 
-// MenuList is one screen: a heading, the rows it shows, and the cursor and
-// scroll window those rows move in.
-type MenuList struct {
+// --- List ---
+
+// List is one screen: a heading, the rows it shows and the cursor over them.
+// It is the model for every text list; the game list has its own renderer.
+type Page struct {
 	title    string
 	subtitle string
-	body     string // ListDialog: the message above the actions
-	kind     MenuKind
-	media    Media                                      // the screen's own header art (game editor, rescraper)
-	empty    string                                     // centered line when there are no items
-	extra    func(dst *ebiten.Image, r image.Rectangle) // page-specific chrome under the list
-	cols     int                                        // MenuGrid: cards per row
-	glide    float64                                    // MenuCarousel: where the strip sits, in cards
-	gliding  bool                                       // MenuCarousel: the strip is still catching up
-	maxRows  int                                        // MenuDialog: actions visible before they scroll
-	vfooter  int                                        // reserved band under the rows, in pixels
-	footer   TextBlock                                  // help text painted in that band
-	items    []MenuItem
-	sel      int // selected row
-	start    int // first row of the scroll window
-	end      int // one past the last row of the scroll window
+	media    Media // the screen's own header art (game editor)
+	empty    string
+	footer   TextBlock // help text painted in a reserved band
 
-	// onAnswer runs with the focused action index when a dialog closes. Only
-	// ListDialog lists use it; every other kind ignores it.
-	onAnswer func(choice int)
+	items []row
+	sel   int // selected row
+	start int // first row of the scroll window
 }
 
 // SetItems swaps the rows and keeps the cursor and window in range.
-// Clamp keeps the cursor in range after the row count changes.
-func (l *MenuList) Clamp(n int) {
-	if n > 0 {
-		l.sel = min(l.sel, n-1)
-	} else {
-		l.sel = 0
-	}
-}
-
-func (l *MenuList) SetItems(items []MenuItem) {
+func (l *Page) SetItems(items []row) {
 	l.items = items
 	l.sel = min(l.sel, max(0, len(items)-1))
-	l.clampWindow()
+	l.start = 0
 }
 
 // Selected returns the focused row, or the zero row for an empty list.
-func (l *MenuList) Selected() MenuItem {
+func (l *Page) Selected() row {
 	if len(l.items) == 0 {
-		return MenuItem{}
+		return row{}
 	}
 	return l.items[l.sel]
 }
 
 // Cursor returns the focused row index.
-func (l *MenuList) Cursor() int { return l.sel }
+func (l *Page) Cursor() int { return l.sel }
 
-// FocusedHints returns the footer hints the focused row advertises, nil when
-// it advertises none and the host's default applies.
-func (l *MenuList) FocusedHints() []barItem {
+// FocusedHints returns the footer hints the focused row advertises.
+func (l *Page) FocusedHints() []barItem {
 	if len(l.items) == 0 {
 		return nil
 	}
@@ -172,144 +165,94 @@ func (l *MenuList) FocusedHints() []barItem {
 }
 
 // Reset returns the cursor to the top — page entry does this.
-func (l *MenuList) Reset() { l.sel, l.start, l.end = 0, 0, 0 }
+func (l *Page) Reset() { l.sel, l.start = 0, 0 }
 
-// Capacity returns how many rows fit in viewH pixels.
-func (l *MenuList) Capacity(viewH int) int {
-	if l.kind.art() {
-		return 0
+// Update consumes an edge+repeat button mask and classifies what happened.
+func (l *Page) Update(pressed uint32) (ev listEventKind, moved bool) {
+	if len(l.items) == 0 {
+		return listNone, false
 	}
-	_, maxRows := scrollWindow(0, viewH, l.kind.pitch())
-	return maxRows
+	prev := l.sel
+	l.sel = moveCursor(l.sel, pressed, len(l.items), platform.DeviceIDJoypadUp, platform.DeviceIDJoypadDown)
+	moved = l.sel != prev
+	switch {
+	case pressed&(1<<platform.DeviceIDJoypadLeft) != 0:
+		return listLeft, moved
+	case pressed&(1<<platform.DeviceIDJoypadRight) != 0:
+		return listRight, moved
+	case pressed&(1<<platform.DeviceIDJoypadA|1<<platform.DeviceIDJoypadStart) != 0:
+		return listConfirm, moved
+	case pressed&(1<<platform.DeviceIDJoypadX|1<<platform.DeviceIDJoypadY|
+		1<<platform.DeviceIDJoypadL|1<<platform.DeviceIDJoypadR|
+		1<<platform.DeviceIDJoypadL2|1<<platform.DeviceIDJoypadR2|
+		1<<platform.DeviceIDJoypadL3|1<<platform.DeviceIDJoypadR3|
+		1<<platform.DeviceIDJoypadSelect) != 0:
+		return listAux, moved
+	}
+	return listNone, moved
 }
 
-// clampWindow keeps the scroll window around the cursor.
-func (l *MenuList) clampWindow() {
-	rows := l.Capacity(1 << 20) // whole list: the window spans every row when it fits
-	if rows == 0 {
+// Draw renders the visible rows of l into r.
+func (l *Page) Draw(dst *ebiten.Image, r image.Rectangle) {
+	if r.Dx() <= 0 || r.Dy() <= 0 {
 		return
 	}
-	n := len(l.items)
-	if l.end > n || l.end <= l.start {
-		l.start, l.end = 0, min(n, rows)
-	}
-	for l.sel < l.start {
-		l.start--
-		l.end--
-	}
-	for l.sel >= l.end {
-		l.start++
-		l.end++
-	}
-}
-
-// Move applies one input poll to an art list: left/right step a carousel,
-// and a grid also steps by row. It reports whether the cursor moved.
-func (l *MenuList) Move(pressed uint32) (moved bool) {
 	if len(l.items) == 0 {
-		return false
+		drawEmptyState(dst, r, l.empty)
+		return
 	}
-	prev := l.sel
-	left := pressed&(1<<platform.DeviceIDJoypadLeft) != 0
-	right := pressed&(1<<platform.DeviceIDJoypadRight) != 0
-	up := pressed&(1<<platform.DeviceIDJoypadUp) != 0
-	down := pressed&(1<<platform.DeviceIDJoypadDown) != 0
-	n := len(l.items)
+	if l.footer.Text != "" {
+		band := r
+		band.Min.Y = band.Max.Y - 40
+		drawFooter(dst, l, band)
+		r.Max.Y -= 40
+	}
 
-	switch l.kind {
-	case ListGrid:
-		switch {
-		case left:
-			l.sel = (l.sel - 1 + n) % n
-		case right:
-			l.sel = (l.sel + 1) % n
-		case up:
-			l.sel = (l.sel - l.cols + n) % n
-		case down:
-			l.sel = (l.sel + l.cols) % n
-		}
-	default:
-		switch {
-		case left:
-			l.sel = (l.sel - 1 + n) % n
-		case right:
-			l.sel = (l.sel + 1) % n
-		}
+	pitch := 46
+	fixed := 0
+	for fixed < len(l.items) && l.items[fixed].fixed {
+		fixed++
 	}
-	return l.sel != prev
+	paint := func(i, y int) {
+		drawRow(dst, image.Rect(r.Min.X, y, r.Max.X, y+40), l.items[i], i == l.sel, rowStyle{})
+	}
+
+	for i := range fixed {
+		paint(i, r.Min.Y+i*pitch)
+	}
+	rest := image.Rect(r.Min.X, r.Min.Y+fixed*pitch, r.Max.X, r.Max.Y)
+	rel := max(0, l.sel-fixed)
+	start, maxRows := scrollWindow(rel, rest.Dy(), pitch)
+	l.start = start
+	for j := start; j < len(l.items)-fixed && j-start < maxRows; j++ {
+		paint(fixed+j, rest.Min.Y+(j-start)*pitch)
+	}
 }
 
-// moveCursorIn steps the cursor by one row, wrapping at either end.
-func (l *MenuList) moveCursorIn(pressed uint32) (moved bool) {
-	prev := l.sel
-	if l.kind == ListDialog {
-		// A Dialog's actions are stacked, so ◀/▶ step them like ▲/▼.
-		l.sel = moveCursor(l.sel, pressed, len(l.items), platform.DeviceIDJoypadUp, platform.DeviceIDJoypadDown)
-		l.sel = moveCursor(l.sel, pressed, len(l.items), platform.DeviceIDJoypadLeft, platform.DeviceIDJoypadRight)
-	} else {
-		l.sel = moveCursor(l.sel, pressed, len(l.items), platform.DeviceIDJoypadUp, platform.DeviceIDJoypadDown)
-	}
-	if l.sel != prev && !l.kind.art() {
-		l.clampWindow()
-	}
-	return l.sel != prev
-}
+// listEventKind reports what one input poll did to a list.
+type listEventKind uint8
 
-// --- ListStack: the navigation stack ---
+const (
+	listNone    listEventKind = iota
+	listConfirm               // A or Start on the focused row
+	listLeft                  // ◀ on the focused row
+	listRight                 // ▶ on the focused row
+	listAux                   // X/Y/L/R/Select — the host inspects pressed
+)
 
-// ListStack is a stack of MenuLists. Back unwinds it; the top list owns the
-// cursor. The system menu and the game editor both embed one.
-type ListStack struct {
-	lists []MenuList
-	stack []int
-	page  int
-}
+// rowLineH is the height of one line of a row's label.
+const rowLineH = int(textBody+2) * 5 / 4
 
-// NewListStack builds a stack over n lists, all MenuList kind, at the root.
-func NewListStack(n int) ListStack { return ListStack{lists: make([]MenuList, n)} }
-
-// Cur returns the list on screen.
-func (s *ListStack) Cur() *MenuList { return &s.lists[s.page] }
-
-// Enter pushes the current screen and switches to p.
-func (s *ListStack) Enter(p int) {
-	s.stack = append(s.stack, s.page)
-	s.page = p
-}
-
-// Back pops to the screen that opened the current one, or to fallback at the
-// top level. It returns false when the menu is already at its root.
-func (s *ListStack) Back(fallback int) (popped bool) {
-	if n := len(s.stack); n > 0 {
-		s.page = s.stack[n-1]
-		s.stack = s.stack[:n-1]
-		return true
-	}
-	s.page = fallback
-	return false
-}
-
-// Depth is the number of screens below the current one.
-func (s *ListStack) Depth() int { return len(s.stack) }
-
-// Reset empties the stack and returns to the root screen.
-func (s *ListStack) Reset(root int) { s.stack = s.stack[:0]; s.page = root }
-
-// root empties the stack without the caller naming a screen.
-func (s *ListStack) root(page int) { s.stack = s.stack[:0]; s.page = page }
-
-// --- renderer: the one path from MenuList to pixels ---
-
-// rowStyle is how one row is painted. The list kind decides it; a screen
-// never sets one.
+// rowStyle is how one row is painted. A centered row is a dialog action; a
+// filled row sits inside a card.
 type rowStyle struct {
 	filled   bool
 	centered bool
 }
 
-// drawRow paints one row into r. The same routine renders menu rows, list
-// rows, card rows and Dialog action buttons.
-func drawRow(dst *ebiten.Image, r image.Rectangle, it MenuItem, sel bool, st rowStyle) {
+// drawRow paints one row into r. The same routine renders list rows, card
+// rows and dialog action buttons.
+func drawRow(dst *ebiten.Image, r image.Rectangle, it row, sel bool, st rowStyle) {
 	if r.Dx() <= 0 || r.Dy() <= 0 {
 		return
 	}
@@ -340,30 +283,33 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it MenuItem, sel bool, st row
 		drawRadio(dst, x, rc, true, sel)
 		x += 26
 	}
-	if it.icon != "" {
-		drawIcon(dst, it.icon, image.Rect(x, rc-9, x+18, rc+9), nameColor)
-		x += 26
-	}
+
+	// The label breaks inside the column the value leaves it, so a long name
+	// never runs under the value or past the row's edge.
+	vx := r.Max.X - padX
 	if st.centered {
-		DrawText(dst, it.name, float64((r.Min.X+r.Max.X)/2), float64(vcenterY(r.Min.Y, h, size, weight)),
-			TextOptions{Size: size, Weight: weight, Color: nameColor, Align: AlignCenter})
+		drawWrappedText(dst, image.Rect(r.Min.X+padX, r.Min.Y+(h-2*rowLineH)/2, r.Max.X-padX, r.Max.Y),
+			it.name, TextOptions{Size: size, Weight: weight, Color: nameColor, Align: AlignCenter})
 		return
 	}
-	DrawText(dst, it.name, float64(x), float64(vcenterY(r.Min.Y, h, size, weight)),
-		TextOptions{Size: size, Weight: weight, Color: nameColor})
+	if it.value != "" {
+		vx -= int(TextWidth(it.value, textSmall, weightRegular)) + 4
+	}
+	vx -= len(it.valueIcons) * 22
+	nameR := image.Rect(x, r.Min.Y+(h-rowLineH)/2, max(x, vx-8), r.Max.Y)
+	drawWrappedText(dst, nameR, it.name, TextOptions{Size: size, Weight: weight, Color: nameColor})
 
-	vx := r.Max.X - padX
 	if it.value != "" {
 		if it.chevron {
 			drawIcon(dst, IconChevronRight, image.Rect(vx-12, rc-6, vx, rc+6), valueColor)
 			vx -= 16
 		}
 		// The value sits on the label's baseline, not on its own box center.
-		DrawText(dst, it.value, float64(vx),
+		DrawText(dst, it.value, float64(r.Max.X-padX),
 			float64(alignBaseline(r.Min.Y, h, textSmall, weightRegular, size, weight)),
 			TextOptions{Size: textSmall, Color: valueColor, Align: AlignRight})
 	}
-	ix := vx
+	ix := r.Max.X - padX
 	if it.value != "" {
 		ix -= int(TextWidth(it.value, textSmall, weightRegular)) + 4
 	}
@@ -373,47 +319,198 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it MenuItem, sel bool, st row
 	}
 }
 
+// drawEmptyState paints the centered empty-state message: a title line and an
+// optional muted detail line.
+func drawEmptyState(dst *ebiten.Image, r image.Rectangle, msg string) {
+	if msg == "" {
+		return
+	}
+	title, detail, _ := strings.Cut(msg, "\n")
+	if detail == "" {
+		DrawText(dst, title, float64(r.Min.X), float64(vcenterY(r.Min.Y, r.Dy(), textBody, weightRegular)),
+			TextOptions{Size: textBody, Color: theme.textMuted})
+		return
+	}
+	// Title over detail, the block centered as a whole.
+	const titleSize, detailSize, gap = textTitle + 6, textBody, 8
+	titleH := int(TextHeight(title, titleSize, weightSemiBold))
+	detailH := int(TextHeight(detail, detailSize, weightRegular))
+	cx := float64(r.Min.X + r.Dx()/2)
+	y := float64(r.Min.Y + (r.Dy()-titleH-gap-detailH)/2)
+	DrawText(dst, title, cx, y, TextOptions{Size: titleSize, Weight: weightSemiBold, Color: theme.text, Align: AlignCenter})
+	DrawText(dst, detail, cx, y+float64(titleH+gap),
+		TextOptions{Size: detailSize, Color: theme.textMuted, Align: AlignCenter})
+}
+
+// TextBlock is a block of text a list reserves a band for and paints under its
+// rows: plain static text, or text scrolling a line at a time.
+type TextBlock struct {
+	Text       string
+	AutoScroll bool      // scroll long text a line at a time
+	Since      time.Time // when the text appeared, for the scroll clock
+}
+
+// drawFooter paints a list's reserved band.
+func drawFooter(dst *ebiten.Image, l *Page, r image.Rectangle) {
+	t := l.footer
+	if t.AutoScroll {
+		drawAutoScrollText(dst, r, t.Text, time.Since(t.Since))
+		return
+	}
+	drawWrappedText(dst, image.Rect(r.Min.X, r.Min.Y+2, r.Max.X, r.Max.Y), t.Text,
+		TextOptions{Size: textSmall, Color: theme.textMuted})
+}
+
+// drawCard floats the page as a focused card over the frame behind it: header
+// art with the title and subtitle, then the rows. It is the shape every
+// in-place editor and picker takes, so none of them needs its own chrome.
+func (l *Page) drawCard(dst *ebiten.Image) {
+	const (
+		panelW  = 420
+		rowH    = 36
+		pitch   = 44
+		inset   = 16
+		artSize = 52
+	)
+	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	note := ""
+	if l.footer.Text != "" {
+		note = l.footer.Text
+	}
+
+	// The header is measured before layout: a title that wraps pushes the rule
+	// and the rows down instead of overlapping them.
+	const titleLineH = 24
+	titleR := image.Rect(0, 0, panelW-20-88, 0)
+	titleLines := TextLines(l.title, float64(titleR.Dx()), textTitle, weightSemiBold)
+	if len(titleLines) > 2 {
+		titleLines = titleLines[:2]
+	}
+	headerH := 16 + max(artSize, len(titleLines)*titleLineH)
+	subH := 0
+	if l.subtitle != "" {
+		subH = 20
+		headerH += subH
+	}
+	headerH += 12 // rule offset and padding under it
+
+	rows := max(1, len(l.items))
+	panelH := headerH + rows*pitch + 12
+	if note != "" {
+		panelH += 26
+	}
+	x, y := (w-panelW)/2, (h-panelH)/2
+	drawPanel(dst, image.Rect(x, y, x+panelW, y+panelH))
+
+	// Header: art, title, subtitle and the rule under them.
+	drawMedia(dst, image.Rect(x+20, y+16, x+20+artSize, y+16+artSize), l.media, l.title, "", false)
+	tx := x + 88
+	ty := y + 16
+	for _, line := range titleLines {
+		DrawText(dst, line, float64(tx), float64(ty), TextOptions{Size: textTitle, Weight: weightSemiBold})
+		ty += titleLineH
+	}
+	if l.subtitle != "" {
+		DrawText(dst, ellipsizeText(l.subtitle, float64(panelW-108), textSmall, weightRegular),
+			float64(tx), float64(ty), TextOptions{Size: textSmall, Color: theme.textMuted})
+	}
+	DrawSurface(dst, image.Rect(x+20, y+headerH-9, x+panelW-20, y+headerH-8), SurfaceOptions{Fill: theme.border})
+
+	// Rows scroll inside the card when there are more than fit.
+	body := image.Rect(x+inset, y+headerH, x+panelW-inset, y+panelH-12)
+	if note != "" {
+		body.Max.Y -= 26
+	}
+	start, maxRows := scrollWindow(l.sel, body.Dy(), pitch)
+	l.start = start
+	for i := start; i < len(l.items) && i-start < maxRows; i++ {
+		ty := body.Min.Y + (i-start)*pitch
+		drawRow(dst, image.Rect(body.Min.X, ty, body.Max.X, ty+rowH), l.items[i], i == l.sel, rowStyle{filled: true})
+	}
+	if note != "" {
+		drawWrappedText(dst, image.Rect(body.Min.X+4, y+panelH-12-24, body.Max.X, y+panelH-12), note,
+			TextOptions{Size: textSmall, Color: theme.textMuted})
+	}
+}
+
+// --- The game list ---
+
+// drawCarousel paints the centre card and its two neighbours, gliding from
+// the cursor it last sat on.
+func drawCarousel(dst *ebiten.Image, r image.Rectangle, items []row, glide float64, sel int) {
+	const gap = 48
+	cardW, cardH := r.Dx()*68/100, r.Dy()*70/100
+	unit := cardW + gap
+	cx := r.Min.X + (r.Dx()-cardW)/2
+	cardY := r.Min.Y + r.Dy()*15/100
+
+	base := int(math.Round(glide))
+	for off := -1; off <= 1; off++ {
+		i := base + off
+		if i < 0 || i >= len(items) {
+			continue
+		}
+		x := cx + int((float64(i)-glide)*float64(unit))
+		drawMedia(dst, image.Rect(x, cardY, x+cardW, cardY+cardH), items[i].media, items[i].name, "", i == sel)
+	}
+}
+
+// drawGrid paints one page of the TV grid, three cards per row.
+func drawGrid(dst *ebiten.Image, r image.Rectangle, items []row, sel int) {
+	r = gridBounds(r.Dx(), r.Dy())
+	cellW, cellH := r.Dx()/gridColumns, r.Dy()/gridRows
+	per := gridColumns * gridRows
+	start := (sel / per) * per
+	for i := start; i < min(len(items), start+per); i++ {
+		j := i - start
+		x := r.Min.X + (j%gridColumns)*cellW
+		y := r.Min.Y + (j/gridColumns)*cellH
+		cell := image.Rect(x+7, y+7, x+cellW-7, y+cellH-7)
+		drawMedia(dst, cell, items[i].media, items[i].name, "", i == sel)
+	}
+}
+
+// gridBounds insets a view for the TV card grid: the key-hint band along the
+// bottom and an even margin around the cards.
+func gridBounds(w, h int) image.Rectangle {
+	return image.Rect(0, 0, w, h-54).Inset(22)
+}
+
 // drawMedia paints artwork into r: the image cropped to fill, the logo
-// centered over it, and the caption pill along the bottom. With no image it
-// paints nothing.
-func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption string, focused, nearest bool) {
+// centered over it, and the caption pill along the bottom. With no art it
+// paints a titled card, so an unscraped library still reads as a library.
+func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption string, focused bool) {
 	if r.Dx() <= 0 || r.Dy() <= 0 {
 		return
 	}
-	// Tall cards — the carousel, the editor preview, savestate thumbs — take
-	// the softer card radius; the grid cells and row headers stay tight.
 	radius := radiusThumb
 	if r.Dy() >= 160 {
 		radius = radiusCard
 	}
-	filter := ebiten.FilterLinear
-	if nearest {
-		filter = ebiten.FilterNearest
-	}
 
-	// No art at all: a bordered card with the game's name as text, so an
-	// unscraped library still reads as a library.
 	if m.Image == nil && m.Logo == nil {
 		DrawSurface(dst, r, SurfaceOptions{Radius: radius, Fill: theme.surface, Border: theme.border, BorderW: 1})
 		if title != "" {
-			lines := wrapText(title, float64(r.Dx()-20), func(s string) float64 {
-				return TextWidth(s, textBody, weightRegular)
-			})
-			totalH := int(float64(len(lines)-1)*textBody*1.25 + TextHeight("Ay", textBody, weightRegular))
-			DrawText(dst, strings.Join(lines, "\n"), float64(r.Min.X+r.Dx()/2), float64(r.Min.Y+(r.Dy()-totalH)/2),
+			DrawText(dst, title, float64(r.Min.X+r.Dx()/2), float64(vcenterY(r.Min.Y, r.Dy(), textBody, weightRegular)),
 				TextOptions{Size: textBody, Color: theme.textMuted, Align: AlignCenter})
 		}
 		drawFocusRing(dst, r, radius, focused)
 		return
 	}
 	if m.Image != nil {
-		drawArtwork(dst, m.Image, r, util.FitCover, filter, radius, m.Logo == nil)
+		drawArtwork(dst, m.Image, r, util.FitCover, ebiten.FilterLinear, radius, m.Logo == nil)
 	}
 	if m.Logo != nil {
-		drawWheelLogo(dst, r, m.Logo)
+		box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*55/100, r.Max.X-16, r.Max.Y-16)
+		b := m.Logo.Bounds()
+		scale, ox, oy := util.FitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), util.FitContain)
+		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+		op.GeoM.Scale(scale, scale)
+		op.GeoM.Translate(float64(box.Min.X+ox), float64(box.Min.Y+oy))
+		dst.DrawImage(m.Logo, op)
 	}
 	// A wheel logo already names the game; a card without one keeps the title
-	// over the scrim so art-only and unscraped cards still read.
+	// over the scrim so art-only cards still read.
 	if caption == "" && m.Logo == nil {
 		caption = title
 	}
@@ -421,28 +518,6 @@ func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption str
 		drawScrimBadge(dst, r, caption)
 	}
 	drawFocusRing(dst, r, radius, focused)
-}
-
-// drawWheelLogo centers a scraped wheel logo in the lower band of a card. The
-// band keeps the art above it visible and leaves room for the caption, and the
-// logo is only ever scaled down so it fills the width it is given.
-func drawWheelLogo(dst *ebiten.Image, r image.Rectangle, logo *ebiten.Image) {
-	box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*55/100, r.Max.X-16, r.Max.Y-16)
-	b := logo.Bounds()
-	scale, ox, oy := util.FitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), util.FitContain)
-	x, y := float64(box.Min.X+ox), float64(box.Min.Y+oy)
-	// A short black offset copy under the logo gives pale and dark wheel art
-	// alike a readable edge over a busy screenshot.
-	shadow := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
-	shadow.GeoM.Scale(scale, scale)
-	shadow.GeoM.Translate(x+2, y+3)
-	shadow.ColorScale.Scale(0, 0, 0, 1)
-	dst.DrawImage(logo, shadow)
-
-	op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
-	op.GeoM.Scale(scale, scale)
-	op.GeoM.Translate(x, y)
-	dst.DrawImage(logo, op)
 }
 
 // drawFocusRing strokes the accent outline around the focused card.
@@ -457,348 +532,79 @@ func drawFocusRing(dst *ebiten.Image, r image.Rectangle, radius float32, focused
 		&vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
 }
 
-// drawList paints the visible rows of l into r.
-func drawList(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
-	if r.Dx() <= 0 || r.Dy() <= 0 {
-		return
-	}
-	if len(l.items) == 0 {
-		drawEmptyState(dst, l, r)
-		return
-	}
-	if l.kind.art() {
-		drawArtList(dst, l, r)
-		return
-	}
-	if l.kind == ListDialog {
-		drawDialog(dst, l)
-		return
-	}
-	if l.kind == ListCard {
-		r = drawCard(dst, l)
-	}
-	if l.vfooter > 0 {
-		drawFooter(dst, l, image.Rect(r.Min.X, r.Max.Y-l.vfooter, r.Max.X, r.Max.Y))
-		r.Max.Y -= l.vfooter
-	}
+// drawScrimBadge paints the bottom-left pill used on savestate previews.
+func drawScrimBadge(dst *ebiten.Image, r image.Rectangle, s string) {
+	const badgeH = 24
+	w := int(TextWidth(s, textSmall, weightRegular)) + 20
+	x := r.Min.X + 12
+	y := r.Max.Y - badgeH - 12
+	DrawSurface(dst, image.Rect(x, y, x+w, y+badgeH), SurfaceOptions{Radius: RadiusPill, Fill: color.RGBA{20, 18, 16, 0xAA}})
+	DrawText(dst, s, float64(x+10), float64(vcenterY(y, badgeH, textSmall, weightRegular)),
+		TextOptions{Size: textSmall, Color: theme.onAccent})
+}
 
-	pitch, rowH := l.kind.pitch(), l.kind.rowH()
-	fixed := 0
-	for fixed < len(l.items) && l.items[fixed].fixed {
-		fixed++
-	}
-	paint := func(i int, y int) {
-		row := image.Rect(r.Min.X, y, r.Max.X, y+rowH)
-		switch l.kind {
-		case ListPill:
-			// The pill hugs its label, minimum 168px.
-			w := int(TextWidth(l.items[i].name, textBody+2, weightSemiBold)) + 48
-			if v := l.items[i].value; v != "" {
-				w += int(TextWidth(v, textSmall, weightRegular)) + 26
-			}
-			row.Max.X = min(row.Max.X, row.Min.X+max(w, 168))
-			drawRow(dst, row, l.items[i], i == l.sel, rowStyle{})
-		case ListCard:
-			inset := image.Rect(row.Min.X+16, row.Min.Y, row.Max.X-16, row.Max.Y)
-			drawRow(dst, inset, l.items[i], i == l.sel, rowStyle{filled: true})
-		default:
-			drawRow(dst, row, l.items[i], i == l.sel, rowStyle{})
+// drawRadio paints a small radio indicator centered at (x, y).
+func drawRadio(dst *ebiten.Image, x, y int, on, selected bool) {
+	cx, cy := float32(x+8), float32(y)
+	if on {
+		fill := theme.accent
+		check := theme.onAccent
+		if selected {
+			fill, check = theme.onAccent, theme.accent
 		}
+		vector.FillCircle(dst, cx, cy, 8, fill, true)
+		drawIcon(dst, IconCheck, image.Rect(x, y-6, x+16, y+6), check)
+		return
 	}
+	outline := theme.border
+	if selected {
+		outline = theme.onAccent
+	}
+	vector.StrokeCircle(dst, cx, cy, 7, 2, outline, true)
+}
 
-	for i := range fixed {
-		paint(i, r.Min.Y+i*pitch)
+// drawPageDots draws count round dots centered on centerX with the active one in accent.
+func drawPageDots(dst *ebiten.Image, centerX, y, count, active int) {
+	const dot = 5
+	gap := 15
+	if count > 16 {
+		gap = 11
 	}
-	rest := image.Rect(r.Min.X, r.Min.Y+fixed*pitch, r.Max.X, r.Max.Y)
-	rel := max(0, l.sel-fixed)
-	start, maxRows := scrollWindow(rel, rest.Dy(), pitch)
-	for j := start; j < len(l.items)-fixed && j-start < maxRows; j++ {
-		paint(fixed+j, rest.Min.Y+(j-start)*pitch)
-	}
-	if l.extra != nil {
-		l.extra(dst, r)
+	startX := centerX - count*gap/2 + dot/2
+	cy := float32(y + dot/2)
+	for i := range count {
+		c := theme.border
+		if i == active {
+			c = theme.accent
+		}
+		vector.FillCircle(dst, float32(startX+i*gap), cy, float32(dot)/2, c, true)
 	}
 }
 
-// drawEmptyState paints the centered empty-state message over the screen, or
-// the page's own chrome when the screen has no rows to show. A message whose
-// second line is indented is a title plus a muted detail line.
-func drawEmptyState(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
-	if l.extra != nil {
-		l.extra(dst, r)
-		return
-	}
-	if l.empty == "" {
-		return
-	}
-	title, detail, _ := strings.Cut(l.empty, "\n")
-	if detail == "" {
-		DrawText(dst, title, float64(r.Min.X), float64(vcenterY(r.Min.Y, r.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.textMuted})
-		return
-	}
+// --- Page chrome ---
 
-	// Title over detail, the block centered as a whole.
-	const titleSize, detailSize, gap = textTitle + 6, textBody, 8
-	titleH := int(TextHeight(title, titleSize, weightSemiBold))
-	detailH := int(TextHeight(detail, detailSize, weightRegular))
-	cx := float64(r.Min.X + r.Dx()/2)
-	y := float64(r.Min.Y + (r.Dy()-titleH-gap-detailH)/2)
-	DrawText(dst, title, cx, y, TextOptions{Size: titleSize, Weight: weightSemiBold, Color: theme.text, Align: AlignCenter})
-	DrawText(dst, detail, cx, y+float64(titleH+gap),
-		TextOptions{Size: detailSize, Color: theme.textMuted, Align: AlignCenter})
-}
+// pageMarginX is the left inset of the full-screen heading and rows.
+const pageMarginX = 28
 
-// TextBlock is a block of text a list reserves a band for and paints under its
-// rows: plain static text, or the focused row's text scrolling a line at a
-// time when AutoScroll is set.
-//
-// Only the clock is live, so the block is passed to the list directly rather
-// than through a closure (no allocation per frame) or the pixel-level extra
-// hook (which bypasses the one render path).
-// A list of art-cards has no rows to scroll, so it renders nothing.
-type TextBlock struct {
-	Text       string
-	AutoScroll bool       // scroll long text a line at a time
-	Since      time.Time  // when the text appeared, for the scroll clock
-	Color      color.RGBA // zero: theme.textMuted
-	Align      TextAlign
-}
+// pageTrayReserve is the right-edge room kept clear of the heading for the
+// status tray, so long titles ellipsize instead of running underneath it.
+const pageTrayReserve = 190
 
-// drawFooter paints a list's reserved band.
-func drawFooter(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
-	t := l.footer
-	if t.Text == "" || r.Dy() <= 0 {
-		return
-	}
-	clr := t.Color
-	if clr == (color.RGBA{}) {
-		clr = theme.textMuted
-	}
-	if t.AutoScroll {
-		drawAutoScrollText(dst, r, t.Text, time.Since(t.Since), TextOptions{Color: clr})
-		return
-	}
-	DrawText(dst, t.Text, float64(r.Min.X), float64(r.Min.Y+2), TextOptions{Size: textSmall, Color: clr, Align: t.Align})
-}
-
-// drawDialog floats a modal: the title, the wrapped body and the stacked
-// actions, the cursor's action filled.
-func drawDialog(dst *ebiten.Image, l *MenuList) {
-	const (
-		panelW  = 300
-		rowH    = 40
-		rowGap  = 8
-		inset   = 24
-		lineGap = 4
-	)
+// drawPageHeader paints the full-screen heading over the dimmed backdrop and
+// returns the content column the page lays its rows into.
+func drawPageHeader(dst *ebiten.Image, title string, bg color.RGBA) image.Rectangle {
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
-	titleH := int(TextHeight("Ay", textTitle, weightSemiBold))
-	lineH := int(TextHeight("Ay", textSmall, weightRegular)) + lineGap
-
-	// A Dialog showing more rows than fit scrolls them inside its panel.
-	maxRows := l.maxRows
-	if maxRows <= 0 || maxRows > len(l.items) {
-		maxRows = len(l.items)
-	}
-	if l.sel < maxRows {
-		l.start = 0
-	} else {
-		l.start = l.sel - maxRows + 1
-	}
-
-	var lines []string
-	for line := range strings.SplitSeq(strings.TrimRight(l.body, "\n"), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		lines = append(lines, wrapText(line, float64(panelW-2*inset), func(s string) float64 {
-			return TextWidth(s, textSmall, weightRegular)
-		})...)
-	}
-
-	boxH := inset + titleH + 4 + len(lines)*lineH + 14 +
-		maxRows*rowH + max(0, maxRows-1)*rowGap + inset
-	x, y := (w-panelW)/2, (h-boxH)/2
-	drawModal(dst, image.Rect(x, y, x+panelW, y+boxH))
-
-	cx := x + panelW/2
-	cy := y + inset
-	DrawText(dst, l.title, float64(cx), float64(cy), TextOptions{Size: textTitle, Weight: weightSemiBold, Align: AlignCenter})
-	cy += titleH + 4
-	for _, line := range lines {
-		DrawText(dst, line, float64(cx), float64(cy), TextOptions{Size: textSmall, Color: theme.textMuted, Align: AlignCenter})
-		cy += lineH
-	}
-	cy += 14
-	for i := l.start; i < len(l.items) && i < l.start+maxRows; i++ {
-		ty := cy + (i-l.start)*(rowH+rowGap)
-		drawRow(dst, image.Rect(x+inset, ty, x+panelW-inset, ty+rowH), l.items[i],
-			i == l.sel, rowStyle{centered: true, filled: true})
-	}
+	dst.Fill(bg)
+	const size, weight = textTitle + 6, weightBold
+	DrawText(dst, ellipsizeText(title, float64(w-pageMarginX-pageTrayReserve), size, weight),
+		float64(pageMarginX), 20, TextOptions{Size: size, Weight: weight, Color: theme.text})
+	return image.Rect(pageMarginX, 64, w-pageMarginX, h-64)
 }
 
-// drawCard floats the editor's modal: a game header over the rows, and
-// returns the rect those rows are drawn in.
-func drawCard(dst *ebiten.Image, l *MenuList) image.Rectangle {
-	const (
-		panelW  = 420
-		headerH = 84
-		rowH    = 44
-	)
-	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
-	panelH := headerH + len(l.items)*rowH + 12
-	x, y := (w-panelW)/2, (h-panelH)/2
-	drawModal(dst, image.Rect(x, y, x+panelW, y+panelH))
-
-	drawMedia(dst, image.Rect(x+20, y+16, x+72, y+68), l.media, l.title, "", false, false)
-	DrawText(dst, l.title, float64(x+88), float64(y+18), TextOptions{Size: textTitle, Weight: weightSemiBold})
-	DrawText(dst, l.subtitle, float64(x+88), float64(y+22+int(TextHeight("Ay", textTitle, weightSemiBold))),
-		TextOptions{Size: textSmall, Color: theme.textMuted})
-	DrawSurface(dst, image.Rect(x+20, y+76, x+panelW-20, y+77), SurfaceOptions{Fill: theme.border})
-	return image.Rect(x, y+headerH, x+panelW, y+headerH+len(l.items)*rowH)
+// drawPanel dims the screen and floats the shared modal surface.
+func drawPanel(dst *ebiten.Image, r image.Rectangle) {
+	DrawSurface(dst, r, SurfaceOptions{Radius: radiusPanel, Fill: theme.surface, Shadow: true})
 }
-
-// glideTau is how quickly the carousel strip catches up to the cursor. A
-// fixed time constant keeps the motion frame-rate independent and lets a
-// held arrow retarget the strip mid-flight instead of restarting it.
-const glideTau = 55 * time.Millisecond
-
-// Glide advances the carousel strip toward the cursor by one frame. It
-// reports whether the strip is still moving, so the view keeps redrawing.
-func (l *MenuList) Glide(dt time.Duration) bool {
-	target := float64(l.sel)
-	if !l.gliding {
-		l.glide = target
-		return false
-	}
-	k := 1 - math.Exp(-dt.Seconds()/glideTau.Seconds())
-	l.glide += (target - l.glide) * k
-	if math.Abs(target-l.glide) < 0.002 {
-		l.glide, l.gliding = target, false
-		return false
-	}
-	return true
-}
-
-// GlideTo moves the strip to the cursor, taking the short way round when the
-// cursor wraps past either end of the list.
-func (l *MenuList) GlideTo(prev, n int) {
-	target := float64(l.sel)
-	if !l.gliding {
-		l.glide = float64(prev)
-	}
-	switch {
-	case l.sel == n-1 && prev == 0:
-		l.glide = target + 1 // arrive from the right
-	case l.sel == 0 && prev == n-1:
-		l.glide = target - 1 // arrive from the left
-	}
-	l.gliding = true
-}
-
-// visible is the item range the view currently draws: three cards around the
-// cursor on a carousel, one grid page on the TV.
-func (l *MenuList) visible(n int) (from, to int) {
-	if l.kind == ListGrid {
-		per := max(1, l.cols) * max(1, gridRows)
-		start := (l.sel / per) * per
-		return start, min(n, start+per)
-	}
-	// The carousel draws around the strip's animated position, which trails the
-	// cursor mid-glide; request art for what is actually on screen.
-	base := int(math.Round(l.glide))
-	return max(0, base-1), min(n, base+2)
-}
-
-// drawArtList paints an art list into r: a column grid for MenuGrid, the
-// full-bleed sliding strip for MenuCarousel.
-func drawArtList(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
-	if l.kind == ListCarousel {
-		drawCarousel(dst, l, r)
-		return
-	}
-	r = gridBounds(r.Dx(), r.Dy())
-	cols := max(1, l.cols)
-	rows := max(1, gridRows)
-	cellW, cellH := r.Dx()/cols, r.Dy()/rows
-	per := cols * rows
-	start := (l.sel / per) * per
-	for i := start; i < min(len(l.items), start+per); i++ {
-		j := i - start
-		x := r.Min.X + (j%cols)*cellW
-		y := r.Min.Y + (j/cols)*cellH
-		cell := image.Rect(x+7, y+7, x+cellW-7, y+cellH-7)
-		drawMedia(dst, cell, l.items[i].media, l.items[i].name, "", i == l.sel, false)
-	}
-}
-
-// gridBounds insets a view for the TV card grid: the key-hint band along the
-// bottom and an even margin around the cards.
-func gridBounds(w, h int) image.Rectangle {
-	return image.Rect(0, 0, w, h-54).Inset(22)
-}
-
-// drawCarousel paints the centre card and its two neighbours, gliding from
-// the cursor it last sat on.
-func drawCarousel(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
-	const gap = 48
-	cardW, cardH := r.Dx()*68/100, r.Dy()*70/100
-	unit := cardW + gap
-	cx := r.Min.X + (r.Dx()-cardW)/2
-	cardY := r.Min.Y + r.Dy()*15/100
-
-	base := int(math.Round(l.glide))
-	for off := -1; off <= 1; off++ {
-		i := base + off
-		if i < 0 || i >= len(l.items) {
-			continue
-		}
-		x := cx + int((float64(i)-l.glide)*float64(unit))
-		drawMedia(dst, image.Rect(x, cardY, x+cardW, cardY+cardH),
-			l.items[i].media, l.items[i].name, "", i == l.sel, false)
-	}
-}
-
-// --- input classification ---
-
-// listEventKind reports what one input poll did to a MenuList.
-type listEventKind uint8
-
-const (
-	listNone    listEventKind = iota
-	listConfirm               // A or Start on the focused row
-	listLeft                  // ◀ on the focused row
-	listRight                 // ▶ on the focused row
-	listAux                   // X/Y/L/R/L2/R2/L3/R3/Select — host inspects pressed
-)
-
-// Update consumes an edge+repeat button mask and classifies what happened.
-// moved reports whether the cursor changed, so the host can play its nav sound.
-func (l *MenuList) Update(pressed uint32) (ev listEventKind, moved bool) {
-	if len(l.items) == 0 {
-		return listNone, false
-	}
-	moved = l.moveCursorIn(pressed)
-	switch {
-	case pressed&(1<<platform.DeviceIDJoypadLeft) != 0:
-		return listLeft, moved
-	case pressed&(1<<platform.DeviceIDJoypadRight) != 0:
-		return listRight, moved
-	case pressed&(1<<platform.DeviceIDJoypadA|1<<platform.DeviceIDJoypadStart) != 0:
-		return listConfirm, moved
-	case pressed&(1<<platform.DeviceIDJoypadX|1<<platform.DeviceIDJoypadY|
-		1<<platform.DeviceIDJoypadL|1<<platform.DeviceIDJoypadR|
-		1<<platform.DeviceIDJoypadL2|1<<platform.DeviceIDJoypadR2|
-		1<<platform.DeviceIDJoypadL3|1<<platform.DeviceIDJoypadR3|
-		1<<platform.DeviceIDJoypadSelect) != 0:
-		return listAux, moved
-	}
-	return listNone, moved
-}
-
-// Draw renders the list into r through the single render path.
-func (l *MenuList) Draw(dst *ebiten.Image, r image.Rectangle) { drawList(dst, l, r) }
 
 // --- Surfaces ---
 
@@ -864,7 +670,8 @@ func roundedPath(x, y, w, h, radius float32) *vector.Path {
 	return p
 }
 
-// drawShadow paints a soft drop shadow under r as three inset fills with decreasing reach and increasing opacity. Only surfaces that request it pay for it — rows inside panels draw without shadows.
+// drawShadow paints a soft drop shadow under r as three inset fills with
+// decreasing reach and increasing opacity.
 func drawShadow(dst *ebiten.Image, r image.Rectangle, radius float32) {
 	if r.Dx() <= 0 || r.Dy() <= 0 {
 		return
@@ -883,11 +690,22 @@ func drawShadow(dst *ebiten.Image, r image.Rectangle, radius float32) {
 	layer(3, 1, 0.65)
 }
 
+// drawProgressBar paints a progress track with an accent fill fraction.
+func drawProgressBar(dst *ebiten.Image, r image.Rectangle, frac float64) {
+	frac = max(0, min(1, frac))
+	DrawSurface(dst, r, SurfaceOptions{Radius: RadiusPill, Fill: theme.surfaceMuted})
+	if frac <= 0 {
+		return
+	}
+	fw := max(r.Dy(), int(float64(r.Dx())*frac))
+	DrawSurface(dst, image.Rect(r.Min.X, r.Min.Y, r.Min.X+fw, r.Max.Y), SurfaceOptions{Radius: RadiusPill, Fill: theme.accent})
+}
+
+// --- Render caches ---
+
 // cache is a memo table for render assets. A max of 0 leaves the table
 // unbounded — fine for keys drawn from a fixed set (fonts, masks, icons). A
-// positive max bounds growth from dynamic keys (clock, battery percent): at
-// the cap the whole table is cleared, which is cheaper than eviction
-// bookkeeping for caches that refill quickly.
+// positive max bounds growth from dynamic keys: at the cap one entry goes.
 type cache[K comparable, V any] struct {
 	max int
 	m   map[K]V
@@ -901,9 +719,7 @@ func (c *cache[K, V]) get(k K) (V, bool) { v, ok := c.m[k]; return v, ok }
 
 // put stores v, dropping one entry first when the table is at its cap. Only
 // one goes: clearing the table would throw away every sprite at once and make
-// the next frame re-rasterize all of them, which is the stall it exists to
-// avoid. Go map iteration is unordered, so the victim is arbitrary — entries
-// here are interchangeable rasterizations, not stateful records.
+// the next frame re-rasterize all of them.
 func (c *cache[K, V]) put(k K, v V) {
 	if c.max > 0 && len(c.m) >= c.max {
 		if _, ok := c.m[k]; !ok {
@@ -920,7 +736,7 @@ func (c *cache[K, V]) put(k K, v V) {
 }
 
 // roundedMask caches the white rounded-rect alpha mask used to clip images to
-// their card corners (BlendDestinationIn).
+// their card corners.
 var roundedMasks = newCache[[3]int, *ebiten.Image](0)
 
 func roundedMask(w, h int, radius float32) *ebiten.Image {
@@ -951,9 +767,7 @@ func gradientSprite(top, bottom color.RGBA) *ebiten.Image {
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, 1, 256))
 	for y := range 256 {
-		lerp := func(a, b uint8) uint8 {
-			return uint8(int(a) + (int(b)-int(a))*y/255)
-		}
+		lerp := func(a, b uint8) uint8 { return uint8(int(a) + (int(b)-int(a))*y/255) }
 		img.SetNRGBA(0, y, color.NRGBA{lerp(top.R, bottom.R), lerp(top.G, bottom.G), lerp(top.B, bottom.B), lerp(top.A, bottom.A)})
 	}
 	sprite := ebiten.NewImageFromImage(img)
@@ -961,13 +775,9 @@ func gradientSprite(top, bottom color.RGBA) *ebiten.Image {
 	return sprite
 }
 
-// drawImageRounded draws src scaled per fit into r, clipped to a rounded rect.
-// Renderings are cached per source+box; drawing runs every frame,
-// rasterization once.
-// mediaKey identifies one composited card: the source artwork and the box it is
-// drawn into. The source pointer is compared by identity, so forgetArt must be
-// called the moment a slot's image is released or a new image allocated at the
-// same address would inherit a stale composite.
+// mediaKey identifies one composited card: the source artwork and the box it
+// is drawn into. The source pointer is compared by identity, so forgetArt must
+// be called the moment a slot's image is released.
 type mediaKey struct {
 	src    *ebiten.Image
 	w, h   int
@@ -979,8 +789,7 @@ type mediaKey struct {
 
 var artCache = newCache[mediaKey, *ebiten.Image](16)
 
-// forgetArt drops every composite built from src. The library calls it before
-// deallocating a slot's images, so the cache never holds a released pointer.
+// forgetArt drops every composite built from src.
 func forgetArt(src *ebiten.Image) {
 	if src == nil {
 		return
@@ -1014,8 +823,8 @@ func drawArtwork(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit ut
 		}
 		content.DrawImage(src, opts)
 		if scrim {
-			// Fade the lower part of the artwork so title and badge text stays legible.
-			sprite := scrimSprite()
+			// Fade the lower part of the artwork so the title stays legible.
+			sprite := gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 232})
 			sb := sprite.Bounds()
 			opts = &ebiten.DrawImageOptions{}
 			opts.GeoM.Scale(float64(r.Dx())/float64(sb.Dx()), float64(r.Dy())/float64(sb.Dy()))
@@ -1027,146 +836,6 @@ func drawArtwork(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit ut
 	opts := &ebiten.DrawImageOptions{}
 	opts.GeoM.Translate(float64(r.Min.X), float64(r.Min.Y))
 	dst.DrawImage(content, opts)
-}
-
-// scrimSprite fades the lower half of card artwork enough to keep the wheel
-// logo and the caption readable without dimming the screenshot at the top.
-func scrimSprite() *ebiten.Image {
-	return gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 232})
-}
-
-// --- Image fit ---
-
-// drawScrimBadge paints the bottom-left pill used on savestate previews ("Saved 2h ago · Slot 1").
-func drawScrimBadge(dst *ebiten.Image, r image.Rectangle, s string) {
-	const badgeH = 24
-	w := int(TextWidth(s, textSmall, weightRegular)) + 20
-	x := r.Min.X + 12
-	y := r.Max.Y - badgeH - 12
-	DrawSurface(dst, image.Rect(x, y, x+w, y+badgeH), SurfaceOptions{Radius: RadiusPill, Fill: color.RGBA{20, 18, 16, 0xAA}})
-	DrawText(dst, s, float64(x+10), float64(vcenterY(y, badgeH, textSmall, weightRegular)),
-		TextOptions{Size: textSmall, Color: theme.onAccent})
-}
-
-// --- Row controls ---
-
-// drawRadio paints a small radio indicator centered at (x, y).
-func drawRadio(dst *ebiten.Image, x, y int, on, selected bool) {
-	cx, cy := float32(x+8), float32(y)
-	if on {
-		fill := theme.accent
-		check := theme.onAccent
-		if selected {
-			fill, check = theme.onAccent, theme.accent
-		}
-		vector.FillCircle(dst, cx, cy, 8, fill, true)
-		drawIcon(dst, IconCheck, image.Rect(x, y-6, x+16, y+6), check)
-		return
-	}
-	outline := theme.border
-	if selected {
-		outline = theme.onAccent
-	}
-	vector.StrokeCircle(dst, cx, cy, 7, 2, outline, true)
-}
-
-// Theme is one named Interface palette. Every element reads colors from the
-// active theme, so switching is a single useTheme call.
-type Theme struct {
-	bg           color.RGBA // canvas behind everything
-	surface      color.RGBA // cards, pills, dialogs
-	surfaceMuted color.RGBA // secondary pills, tracks, keycaps
-	border       color.RGBA
-	text         color.RGBA
-	textMuted    color.RGBA
-	accent       color.RGBA // DMG pink
-	onAccent     color.RGBA
-	scrim        color.RGBA // backdrop dim behind modals
-	shadow       color.RGBA // drop-shadow tint under floating surfaces
-}
-
-// overlay is the opaque canvas tone with the alpha the full-screen menu uses
-// to dim the frame behind it. The menu is not a second palette: it draws its
-// text in the same foreground the launcher uses.
-func (t Theme) overlay() color.RGBA {
-	bg := t.bg
-	bg.A = 0xEE
-	return bg
-}
-
-// Palette from the design doc: DMG-inspired warm neutrals with magenta-pink.
-// Light keeps the warm off-white canvas but uses true-black text — the warm
-// charcoal read as light bleed on real screens.
-var (
-	lightTheme = Theme{
-		bg:           color.RGBA{0xED, 0xEB, 0xE4, 0xFF},
-		surface:      color.RGBA{0xFA, 0xF9, 0xF5, 0xFF},
-		surfaceMuted: color.RGBA{0xE8, 0xE5, 0xDB, 0xFF},
-		border:       color.RGBA{0xD8, 0xD5, 0xC9, 0xFF},
-		text:         color.RGBA{0x17, 0x18, 0x1C, 0xFF},
-		textMuted:    color.RGBA{0x87, 0x8E, 0x98, 0xFF},
-		accent:       color.RGBA{0xBA, 0x29, 0x6C, 0xFF},
-		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
-		scrim:        color.RGBA{0x18, 0x16, 0x14, 0x7E},
-		shadow:       color.RGBA{0x17, 0x18, 0x1C, 0x30},
-	}
-	darkTheme = Theme{
-		bg:           color.RGBA{0x14, 0x14, 0x12, 0xFF},
-		surface:      color.RGBA{0x1F, 0x1E, 0x1B, 0xFF},
-		surfaceMuted: color.RGBA{0x2C, 0x2B, 0x27, 0xFF},
-		border:       color.RGBA{0x3B, 0x39, 0x33, 0xFF},
-		text:         color.RGBA{0xF0, 0xEE, 0xE4, 0xFF},
-		textMuted:    color.RGBA{0x9B, 0x98, 0x8C, 0xFF},
-		accent:       color.RGBA{0xBA, 0x29, 0x6C, 0xFF},
-		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
-		scrim:        color.RGBA{0x00, 0x00, 0x00, 0x8C},
-		shadow:       color.RGBA{0x00, 0x00, 0x00, 0x3C},
-	}
-)
-
-// theme is the single active palette; screens never hardcode colors.
-var theme = lightTheme
-
-// themeVersion increments on every palette switch so retained surfaces (the
-// browser's cached frame) can detect the change and re-render.
-var themeVersion atomic.Uint64
-
-// useTheme switches the active Interface palette.
-func UseTheme(t Theme) {
-	theme = t
-	themeVersion.Add(1)
-}
-
-// ActiveTheme returns the palette last passed to UseTheme. The pre-Ebiten
-// splash in boot reads it so the boot screen and the menu agree.
-func ActiveTheme() Theme { return theme }
-
-// The color getters expose the palette fields the boot splash needs; the
-// fields themselves stay unexported so screens cannot bypass the theme.
-func (t Theme) BG() color.RGBA           { return t.bg }
-func (t Theme) Surface() color.RGBA      { return t.surface }
-func (t Theme) SurfaceMuted() color.RGBA { return t.surfaceMuted }
-func (t Theme) Border() color.RGBA       { return t.border }
-func (t Theme) Text() color.RGBA         { return t.text }
-func (t Theme) TextMuted() color.RGBA    { return t.textMuted }
-func (t Theme) Accent() color.RGBA       { return t.accent }
-
-var interfaceThemes = []struct {
-	name  string // settings + row value
-	theme Theme
-}{
-	{"Light", lightTheme},
-	{"Dark", darkTheme},
-}
-
-// themeIndexByName returns the interfaceThemes index for a persisted theme name, defaulting to the first palette for unknown or empty names.
-func themeIndexByName(name string) int {
-	for i, t := range interfaceThemes {
-		if t.name == name {
-			return i
-		}
-	}
-	return 0
 }
 
 // --- Text ---
@@ -1205,6 +874,7 @@ const (
 	textTiny  = 11.0
 )
 
+// TextAlign anchors a drawn string horizontally.
 type TextAlign uint8
 
 const (
@@ -1213,7 +883,7 @@ const (
 	AlignRight
 )
 
-// TextOptions styles one drawText call. Zero fields fall back to body-size,
+// TextOptions styles one DrawText call. Zero fields fall back to body-size,
 // regular-weight theme text.
 type TextOptions struct {
 	Size   float64
@@ -1223,8 +893,8 @@ type TextOptions struct {
 }
 
 // faceCache holds one face per size+weight. Ebiten's shaper and glyph atlas
-// key their caches on face identity, so a fresh face per call defeated both;
-// a stable face per style makes glyph rasterization a one-time cost.
+// key their caches on face identity, so a stable face per style makes glyph
+// rasterization a one-time cost.
 var faceCache = newCache[[2]float64, *textv2.GoTextFace](0)
 
 func TextFace(size, weight float64) *textv2.GoTextFace {
@@ -1239,7 +909,7 @@ func TextFace(size, weight float64) *textv2.GoTextFace {
 }
 
 // textKey keys the measure and label caches on everything that changes the
-// rendered glyphs; measure leaves color zero.
+// rendered glyphs; a measurement leaves color zero.
 type textKey struct {
 	s      string
 	size   float64
@@ -1247,12 +917,8 @@ type textKey struct {
 	color  color.RGBA
 }
 
-// measureCache memoizes textv2.Measure results; measuring runs the shaper,
-// which is too costly to repeat per frame for every visible string. The
-// clear-at-cap bounds growth from dynamic values (clock, battery percent).
 // textSprite is one shaped string: its measured size and, once drawn, the
-// cached image. Measurement and raster share a cache because they share a key
-// and die together.
+// cached image. Measurement and raster share a cache because they share a key.
 type textSprite struct {
 	w, h float64
 	img  *ebiten.Image // nil until the string is first drawn
@@ -1291,15 +957,9 @@ func TextHeight(s string, size, weight float64) float64 {
 	return h
 }
 
-// labelCache caches whole rendered labels so a repeated string costs one
-// DrawImage per frame instead of shaping and rasterizing text every frame.
-// Dynamic values (clock, battery percent) mint a key per change, so the
-// cache is cleared at a cap rather than evicting individually.
-const (
-	// labelPad keeps anti-aliased glyph edges inside the cached image;
-	// drawText compensates when positioning it.
-	labelPad = 4
-)
+// labelPad keeps anti-aliased glyph edges inside the cached image; DrawText
+// compensates when positioning it.
+const labelPad = 4
 
 func cachedLabel(s string, size, weight float64, clr color.RGBA) *ebiten.Image {
 	key := textKey{s, size, weight, clr}
@@ -1317,15 +977,15 @@ func cachedLabel(s string, size, weight float64, clr color.RGBA) *ebiten.Image {
 	opts.ColorScale.ScaleWithColor(clr)
 	opts.LineSpacing = size * 1.25
 	textv2.Draw(img, s, TextFace(size, weight), opts)
-	// Store the sprite alongside its measurement; the uncoloured entry and the
-	// coloured one are separate keys, so both keep their own image.
 	sp.w, sp.h = w, h
 	sp.img = img
 	textCache.put(key, sp)
 	return img
 }
 
-// drawText draws s anchored horizontally at x per the align option, with the line-box top at y. Single-line labels render from the label cache; multi-line strings keep the direct path because PrimaryAlign aligns each line independently, which a whole-block image cannot reproduce.
+// DrawText draws s anchored horizontally at x per the align option, with the
+// line-box top at y. Single-line labels render from the label cache; multi-line
+// strings keep the direct path because each line aligns independently.
 func DrawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
 	if o.Size == 0 {
 		o.Size = textBody
@@ -1368,22 +1028,20 @@ func drawLabelDirect(dst *ebiten.Image, s string, x, y float64, o TextOptions, c
 	textv2.Draw(dst, s, TextFace(o.Size, o.Weight), opts)
 }
 
-// vcenterY returns the line-box top y that vertically centers size/weight text in a boxH tall band starting at y.
+// vcenterY returns the line-box top y that vertically centers size/weight text
+// in a boxH tall band starting at y.
 func vcenterY(y, boxH int, size, weight float64) int {
 	return y + (boxH-int(TextHeight("Ay", size, weight)))/2
 }
 
 // alignBaseline returns the line-box top y that puts size/weight text on the
-// same baseline as reference text already centered in the same band. Box
-// centering is size-relative, so a smaller run of text centered on its own
-// sits a pixel or two above a larger one beside it; sharing a baseline keeps
-// a row's label and its value on one line.
+// same baseline as reference text already centered in the same band.
 func alignBaseline(y, boxH int, size, weight float64, refSize, refWeight float64) int {
 	delta := TextFace(refSize, refWeight).Metrics().HAscent - TextFace(size, weight).Metrics().HAscent
 	return vcenterY(y, boxH, refSize, refWeight) + int(math.Round(delta))
 }
 
-// ellipsizeText shortens s to fit maxW on one line, ending with an ellipsis when text had to be dropped.
+// ellipsizeText shortens s to fit maxW on one line, ending with an ellipsis.
 func ellipsizeText(s string, maxW, size, weight float64) string {
 	if maxW <= 0 || TextWidth(s, size, weight) <= maxW {
 		return s
@@ -1401,7 +1059,9 @@ func ellipsizeText(s string, maxW, size, weight float64) string {
 	return ell
 }
 
-// wrapText splits s into lines that each fit within maxW according to measure. When a line break is added, trailing short words (<= 3 runes) are carried to the next line, and trailing separator punctuation (:, -, –, —) is stripped.
+// wrapText splits s into lines that each fit within maxW according to measure.
+// When a line break is added, trailing short words are carried to the next
+// line and trailing separator punctuation is stripped.
 func wrapText(s string, maxW float64, measure func(string) float64) []string {
 	if s == "" || maxW <= 0 || measure(s) <= maxW {
 		return []string{s}
@@ -1425,8 +1085,8 @@ func wrapText(s string, maxW float64, measure func(string) float64) []string {
 			continue
 		}
 		if len(cur) > 0 {
-			// Carry trailing short words (<= 3 runes) to the next line and drop
-			// trailing separator tokens so lines don't end on articles/prepositions.
+			// Carry trailing short words to the next line and drop trailing
+			// separator tokens so lines don't end on articles/prepositions.
 			var carried []string
 			for len(cur) > 1 {
 				last := cur[len(cur)-1]
@@ -1450,7 +1110,6 @@ func wrapText(s string, maxW float64, measure func(string) float64) []string {
 			cur = nil
 
 			if len(carried) > 0 {
-				// Re-insert carried words (reversed back to original order) before w.
 				for j, k := 0, len(carried)-1; j < k; j, k = j+1, k-1 {
 					carried[j], carried[k] = carried[k], carried[j]
 				}
@@ -1491,15 +1150,58 @@ func wrapText(s string, maxW float64, measure func(string) float64) []string {
 	return lines
 }
 
+// TextLines wraps s to a width, breaking on words and, for a word wider than
+// the box, on runes. Empty paragraphs keep their blank line. Every wrapped text
+// path uses it, so a caption, a dialog body and a footer all break alike.
+func TextLines(s string, width, size, weight float64) []string {
+	var out []string
+	for para := range strings.SplitSeq(strings.TrimRight(s, "\n"), "\n") {
+		if strings.TrimSpace(para) == "" {
+			out = append(out, "")
+			continue
+		}
+		out = append(out, wrapText(para, width, func(t string) float64 {
+			return TextWidth(t, size, weight)
+		})...)
+	}
+	return out
+}
+
+// drawWrappedText draws s wrapped to r's width and returns how many lines it
+// used. The caller has already sized r; text never escapes it horizontally.
+func drawWrappedText(dst *ebiten.Image, r image.Rectangle, s string, o TextOptions) int {
+	if r.Dx() <= 0 || s == "" {
+		return 0
+	}
+	if o.Size == 0 {
+		o.Size = textBody
+	}
+	if o.Weight == 0 {
+		o.Weight = weightRegular
+	}
+	lines := TextLines(s, float64(r.Dx()), o.Size, o.Weight)
+	lineH := int(math.Round(o.Size * 1.25)) // DrawText's LineSpacing
+	x := float64(r.Min.X)
+	switch o.Align {
+	case AlignCenter:
+		x = float64(r.Min.X + r.Dx()/2)
+	case AlignRight:
+		x = float64(r.Max.X)
+	}
+	for i, line := range lines {
+		DrawText(dst, line, x, float64(r.Min.Y+i*lineH), o)
+	}
+	return len(lines) * lineH
+}
+
 // Auto-scroll pacing for help text: hold the opening lines long enough to
-// start reading, then advance one line per step. A step of 2.5s is a
-// comfortable pace for the ~50-character lines core help strings produce.
+// start reading, then advance one line per step.
 const (
 	autoScrollHold = 2 * time.Second
 	autoScrollStep = 2500 * time.Millisecond
 )
 
-// autoScrollLine returns the first line shown at elapsed for a wrapped block of lineCount lines with visible lines on screen. It holds at the start, then steps one line per step, rolling over to the beginning after the last line so the whole text can be read in a loop.
+// autoScrollLine returns the first line shown at elapsed for a wrapped block.
 func autoScrollLine(lineCount, visible int, elapsed, hold, step time.Duration) int {
 	if visible < 1 || lineCount <= visible {
 		return 0
@@ -1511,44 +1213,32 @@ func autoScrollLine(lineCount, visible int, elapsed, hold, step time.Duration) i
 	return (int((elapsed-hold)/step) + 1) % pages
 }
 
-// drawAutoScrollText wraps text to r and draws the visible lines, starting at the top and scrolling up one line at a time so long help strings can be read without a separate screen. elapsed is measured from when the text appeared. The pacing is the shared constant below: no caller has ever wanted a different one.
-func drawAutoScrollText(dst *ebiten.Image, r image.Rectangle, text string, elapsed time.Duration, o TextOptions) {
+// drawAutoScrollText wraps text to r and draws the visible lines, scrolling up
+// one line at a time.
+func drawAutoScrollText(dst *ebiten.Image, r image.Rectangle, text string, elapsed time.Duration) {
 	if r.Dx() <= 0 || r.Dy() <= 0 || text == "" {
 		return
 	}
-	if o.Size == 0 {
-		o.Size = textSmall
-	}
-	if o.Weight == 0 {
-		o.Weight = weightRegular
-	}
-	if o.Color == (color.RGBA{}) {
-		o.Color = theme.textMuted
-	}
-	lines := wrapText(text, float64(r.Dx()), func(s string) float64 {
-		return TextWidth(s, o.Size, o.Weight)
-	})
-	lineH := int(math.Round(o.Size * 1.25)) // matches drawText's LineSpacing
+	size, weight := textSmall, float64(weightRegular)
+	lines := TextLines(text, float64(r.Dx()), size, weight)
+	lineH := int(math.Round(size * 1.25)) // matches DrawText's LineSpacing
 	visible := max(1, r.Dy()/lineH)
 	start := autoScrollLine(len(lines), visible, elapsed, autoScrollHold, autoScrollStep)
 	y := r.Min.Y + max(0, (r.Dy()-visible*lineH)/2)
 	for i := 0; i < visible && start+i < len(lines); i++ {
 		DrawText(dst, lines[start+i], float64(r.Min.X), float64(y+i*lineH),
-			TextOptions{Size: o.Size, Weight: o.Weight, Color: o.Color})
+			TextOptions{Size: size, Weight: weight, Color: theme.textMuted})
 	}
 }
+
+// --- Icons ---
 
 //go:embed icons
 var iconFS embed.FS
 
-// The notice vocabulary lives in the notify package so every domain can emit
-// without importing the renderer; these aliases keep the shell's names short.
-type (
-	IconName        = platform.IconName
-	NoticeOptions   = platform.Notice
-	noticePlacement = platform.Placement
-	noticeTint      = platform.Tint
-)
+// The notice vocabulary lives in the platform package so every domain can emit
+// without importing the renderer; this alias keeps the shell's names short.
+type IconName = platform.IconName
 
 const (
 	IconWifi               = platform.IconWifi
@@ -1583,35 +1273,6 @@ const (
 	IconSignalHigh         = platform.IconSignalHigh
 )
 
-// batteryIcon picks the status-bar battery glyph for a charge level.
-func batteryIcon(percent int, charging bool) IconName {
-	if charging {
-		return IconBatteryCharging
-	}
-	switch {
-	case percent < 15:
-		return IconBattery
-	case percent < 45:
-		return IconBatteryLow
-	case percent < 80:
-		return IconBatteryMedium
-	default:
-		return IconBatteryFull
-	}
-}
-
-// signalIcon picks the Wi-Fi strength glyph for a dBm*100 reading (iwd reports -6500 for -65 dBm), bucketed into weak/medium/strong.
-func signalIcon(signal int16) IconName {
-	switch {
-	case signal >= -6000:
-		return IconSignalHigh
-	case signal >= -7000:
-		return IconSignalMedium
-	default:
-		return IconSignalLow
-	}
-}
-
 type iconKey struct {
 	name IconName
 	size int
@@ -1619,7 +1280,8 @@ type iconKey struct {
 
 var iconSprites = newCache[iconKey, *ebiten.Image](0)
 
-// iconSprite rasterizes one Lucide SVG at size×size as white-on-transparent glyphs, tinted at draw time so themes never re-rasterize.
+// iconSprite rasterizes one SVG at size×size as white-on-transparent glyphs,
+// tinted at draw time.
 func iconSprite(name IconName, size int) *ebiten.Image {
 	if img, ok := iconSprites.get(iconKey{name, size}); ok {
 		return img
@@ -1661,8 +1323,6 @@ func drawIcon(dst *ebiten.Image, name IconName, r image.Rectangle, clr color.RGB
 	dst.DrawImage(sprite, &opts)
 }
 
-// --- Image utilities ---
-
 // ebitenImage uploads a decoded image as a texture, nil-safe.
 func ebitenImage(img image.Image) *ebiten.Image {
 	if img == nil {
@@ -1673,7 +1333,8 @@ func ebitenImage(img image.Image) *ebiten.Image {
 
 // --- Input helpers ---
 
-// moveCursor advances cursor by the pressed prev/next buttons, rolling over at either end of count entries. prev and next are platform.DeviceIDJoypad* indices: lists pass Up/Down, the OSK's columns pass Left/Right.
+// moveCursor advances cursor by the pressed prev/next buttons, rolling over at
+// either end of count entries.
 func moveCursor(cursor int, pressed uint32, count int, prev, next uint32) int {
 	if count <= 0 {
 		return cursor
@@ -1687,18 +1348,17 @@ func moveCursor(cursor int, pressed uint32, count int, prev, next uint32) int {
 	return cursor
 }
 
-// scrollWindow returns the row window [start, start+maxRows) of a list viewH tall with rowH rows, keeping cursor visible.
+// scrollWindow returns the row window [start, start+maxRows) of a list viewH
+// tall with rowH rows, keeping cursor visible.
 func scrollWindow(cursor, viewH, rowH int) (start, maxRows int) {
 	maxRows = max(1, viewH/rowH)
 	start = max(0, cursor-maxRows+1)
 	return start, maxRows
 }
 
-// --- Dispatcher ---
-
 // Dispatcher marshals work posted by background workers onto the UI
-// goroutine: post queues fn, drain applies everything queued since the last
-// drain. The menu, the browser and the app each own one.
+// goroutine: Post queues fn, Drain applies everything queued since the last
+// Drain. The shell, the menu and the game list each own one.
 type Dispatcher struct {
 	ch chan func()
 }
@@ -1707,12 +1367,10 @@ func NewDispatcher() Dispatcher {
 	return Dispatcher{ch: make(chan func(), 16)}
 }
 
-// post schedules fn to run on the next drain.
-func (d *Dispatcher) Post(fn func()) {
-	d.ch <- fn
-}
+// Post schedules fn to run on the next Drain.
+func (d *Dispatcher) Post(fn func()) { d.ch <- fn }
 
-// drain applies the functions posted since the last call.
+// Drain applies the functions posted since the last call.
 func (d *Dispatcher) Drain() {
 	for {
 		select {
@@ -1724,21 +1382,19 @@ func (d *Dispatcher) Drain() {
 	}
 }
 
-// --- Pill ---
+// --- Pills and bars ---
 
 // PillOptions styles one chip: a key-hint badge, an on-art tag or a keycap.
-// Badge selects the 24px hint metrics and palette; everything else is a
-// keycap sized by the caller's rect.
 type PillOptions struct {
 	Label    string   // centered text
 	Icon     IconName // centered glyph (takes precedence over Label)
 	Bar      bool     // centered bar glyph instead of Label (the space bar)
-	Corner   string   // tiny top-right key hint (OSK physical buttons)
+	Corner   string   // tiny top-right key hint
 	Compact  bool     // small metrics: tiny semibold label, 16px glyph
 	Muted    bool     // surfaceMuted fill (modifier/action keys)
-	Selected bool     // accent fill with onAccent content (cursor/pressed)
+	Selected bool     // accent fill with onAccent content
 	Badge    bool     // 24px hint-badge chip
-	Radius   float32  // 0 → kind default (RadiusPill for badges, radiusKeycap else)
+	Radius   float32  // 0 → kind default
 }
 
 // drawPill renders one chip into r.
@@ -1751,7 +1407,7 @@ func drawPill(dst *ebiten.Image, r image.Rectangle, o PillOptions) {
 	switch {
 	case o.Badge:
 		// A badge inverts the canvas: the foreground fills it and the canvas
-		// tone letters it, so it reads on either palette and either backdrop.
+		// tone letters it, so it reads on any backdrop.
 		fill, glyph = theme.text, theme.bg
 	case o.Selected:
 		fill, glyph = theme.accent, theme.onAccent
@@ -1773,8 +1429,7 @@ func drawPill(dst *ebiten.Image, r image.Rectangle, o PillOptions) {
 	switch {
 	case o.Bar:
 		bw := min(32, r.Dx()-12)
-		bar := image.Rect(cx-bw/2, cy-3, cx+bw/2, cy+3)
-		DrawSurface(dst, bar, SurfaceOptions{Radius: 3, Fill: glyph})
+		DrawSurface(dst, image.Rect(cx-bw/2, cy-3, cx+bw/2, cy+3), SurfaceOptions{Radius: 3, Fill: glyph})
 	case o.Icon != "":
 		size := 24
 		if o.Badge {
@@ -1817,8 +1472,7 @@ func keyBadgeWidth(badge string) int {
 	return badgeH
 }
 
-// drawKeyBadge draws one button badge and returns its width — circle for
-// single letters, pill for words, chevron pair for "◀▶".
+// drawKeyBadge draws one button badge and returns its width.
 func drawKeyBadge(dst *ebiten.Image, x, y int, badge string) int {
 	const badgeH = 24
 	w := keyBadgeWidth(badge)
@@ -1826,20 +1480,16 @@ func drawKeyBadge(dst *ebiten.Image, x, y int, badge string) int {
 	return w
 }
 
-// --- Bar ---
-
-// barItem is one cell of a uiBar: a key-hint badge with optional label, a
-// bare icon, or plain text. Primary lifts text to the foreground color —
-// the status tray's clock uses it; everything else stays muted.
+// barItem is one cell of a bar: a key-hint badge with optional label, a bare
+// icon, or plain text. Primary lifts text to the foreground color.
 type barItem struct {
-	Badge    string   // key-hint chip ("A", "◀▶", "MENU")
-	Text     string   // label beside the badge, or standalone text
-	Icon     IconName // bare glyph (status tray)
-	IconSize int      // 0 → bar's icon size
-	Primary  bool     // text in theme.text instead of the muted tone
+	Badge   string   // key-hint chip ("A", "◀▶", "MENU")
+	Text    string   // label beside the badge, or standalone text
+	Icon    IconName // bare glyph (status tray)
+	Primary bool     // text in theme.text instead of the muted tone
 }
 
-// uiBar is a horizontal strip of barItems — the key-hint row and the status
+// uiBar is a horizontal strip of barItems; the key-hint row and the status
 // tray share the shape. It is stateless: the host rebuilds items each frame.
 type uiBar struct {
 	items    []barItem
@@ -1873,9 +1523,6 @@ func (b uiBar) contentWidth(it barItem) int {
 		}
 		return w
 	case it.Icon != "":
-		if it.IconSize != 0 {
-			return it.IconSize
-		}
 		return iconSize
 	default:
 		return int(TextWidth(it.Text, textSmall, weightRegular))
@@ -1915,10 +1562,9 @@ func (b uiBar) drawRight(dst *ebiten.Image, right, y int) {
 func (b uiBar) drawItem(dst *ebiten.Image, x, y int, it barItem) int {
 	band, iconSize, _ := b.metrics()
 
-	fg, muted := theme.text, theme.textMuted
-	textColor := muted
+	textColor := theme.textMuted
 	if it.Primary {
-		textColor = fg
+		textColor = theme.text
 	}
 
 	switch {
@@ -1927,372 +1573,17 @@ func (b uiBar) drawItem(dst *ebiten.Image, x, y int, it barItem) int {
 		x += bw + 8
 		w := bw + 8
 		if it.Text != "" {
-			tw := int(TextWidth(it.Text, textSmall, weightRegular))
 			DrawText(dst, it.Text, float64(x), float64(vcenterY(y, band, textSmall, weightRegular)),
 				TextOptions{Size: textSmall, Color: textColor})
-			w += tw
+			w += int(TextWidth(it.Text, textSmall, weightRegular))
 		}
 		return w
 	case it.Icon != "":
-		size := it.IconSize
-		if size == 0 {
-			size = iconSize
-		}
-		drawIcon(dst, it.Icon, image.Rect(x, y, x+size, y+band), fg)
-		return size
+		drawIcon(dst, it.Icon, image.Rect(x, y, x+iconSize, y+band), theme.text)
+		return iconSize
 	default:
-		tw := int(TextWidth(it.Text, textSmall, weightRegular))
 		DrawText(dst, it.Text, float64(x), float64(vcenterY(y, band, textSmall, weightRegular)),
 			TextOptions{Size: textSmall, Color: textColor})
-		return tw
+		return int(TextWidth(it.Text, textSmall, weightRegular))
 	}
-}
-
-// --- Chrome ---
-
-// StatusBar is the top-right system indicator row of the launcher (mockup 01).
-type StatusBar struct {
-	WiFi      bool
-	Bluetooth bool
-	Battery   int // percent; negative hides
-	Charging  bool
-	Time      string
-}
-
-// drawStatusBar draws the indicators right-aligned along the top edge, time rightmost.
-func DrawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
-	const (
-		margin = 16
-		// Tray icons hang lower so their centers line up with the menu title;
-		// keeping the offset global stops them jumping between views.
-		trayY = 22
-		band  = 26
-		igap  = 10
-	)
-	var items []barItem
-	if s.WiFi {
-		items = append(items, barItem{Icon: IconWifi})
-	}
-	if s.Bluetooth {
-		items = append(items, barItem{Icon: IconBluetooth})
-	}
-	if s.Battery >= 0 {
-		items = append(items,
-			barItem{Icon: batteryIcon(s.Battery, s.Charging), IconSize: 22},
-			barItem{Text: fmt.Sprintf("%d%%", s.Battery)})
-	}
-	if s.Time != "" {
-		items = append(items, barItem{Text: s.Time, Primary: true})
-	}
-	uiBar{items: items, band: band, iconSize: 18, gap: igap}.drawRight(dst, w-margin, trayY)
-}
-
-// drawKeyHints draws the hint row starting at (x, y).
-func drawKeyHints(dst *ebiten.Image, x, y int, hints []barItem) {
-	uiBar{items: hints, band: 24, gap: 18}.draw(dst, x, y)
-}
-
-// drawBottomBar paints one screen's bottom strip: the transient status message
-// when there is one, the key hints otherwise. A status always takes the hints'
-// slot rather than stacking above them, so the strip never grows or jumps as
-// messages come and go.
-func drawBottomBar(dst *ebiten.Image, x, y int, status string, clr color.RGBA, hints []barItem) {
-	if status != "" {
-		DrawText(dst, status, float64(x), float64(y+6), TextOptions{Size: textSmall, Color: clr})
-		return
-	}
-	drawKeyHints(dst, x, y, hints)
-}
-
-// keyCapArrows maps the d-pad labels to icons. The bundled font has no arrow
-// glyphs, so the tester draws these instead of text.
-var keyCapArrows = map[string]IconName{
-	"▲": IconShift,
-	"▼": IconArrowDown,
-	"◀": IconArrowLeft,
-	"▶": IconArrowRight,
-}
-
-// keyCapWidth returns the keycap width needed for a label, using a fixed slot for the icon-only d-pad caps.
-func keyCapWidth(label string) int {
-	if _, ok := keyCapArrows[label]; ok {
-		return 38
-	}
-	return max(38, int(TextWidth(label, textTiny, weightSemiBold))+18)
-}
-
-// drawKeyCap draws one Key Tester keycap, filled in accent while pressed.
-func drawKeyCap(dst *ebiten.Image, r image.Rectangle, label string, pressed bool) {
-	drawPill(dst, r, PillOptions{
-		Label:    label,
-		Icon:     keyCapArrows[label],
-		Muted:    true,
-		Selected: pressed,
-		Compact:  true,
-		Radius:   radiusThumb,
-	})
-}
-
-// drawPageDots draws count round dots centered on centerX with the active one in accent. The idle dots are the same muted tone on either backdrop.
-func drawPageDots(dst *ebiten.Image, centerX, y, count, active int) {
-	const dot = 5
-	gap := 15
-	if count > 16 {
-		gap = 11
-	}
-	idle := theme.border
-	startX := centerX - count*gap/2 + dot/2
-	cy := float32(y + dot/2)
-	for i := range count {
-		c := idle
-		if i == active {
-			c = theme.accent
-		}
-		vector.FillCircle(dst, float32(startX+i*gap), cy, float32(dot)/2, c, true)
-	}
-}
-
-// drawFPSOverlay renders the debug FPS counter using the OSD notice primitive.
-func DrawFPSOverlay(screen *ebiten.Image, fps float64) {
-	drawToastNotice(screen, screen.Bounds().Dx(), screen.Bounds().Dy(), NoticeOptions{
-		Title:     fmt.Sprintf("FPS: %.1f", fps),
-		Placement: noticeTopLeft,
-	})
-}
-
-// --- Dialogs ---
-
-// drawModal dims the screen and floats a near-white panel — the shared shell of the menus, dialogs, OSK and pickers.
-func drawModal(dst *ebiten.Image, r image.Rectangle) {
-	dst.Fill(theme.scrim)
-	DrawSurface(dst, r, SurfaceOptions{Radius: radiusPanel, Fill: theme.surface, Shadow: true})
-}
-
-// DialogEvent reports what one input poll did to an open dialog.
-type DialogEvent uint8
-
-const (
-	DialogNone      DialogEvent = iota // no answer yet
-	DialogMoved                        // the cursor moved between actions
-	DialogConfirmed                    // the selected action was chosen
-	DialogCancelled                    // B: the last action was chosen
-)
-
-// NewDialog builds a blocking modal: a title, a body and stacked actions. It
-// is a MenuList in ListDialog clothing, so it draws and navigates through the
-// same path as every other list.
-func NewDialog(title, body string, actions ...string) MenuList {
-	d := MenuList{title: title, body: body, kind: ListDialog}
-	items := make([]MenuItem, len(actions))
-	for i, a := range actions {
-		items[i] = MenuItem{name: a}
-	}
-	d.SetItems(items)
-	return d
-}
-
-// ClassifyDialog turns one list poll into a dialog answer: A and Start confirm,
-// arrows move between actions, and B cancels onto the last one.
-func (l *MenuList) ClassifyDialog(pressed uint32) DialogEvent {
-	ev, moved := l.Update(pressed)
-	switch {
-	case ev == listConfirm:
-		return DialogConfirmed
-	case moved:
-		return DialogMoved
-	case pressed&(1<<platform.DeviceIDJoypadB) != 0:
-		l.sel = max(0, len(l.items)-1)
-		return DialogCancelled
-	}
-	return DialogNone
-}
-
-// --- OSD notices ---
-
-// osdVisibleFor is how long a notice stays up without an explicit duration.
-const osdVisibleFor = 1500 * time.Millisecond
-
-const (
-	noticeTopCenter    = platform.PlacementTopCenter
-	noticeTopLeft      = platform.PlacementTopLeft
-	noticeTopRight     = platform.PlacementTopRight
-	noticeBottomLeft   = platform.PlacementBottomLeft
-	noticeBottomCenter = platform.PlacementBottomCenter
-	noticeBottomRight  = platform.PlacementBottomRight
-
-	noticeAccent  = platform.TintAccent
-	noticeNeutral = platform.TintNeutral
-)
-
-// HardwareNotice describes one physical setting change — volume, brightness —
-// as the single progress pill both are drawn with, in the corner they share.
-// Volume and brightness are the same affordance with a different icon and
-// range, so one constructor keeps them from drifting into different corners.
-func HardwareNotice(icon IconName, title string, value, max int) NoticeOptions {
-	return platform.Hardware(icon, title, value, max)
-}
-
-// OSD is the transient on-screen notice widget; the zero value renders
-// nothing.
-type OSD struct {
-	opts  NoticeOptions
-	until time.Time
-	now   func() time.Time // nil: time.Now
-}
-
-// show (re)displays a notice.
-func (o *OSD) Show(opts NoticeOptions) {
-	o.opts = opts
-	d := opts.Duration
-	if d == 0 {
-		d = osdVisibleFor
-	}
-	o.until = o.currentTime().Add(d)
-}
-
-func (o *OSD) currentTime() time.Time {
-	if o.now != nil {
-		return o.now()
-	}
-	return time.Now()
-}
-
-// visible reports whether the notice should currently be on screen.
-func (o *OSD) Visible() bool {
-	return o.currentTime().Before(o.until)
-}
-
-// draw renders the notice while visible; call it last so it overlays whatever screen is up.
-func (o *OSD) Draw(screen *ebiten.Image) {
-	if !o.Visible() {
-		return
-	}
-	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
-	if o.opts.Max > 0 {
-		drawProgressNotice(screen, w, h, o.opts)
-		return
-	}
-	drawToastNotice(screen, w, h, o.opts)
-}
-
-// noticeOrigin anchors a pw×ph pill per its placement.
-func noticeOrigin(w, h, pw, ph int, p noticePlacement) (int, int) {
-	const margin = 20
-	var x int
-	switch p {
-	case noticeTopLeft, noticeBottomLeft:
-		x = margin
-	case noticeTopCenter, noticeBottomCenter:
-		x = (w - pw) / 2
-	default:
-		x = w - pw - margin
-	}
-	if p >= noticeBottomLeft {
-		return x, h - ph - margin
-	}
-	return x, margin
-}
-
-// drawProgressNotice renders the volume/brightness pill: icon, accent bar, percentage readout (mockup 04).
-func drawProgressNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
-	const (
-		iconSize = 20
-		barW     = 96
-		barH     = 8
-		pillH    = 40
-	)
-	frac := 0.0
-	if o.Max > 0 {
-		frac = float64(o.Value) / float64(o.Max)
-	}
-	frac = max(0, min(1, frac))
-	pct := fmt.Sprintf("%d%%", int(frac*100))
-	// The readout is sized for the widest it can get, not for the digits it
-	// happens to show, so the pill does not jump while the user holds the key.
-	pctW := int(TextWidth("100%", textSmall, weightRegular))
-	pillW := 14 + iconSize + 10 + barW + 12 + pctW + 16
-	x, y := noticeOrigin(w, h, pillW, pillH, o.Placement)
-
-	DrawSurface(screen, image.Rect(x, y, x+pillW, y+pillH), SurfaceOptions{Radius: RadiusPill, Fill: theme.surface})
-	drawIcon(screen, o.Icon, image.Rect(x+14, y+10, x+14+iconSize, y+30), color.RGBA{})
-	bar := image.Rect(x+14+iconSize+10, y+pillH/2-barH/2, x+14+iconSize+10+barW, y+pillH/2+barH/2)
-	drawProgressBar(screen, bar, frac)
-	DrawText(screen, pct, float64(bar.Max.X+12), float64(vcenterY(y, pillH, textSmall, weightRegular)),
-		TextOptions{Size: textSmall, Color: theme.text})
-}
-
-// drawToastNotice renders the bottom-corner toast: tinted icon badge, title, subtitle (mockup 04).
-func drawToastNotice(screen *ebiten.Image, w, h int, o NoticeOptions) {
-	const (
-		badgeSize = 32
-		margin    = 14
-	)
-	pillH := 40
-	if o.Subtitle != "" {
-		pillH = 52
-	}
-	textW := max(int(TextWidth(o.Title, textSmall, weightSemiBold)), int(TextWidth(o.Subtitle, textTiny, weightRegular)))
-	leading := 0
-	if o.Icon != "" {
-		leading = badgeSize + 12
-	}
-	pillW := margin + leading + textW + 18
-	x, y := noticeOrigin(w, h, pillW, pillH, o.Placement)
-
-	DrawSurface(screen, image.Rect(x, y, x+pillW, y+pillH), SurfaceOptions{Radius: RadiusPill, Fill: theme.surface})
-
-	// An empty Icon renders a text-only pill.
-	tx := x + margin
-	if o.Icon != "" {
-		badgeColor := theme.accent
-		if o.Tint == noticeNeutral {
-			badgeColor = theme.text
-		}
-		badge := image.Rect(x+margin, y+pillH/2-badgeSize/2, x+margin+badgeSize, y+pillH/2+badgeSize/2)
-		DrawSurface(screen, badge, SurfaceOptions{Radius: 10, Fill: badgeColor})
-		drawIcon(screen, o.Icon, image.Rect(badge.Min.X+6, badge.Min.Y+6, badge.Max.X-6, badge.Max.Y-6), theme.onAccent)
-		tx += badgeSize + 12
-	}
-	if o.Subtitle != "" {
-		DrawText(screen, o.Title, float64(tx), float64(y+9), TextOptions{Size: textSmall, Weight: weightSemiBold, Color: theme.text})
-		DrawText(screen, o.Subtitle, float64(tx), float64(y+28), TextOptions{Size: textTiny, Color: theme.textMuted})
-	} else {
-		DrawText(screen, o.Title, float64(tx), float64(vcenterY(y, pillH, textSmall, weightSemiBold)),
-			TextOptions{Size: textSmall, Weight: weightSemiBold, Color: theme.text})
-	}
-}
-
-// drawProgressBar paints a progress track with an accent fill fraction.
-func drawProgressBar(dst *ebiten.Image, r image.Rectangle, frac float64) {
-	frac = max(0, min(1, frac))
-	DrawSurface(dst, r, SurfaceOptions{Radius: RadiusPill, Fill: theme.surfaceMuted})
-	if frac <= 0 {
-		return
-	}
-	fw := max(r.Dy(), int(float64(r.Dx())*frac))
-	DrawSurface(dst, image.Rect(r.Min.X, r.Min.Y, r.Min.X+fw, r.Max.Y), SurfaceOptions{Radius: RadiusPill, Fill: theme.accent})
-}
-
-// indeterminateBarFrac returns a smoothly oscillating fill fraction for progress bars without a known completion (extraction, syncing).
-func indeterminateBarFrac(now time.Time) float64 {
-	const period = 1600 * time.Millisecond
-	t := float64(now.UnixMilli()%int64(period)) / float64(period)
-	return 0.30 + 0.15*math.Sin(t*2*math.Pi)
-}
-
-// TextBody and WeightSemiBold are the body-text style the wiring layer uses
-// for its own chrome; the rest of the type scale stays internal to shell.
-const (
-	TextTitle      = textTitle
-	TextBody       = textBody
-	TextSmall      = textSmall
-	TextTiny       = textTiny
-	WeightRegular  = weightRegular
-	WeightSemiBold = weightSemiBold
-	WeightBold     = weightBold
-)
-
-// ThemeByName returns the palette stored under a persisted theme name.
-func ThemeByName(name string) Theme {
-	return interfaceThemes[themeIndexByName(name)].theme
 }

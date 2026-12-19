@@ -1,9 +1,13 @@
+// list.go is the game list: the launcher's main screen. It owns the scanned
+// library (game.GameLibrary), the cursor over it, the art it decodes and the
+// one presentation it draws — a row of full-bleed cards, or a TV grid.
 package shell
 
 import (
 	"context"
 	"fmt"
 	"image"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,20 +23,20 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-// Browser is the game list view: it owns the on-screen navigation state
+// Shelf is the game list view: it owns the on-screen navigation state
 // (cursor, overlays, slide animation) and renders the library that
 // game.GameLibrary scans and watches. All ROM scanning, filewatching, scraping
 // and artwork decoding live in library.go; this file is presentation and
 // input only.
-type Browser struct {
+type Shelf struct {
 	lib *game.GameLibrary // nil in tests; the view then uses games directly
 
 	mu       sync.RWMutex
 	roots    []string // mirrors lib roots; tests set it directly
 	games    []game.Game
-	gamesGen uint64 // bumped on every games assignment; itemsGen is the generation shelf.items was built from
+	gamesGen uint64 // bumped on every games assignment; itemsGen is the generation items was built from
 	itemsGen uint64
-	shelf    MenuList        // the library: ListGrid on TV, ListCarousel handheld
+	items    []row           // the library rows, rebuilt when the scan changes
 	near     map[string]bool // reused art window; rebuilt per frame, never reallocated
 	lastDraw time.Time
 	status   string
@@ -46,9 +50,12 @@ type Browser struct {
 	hdmi bool
 
 	// prompt holds the resume / start-over chooser while it is open; the
-	// browser does not navigate while it is up.
-	prompt *launchPrompt
-	sfx    *SoundEffects
+	// browser does not navigate while it is up. pendingLaunch and promptSlot
+	// are the game and slot the answer applies to.
+	prompt        *Dialog
+	pendingLaunch game.Game
+	promptSlot    int
+	sfx           *SoundEffects
 
 	// scraper is kept for the game options flow's interactive search.
 	scraper *game.Scraper
@@ -68,19 +75,21 @@ type Browser struct {
 	// blit instead of re-issuing every primitive's draw calls. version latches
 	// a re-render of that canvas; it is atomic because watchers and the
 	// scraper mutate art state off the app goroutine.
-	canvas  *ebiten.Image
-	version atomic.Uint64
-	// canvasVer is the version the canvas was last rendered at; app-goroutine
-	// only, like the canvas itself.
+	canvas    *ebiten.Image
+	version   atomic.Uint64
 	canvasVer uint64
-	themeVer  uint64
+
+	// sel is the cursor's card and glide is where the strip sits, in cards.
+	sel     int
+	glide   float64
+	gliding bool
 }
 
-// BrowserConfig carries the launcher screen's dependencies. Root is the
+// ListConfig carries the launcher screen's dependencies. Root is the
 // primary ROM root; Roots overrides it when the cards domain has more than
-// one. Sounds, game.Scraper and platform.Settings are optional so tests can build a view
-// with nothing around it.
-type BrowserConfig struct {
+// one. Sounds, game.Scraper and platform.Settings are optional so tests can
+// build a view with nothing around it.
+type ListConfig struct {
 	Root     string
 	Roots    []string
 	Sounds   *SoundEffects
@@ -88,20 +97,18 @@ type BrowserConfig struct {
 	Settings *platform.SettingsStore
 }
 
-// NewBrowser scans the configured roots and starts watching them for changes.
-func NewBrowser(cfg BrowserConfig) *Browser {
+// NewList scans the configured roots and starts watching them for changes.
+func NewShelf(cfg ListConfig) *Shelf {
 	if len(cfg.Roots) > 0 {
 		cfg.Root = cfg.Roots[0]
 	}
-	b := &Browser{
+	b := &Shelf{
 		roots:    []string{cfg.Root},
 		dispatch: NewDispatcher(),
 		sfx:      cfg.Sounds,
 		scraper:  cfg.Scraper,
 		near:     make(map[string]bool, 16),
 	}
-	b.shelf.kind = ListCarousel
-	b.shelf.cols = gridColumns
 	b.lib = game.NewGameLibrary(cfg.Root)
 	b.lib.SetArtRelease(forgetArt)
 	b.lib.SetNotify(func() {
@@ -124,7 +131,7 @@ func NewBrowser(cfg BrowserConfig) *Browser {
 }
 
 // refreshGames mirrors the library's scan into the view and keeps the cursor in range.
-func (b *Browser) refreshGames() {
+func (b *Shelf) refreshGames() {
 	if b.lib == nil {
 		return
 	}
@@ -132,13 +139,14 @@ func (b *Browser) refreshGames() {
 	b.mu.Lock()
 	b.games = games
 	b.gamesGen++
-	b.shelf.Clamp(len(games))
+	b.sel = min(b.sel, max(0, len(games)-1))
 	b.focusPendingLocked()
 	b.mu.Unlock()
 }
 
-// SetRoots replaces the scanned ROM roots, e.g. when a data card is inserted or removed, and rescans immediately so the list reflects the new cards.
-func (b *Browser) SetRoots(romsDirs []string) {
+// SetRoots replaces the scanned ROM roots, e.g. when a data card is inserted or
+// removed, and rescans immediately so the list reflects the new cards.
+func (b *Shelf) SetRoots(romsDirs []string) {
 	b.mu.Lock()
 	b.roots = slices.Clone(romsDirs)
 	b.mu.Unlock()
@@ -149,7 +157,7 @@ func (b *Browser) SetRoots(romsDirs []string) {
 
 // SetSettings attaches the settings store: its persisted last game seeds the
 // boot focus, and the library clears the pointer when that game is removed.
-func (b *Browser) SetSettings(s *platform.SettingsStore) {
+func (b *Shelf) SetSettings(s *platform.SettingsStore) {
 	b.mu.Lock()
 	b.settings = s
 	b.pendingFocus = nil
@@ -169,20 +177,20 @@ func (b *Browser) SetSettings(s *platform.SettingsStore) {
 
 // focusPending moves the cursor onto the persisted last-played game once the
 // scan contains it; until then the first game keeps focus.
-func (b *Browser) focusPending() {
+func (b *Shelf) focusPending() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.focusPendingLocked()
 }
 
-func (b *Browser) focusPendingLocked() {
+func (b *Shelf) focusPendingLocked() {
 	f := b.pendingFocus
 	if f == nil {
 		return
 	}
 	for i, g := range b.games {
 		if g.Root == f.Root && g.System == f.System && strings.EqualFold(g.Title, f.Title) {
-			b.shelf.sel = i
+			b.sel = i
 			b.pendingFocus = nil
 			return
 		}
@@ -190,7 +198,7 @@ func (b *Browser) focusPendingLocked() {
 }
 
 // Close stops the library's background goroutines and releases the canvas.
-func (b *Browser) Close() error {
+func (b *Shelf) Close() error {
 	if b.lib != nil {
 		_ = b.lib.Close()
 	}
@@ -203,7 +211,7 @@ func (b *Browser) Close() error {
 // RepeatDirs reports the auto-repeat the app's button arbiter should apply while
 // the browser owns input: the resume prompt is modal (no repeat) while the grid
 // and game editor scroll.
-func (b *Browser) RepeatDirs() uint32 {
+func (b *Shelf) RepeatDirs() uint32 {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if b.prompt != nil {
@@ -213,13 +221,9 @@ func (b *Browser) RepeatDirs() uint32 {
 }
 
 // SetHDMIMode switches between the handheld carousel and the TV grid.
-func (b *Browser) SetHDMIMode(on bool) {
+func (b *Shelf) SetHDMIMode(on bool) {
 	b.mu.Lock()
 	b.hdmi = on
-	b.shelf.kind = ListCarousel
-	if on {
-		b.shelf.kind = ListGrid
-	}
 	b.mu.Unlock()
 	if b.lib != nil {
 		if on {
@@ -232,7 +236,7 @@ func (b *Browser) SetHDMIMode(on bool) {
 }
 
 // SetStatus sets a brief status/error message shown at the bottom of the browser.
-func (b *Browser) SetStatus(msg string) {
+func (b *Shelf) SetStatus(msg string) {
 	b.mu.Lock()
 	b.status = msg
 	b.mu.Unlock()
@@ -242,14 +246,14 @@ func (b *Browser) SetStatus(msg string) {
 // Update processes navigation input and returns the chosen game, annotated for
 // launch, if one is chosen. pressed is this frame's edge-detected buttons from
 // the app's input arbiter.
-func (b *Browser) Update(pressed uint32) *game.Game {
+func (b *Shelf) Update(pressed uint32) *game.Game {
 	b.dispatch.Drain()
 	b.refreshGames()
 	return b.update(pressed)
 }
 
 // update routes one input poll through the open overlays and the list itself.
-func (b *Browser) update(pressed uint32) *game.Game {
+func (b *Shelf) update(pressed uint32) *game.Game {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -268,19 +272,19 @@ func (b *Browser) update(pressed uint32) *game.Game {
 	if len(b.games) == 0 {
 		return nil
 	}
-	prev := b.shelf.sel
-	if b.shelf.Move(pressed) {
+	prev := b.sel
+	if b.move(pressed) {
 		b.status = ""
 		// The user took over steering; the boot focus no longer applies.
 		b.pendingFocus = nil
 		// Carousel only: the glide starts one card past the opposite end on a
 		// wrap, so the strip still travels the short way round.
 		if !b.hdmi && len(b.games) > 1 {
-			b.shelf.GlideTo(prev, len(b.games))
+			b.glideTo(prev)
 		}
 		b.sfx.PlayCard()
 	}
-	g := b.games[b.shelf.sel]
+	g := b.games[b.sel]
 	// Start launches immediately, A launches, and Select opens the game
 	// options menu.
 	if pressed&(1<<platform.DeviceIDJoypadStart) != 0 {
@@ -295,8 +299,39 @@ func (b *Browser) update(pressed uint32) *game.Game {
 	return nil
 }
 
+// move applies the cursor's rollover: left/right step a carousel, and a grid
+// also steps by row.
+func (b *Shelf) move(pressed uint32) (moved bool) {
+	prev := b.sel
+	n := len(b.games)
+	left := pressed&(1<<platform.DeviceIDJoypadLeft) != 0
+	right := pressed&(1<<platform.DeviceIDJoypadRight) != 0
+	up := pressed&(1<<platform.DeviceIDJoypadUp) != 0
+	down := pressed&(1<<platform.DeviceIDJoypadDown) != 0
+	if b.hdmi {
+		switch {
+		case left:
+			b.sel = (b.sel - 1 + n) % n
+		case right:
+			b.sel = (b.sel + 1) % n
+		case up:
+			b.sel = (b.sel - gridColumns + n) % n
+		case down:
+			b.sel = (b.sel + gridColumns) % n
+		}
+	} else {
+		switch {
+		case left:
+			b.sel = (b.sel - 1 + n) % n
+		case right:
+			b.sel = (b.sel + 1) % n
+		}
+	}
+	return b.sel != prev
+}
+
 // beginLaunch resolves the game's version before handing it to withPrompt.
-func (b *Browser) beginLaunch(g game.Game) *game.Game {
+func (b *Shelf) beginLaunch(g game.Game) *game.Game {
 	launch := b.launchOrPick(g)
 	if launch == nil {
 		return nil
@@ -304,37 +339,55 @@ func (b *Browser) beginLaunch(g game.Game) *game.Game {
 	return b.withPrompt(*launch)
 }
 
-// withPrompt shows the resume prompt when the game already has savestates, so progress is never resumed or restarted by accident. It returns the game only when launching can proceed directly.
-func (b *Browser) withPrompt(g game.Game) *game.Game {
-	if p := newLaunchPrompt(g); p != nil {
-		b.prompt = p
-		return nil
+// withPrompt shows the resume prompt when the game already has savestates, so
+// progress is never resumed or restarted by accident. It returns the game only
+// when launching can proceed directly.
+func (b *Shelf) withPrompt(g game.Game) *game.Game {
+	// Savestates stay keyed by the ROM-derived title; only the label the prompt
+	// shows uses the clean game name.
+	g.Saves = game.FindSavestates(g.SaveDir(), game.GameTitle(g.ROM))
+	newest := g.NewestSave()
+	if newest == nil {
+		return &g
 	}
-	return &g
-}
-
-// updatePrompt resolves the Resume / Start Over chooser and returns the game with its savestate slot set when the player confirms. pressed is edge-only: the arbiter gives Dialog owners no auto-repeat.
-func (b *Browser) updatePrompt(pressed uint32) *game.Game {
-	p := b.prompt
-	switch p.dlg.ClassifyDialog(pressed) {
-	case DialogMoved:
-		b.sfx.PlayNav()
-	case DialogCancelled:
-		b.sfx.PlayBack()
-		b.prompt = nil // back to the browser without launching
-	case DialogConfirmed:
-		b.sfx.PlayEnter()
-		b.prompt = nil
-		if p.dlg.sel == 0 {
-			p.game.Slot = p.slot
-		}
-		return &p.game
+	label := g.Title
+	if label == "" {
+		label = game.ParseBaseTitle(filepath.Base(g.ROM))
 	}
+	b.prompt = NewDialog(label,
+		fmt.Sprintf("Saved %s ago · Slot %d", util.DescribeAge(time.Since(newest.ModTime)), newest.Slot+1),
+		"Resume", "Start over")
+	b.pendingLaunch = g
+	b.promptSlot = newest.Slot
 	return nil
 }
 
+// updatePrompt resolves the Resume / Start Over chooser and returns the game
+// with its savestate slot set when the player chooses Resume.
+func (b *Shelf) updatePrompt(pressed uint32) *game.Game {
+	d := b.prompt
+	var launch *game.Game
+	switch d.Classify(pressed) {
+	case DialogMoved:
+		b.sfx.PlayNav()
+		return nil
+	case DialogCancelled:
+		b.sfx.PlayBack()
+	case DialogConfirmed:
+		b.sfx.PlayEnter()
+		launch = &b.pendingLaunch
+		if d.Cursor() == 0 {
+			launch.Slot = b.promptSlot
+		}
+	default:
+		return nil
+	}
+	b.prompt = nil
+	return launch
+}
+
 // launchOrPick resolves the version to launch: the one remembered in the game's library record, else the game's original (first detected) version.
-func (b *Browser) launchOrPick(g game.Game) *game.Game {
+func (b *Shelf) launchOrPick(g game.Game) *game.Game {
 	rom := g.Versions[0].Path
 	if len(g.Versions) > 1 {
 		if saved := game.LibraryRecord(g.RomsDir(), g.System, g.Title).Version; saved != "" {
@@ -357,13 +410,13 @@ func (b *Browser) launchOrPick(g game.Game) *game.Game {
 }
 
 // openGameOptions opens the per-game library entry editor for g.
-func (b *Browser) openGameOptions(g game.Game) {
+func (b *Shelf) openGameOptions(g game.Game) {
 	b.sfx.PlayEnter()
 	b.edit = newGameEdit(g, b.scraper)
 }
 
 // coreFor resolves a game's launch core: the one remembered in its library record when still installed, else the system default.
-func (b *Browser) coreFor(romsDir, system, title string) (string, error) {
+func (b *Shelf) coreFor(romsDir, system, title string) (string, error) {
 	if core := game.LibraryRecord(romsDir, system, title).Core; core != "" && game.CorePath(core) != "" {
 		return game.CorePath(core), nil
 	}
@@ -373,7 +426,7 @@ func (b *Browser) coreFor(romsDir, system, title string) (string, error) {
 // rescan refreshes the game list after on-card changes (the options flow's
 // delete path). With a library attached the domain owns the scan; tests
 // without one rescan straight into the view.
-func (b *Browser) rescan() {
+func (b *Shelf) rescan() {
 	if b.lib != nil {
 		b.lib.Rescan()
 		b.refreshGames()
@@ -387,7 +440,7 @@ func (b *Browser) rescan() {
 	if err == nil {
 		b.games = games
 		b.gamesGen++
-		b.shelf.Clamp(len(games))
+		b.sel = min(b.sel, max(0, len(games)-1))
 		b.focusPendingLocked()
 	}
 	b.mu.Unlock()
@@ -395,7 +448,7 @@ func (b *Browser) rescan() {
 }
 
 // artFor returns the artwork slot for the options flow's header thumbnail.
-func (b *Browser) artFor(g game.Game) *game.ArtSlot {
+func (b *Shelf) artFor(g game.Game) *game.ArtSlot {
 	if b.lib == nil {
 		return nil
 	}
@@ -408,7 +461,7 @@ func (b *Browser) artFor(g game.Game) *game.ArtSlot {
 // from before the change (a game that has just exited); only a current canvas
 // waits for present, so an idle launcher still writes nothing and Ebiten
 // skips the buffer swap.
-func (b *Browser) Draw(dst *ebiten.Image, present bool) bool {
+func (b *Shelf) Draw(dst *ebiten.Image, present bool) bool {
 	if b.lib != nil {
 		b.lib.DrainArt()
 	}
@@ -424,24 +477,24 @@ func (b *Browser) Draw(dst *ebiten.Image, present bool) bool {
 	// frame the glide ends on has to re-render it or the next frame blits a
 	// canvas from before the scroll.
 	transient := b.edit != nil || b.prompt != nil
-	if !transient && b.shelf.kind == ListCarousel {
-		b.shelf.Glide(b.frameDt())
-		transient = b.shelf.gliding
+	if !transient && !b.hdmi {
+		b.glideStep(b.frameDt())
+		transient = b.gliding
 	}
 	if transient {
 		// canvasVer is deliberately left stale: the canvas never saw this
 		// frame, so the settled path below must rewrite it before blitting.
 		b.Invalidate()
-		b.themeVer = themeVersion.Load()
 		b.render(dst, w, h)
 		return true
 	}
-	b.settleGlide()
+	if !b.gliding {
+		b.glide = float64(b.sel)
+	}
 
 	resize := b.canvas == nil || b.canvas.Bounds().Dx() != w || b.canvas.Bounds().Dy() != h
-	themeChanged := b.themeVer != themeVersion.Load()
 	version := b.version.Load()
-	rendered := resize || themeChanged || b.canvasVer != version
+	rendered := resize || b.canvasVer != version
 	if rendered {
 		if resize {
 			if b.canvas != nil {
@@ -449,7 +502,6 @@ func (b *Browser) Draw(dst *ebiten.Image, present bool) bool {
 			}
 			b.canvas = ebiten.NewImage(w, h)
 		}
-		b.themeVer = themeVersion.Load()
 		b.render(b.canvas, w, h)
 		b.canvasVer = version
 	} else if !present {
@@ -464,7 +516,7 @@ func (b *Browser) Draw(dst *ebiten.Image, present bool) bool {
 
 // render draws the whole launcher frame into dst: options flow, status line,
 // empty state, grid or carousel, and the launch prompt.
-func (b *Browser) render(dst *ebiten.Image, w, h int) {
+func (b *Shelf) render(dst *ebiten.Image, w, h int) {
 	dst.Fill(theme.bg)
 
 	if b.edit != nil {
@@ -475,19 +527,24 @@ func (b *Browser) render(dst *ebiten.Image, w, h int) {
 	b.drawGames(dst, w, h)
 
 	// Bottom status line or key hints.
-	if b.status != "" {
-		s := b.status
-		if tw := TextWidth(s, textSmall, weightRegular); tw > float64(w-32) {
-			r := []rune(s)
-			s = string(r[:max(1, len(r)*int(w-32)/int(tw))])
-		}
-		drawBottomBar(dst, 16, h-32, s, theme.textMuted, b.shelf.FocusedHints())
-	} else {
-		drawBottomBar(dst, 16, h-32, "", theme.textMuted, b.shelf.FocusedHints())
+	status := b.status
+	if tw := TextWidth(status, textSmall, weightRegular); status != "" && tw > float64(w-32) {
+		r := []rune(status)
+		status = string(r[:max(1, len(r)*int(w-32)/int(tw))])
 	}
+	drawBottomBar(dst, 16, h-32, status, b.keyHints())
 
 	if b.prompt != nil {
-		b.prompt.dlg.Draw(dst, dst.Bounds())
+		b.prompt.Draw(dst)
+	}
+}
+
+// keyHints is the launcher's footer: every card advertises the same keys.
+func (b *Shelf) keyHints() []barItem {
+	return []barItem{
+		{Badge: "A", Text: "Play"},
+		{Badge: "SELECT", Text: "Edit"},
+		{Badge: "MENU", Text: "Settings"},
 	}
 }
 
@@ -507,57 +564,97 @@ func artMedia(g game.Game, slot *game.ArtSlot) Media {
 	return Media{}
 }
 
-// syncItems keeps the shelf's rows in step with the game list, rebuilding the
-// names only when the scan changes — a rename keeps the count but not the
-// titles, so the generation, not the length, is the invalidation signal.
-func (b *Browser) syncItems() {
-	if len(b.shelf.items) == len(b.games) && b.itemsGen == b.gamesGen {
+// syncItems keeps the rows in step with the game list, rebuilding the names
+// only when the scan changes — a rename keeps the count but not the titles, so
+// the generation, not the length, is the invalidation signal.
+func (b *Shelf) syncItems() {
+	if len(b.items) == len(b.games) && b.itemsGen == b.gamesGen {
 		return
 	}
-	// Every card advertises the same keys: A plays, Select edits the game's
-	// options, and Menu opens the launcher's system menu.
-	hints := []barItem{
-		{Badge: "A", Text: "Play"},
-		{Badge: "SELECT", Text: "Edit"},
-		{Badge: "MENU", Text: "Settings"},
-	}
-	b.shelf.items = make([]MenuItem, len(b.games))
+	b.items = make([]row, len(b.games))
 	for i, g := range b.games {
-		b.shelf.items[i] = MenuItem{name: g.Title, hints: hints}
+		b.items[i] = row{name: g.Title}
 	}
 	b.itemsGen = b.gamesGen
-	b.shelf.Clamp(len(b.games))
+	b.sel = min(b.sel, max(0, len(b.games)-1))
 }
 
-// settleGlide snaps the strip to the cursor once it has stopped moving, so a
-// canvas rendered after a scroll is drawn at the final position.
-func (b *Browser) settleGlide() {
-	if !b.shelf.gliding {
-		b.shelf.glide = float64(b.shelf.sel)
+// glideTau is how quickly the carousel strip catches up to the cursor. A
+// fixed time constant keeps the motion frame-rate independent and lets a held
+// arrow retarget the strip mid-flight instead of restarting it.
+const glideTau = 55 * time.Millisecond
+
+// glideStep advances the carousel strip toward the cursor by one frame. It
+// reports whether the strip is still moving, so the view keeps redrawing.
+func (b *Shelf) glideStep(dt time.Duration) bool {
+	target := float64(b.sel)
+	if !b.gliding {
+		b.glide = target
+		return false
 	}
+	k := 1 - math.Exp(-dt.Seconds()/glideTau.Seconds())
+	b.glide += (target - b.glide) * k
+	if math.Abs(target-b.glide) < 0.002 {
+		b.glide, b.gliding = target, false
+		return false
+	}
+	return true
+}
+
+// glideTo moves the strip to the cursor, taking the short way round when the
+// cursor wraps past either end of the list.
+func (b *Shelf) glideTo(prev int) {
+	n := len(b.games)
+	target := float64(b.sel)
+	if !b.gliding {
+		b.glide = float64(prev)
+	}
+	switch {
+	case b.sel == n-1 && prev == 0:
+		b.glide = target + 1 // arrive from the right
+	case b.sel == 0 && prev == n-1:
+		b.glide = target - 1 // arrive from the left
+	}
+	b.gliding = true
 }
 
 // frameDt is the time since the last Draw, clamped so a long stall does not
 // fling the carousel strip across the screen.
-func (b *Browser) frameDt() time.Duration {
+func (b *Shelf) frameDt() time.Duration {
 	now := time.Now()
 	dt := now.Sub(b.lastDraw)
 	b.lastDraw = now
 	return min(max(dt, 0), 50*time.Millisecond)
 }
 
+// visible is the item range the view currently draws: three cards around the
+// cursor on a carousel, one grid page on the TV.
+func (b *Shelf) visible(n int) (from, to int) {
+	if b.hdmi {
+		per := gridColumns * gridRows
+		start := (b.sel / per) * per
+		return start, min(n, start+per)
+	}
+	// The carousel draws around the strip's animated position, which trails the
+	// cursor mid-glide; request art for what is actually on screen.
+	base := int(math.Round(b.glide))
+	return max(0, base-1), min(n, base+2)
+}
+
 // drawGames paints the library through the shared art-list renderer. It also
 // owns the art window: the cards the cursor can reach stay decoded, the rest
 // are free to evict.
-func (b *Browser) drawGames(dst *ebiten.Image, w, h int) {
-	cardW, cardH := cardSize(b.shelf.kind, w, h)
-	b.shelf.empty = "No games found\nAdd games to roms/<system> to get started"
+func (b *Shelf) drawGames(dst *ebiten.Image, w, h int) {
+	cardW, cardH := cardSize(b.hdmi, w, h)
 	b.syncItems()
+	if len(b.games) == 0 {
+		drawEmptyState(dst, image.Rect(0, 0, w, h), "No games found\nAdd games to roms/<system> to get started")
+		return
+	}
 
 	// The window the renderer draws, plus one card either side so a step has
-	// its neighbour decoded before it slides in. Only these cards are touched
-	// per frame; the rest keep the art they already had.
-	from, to := b.shelf.visible(len(b.games))
+	// its neighbour decoded before it slides in.
+	from, to := b.visible(len(b.games))
 	from, to = max(0, from-1), min(len(b.games), to+1)
 
 	clear(b.near)
@@ -565,23 +662,28 @@ func (b *Browser) drawGames(dst *ebiten.Image, w, h int) {
 		b.near[game.ArtKey(b.games[i])] = true
 	}
 	for i := from; i < to; i++ {
-		b.shelf.items[i].media = artMedia(b.games[i], b.ensureArt(b.games[i], b.near, cardW, cardH))
+		b.items[i].media = artMedia(b.games[i], b.ensureArt(b.games[i], b.near, cardW, cardH))
 	}
-	b.shelf.Draw(dst, image.Rect(0, 0, w, h))
+
+	if b.hdmi {
+		drawGrid(dst, image.Rect(0, 0, w, h), b.items, b.sel)
+		return
+	}
+	drawCarousel(dst, image.Rect(0, 0, w, h), b.items, b.glide, b.sel)
 }
 
 // cardSize is the card box an art list lays out at this view size.
-func cardSize(kind MenuKind, w, h int) (int, int) {
-	if kind == ListGrid {
+func cardSize(hdmi bool, w, h int) (int, int) {
+	if hdmi {
 		r := gridBounds(w, h)
-		return r.Dx() / max(1, gridColumns), r.Dy() / gridRows
+		return r.Dx() / gridColumns, r.Dy() / gridRows
 	}
 	return w * 68 / 100, h * 70 / 100
 }
 
 // ensureArt returns the artwork slot for a game through the library's decode
 // cache; nil when no library is attached (tests).
-func (b *Browser) ensureArt(g game.Game, near map[string]bool, thumbW, thumbH int) *game.ArtSlot {
+func (b *Shelf) ensureArt(g game.Game, near map[string]bool, thumbW, thumbH int) *game.ArtSlot {
 	if b.lib == nil {
 		return nil
 	}
@@ -589,23 +691,25 @@ func (b *Browser) ensureArt(g game.Game, near map[string]bool, thumbW, thumbH in
 }
 
 // Invalidate marks the retained canvas stale so the next Draw re-renders it.
-func (b *Browser) Invalidate() { b.version.Add(1) }
+func (b *Shelf) Invalidate() { b.version.Add(1) }
 
 // InvalidateArt drops the cached artwork for a game so the next Draw reloads it from disk. Called by the scraper when new art has landed.
-func (b *Browser) InvalidateArt(system, title string) {
+func (b *Shelf) InvalidateArt(system, title string) {
 	if b.lib != nil {
 		b.lib.InvalidateArt(system, title)
 	}
 }
 
+// --- Navigation ---
+
 // --- Game editor ---
 //
 // gameEdit is the per-game library editor opened by Select in the browser:
 // version and core pickers, a ScreenScraper rescrape flow and game deletion.
-// It is a small page stack over the shared widgets — uiPage wraps the same
-// uiList the menu pages use, the delete confirm is the shared Dialog, and the
-// rescrape name entry is the shared osk — so the flow carries no machinery
-// of its own beyond navigation and domain calls.
+// It is a small page stack over the shared widgets — a List of rows, the
+// shared Dialog for the delete confirm, and the shared keyboard for the
+// rescrape name entry — so the flow carries no machinery of its own beyond
+// navigation and domain calls.
 
 // geScreen identifies one screen of the game editor flow.
 const (
@@ -620,7 +724,7 @@ const (
 
 // gameEdit owns the editor's state for one game. All of it lives on the
 // Ebiten loop goroutine; scraper calls run on goroutines that post results
-// through Browser.dispatch.post.
+// through List.dispatch.
 type gameEdit struct {
 	game    game.Game // the scanned game this flow edits
 	rec     game.Game // its library record
@@ -628,12 +732,11 @@ type gameEdit struct {
 	romsDir string
 	scraper *game.Scraper
 
-	ListStack
+	stack
 
 	status string // transient message shown in place of the key hints
 
-	kb       *oskPrompt // the rescrape keyboard covers the screen while open
-	kbReopen *oskPrompt // B on the results reopens the keyboard with this prompt
+	kb *Dialog // the rescrape keyboard covers the screen while open
 
 	searching      bool
 	matches        []game.SSMatch
@@ -643,43 +746,29 @@ type gameEdit struct {
 	previewLogo    *ebiten.Image
 	chosen         game.SSMatch
 
-	confirm *MenuList // delete confirmation on geScreenDelete
-	deleted bool      // set once deleteGame succeeds
+	confirm *Dialog // delete confirmation on geScreenDelete
+	deleted bool    // set once deleteGame succeeds
 }
 
 // newGameEdit opens the editor for g.
 func newGameEdit(g game.Game, scraper *game.Scraper) *gameEdit {
-	ge := &gameEdit{
-		game:      g,
-		rec:       game.LibraryRecord(g.RomsDir(), g.System, g.Title),
-		cores:     game.AvailableCores(g.System),
-		romsDir:   g.RomsDir(),
-		scraper:   scraper,
-		ListStack: NewListStack(geScreenCount),
+	return &gameEdit{
+		game:    g,
+		rec:     game.LibraryRecord(g.RomsDir(), g.System, g.Title),
+		cores:   game.AvailableCores(g.System),
+		romsDir: g.RomsDir(),
+		scraper: scraper,
+		stack:   newStack(g.Title, "Version", "Core", "Search results", "Match", "Delete game"),
 	}
-	ge.lists[geScreenEdit].title = g.Title
-	ge.lists[geScreenVersion].title = "Version"
-	ge.lists[geScreenCore].title = "Core"
-	ge.lists[geScreenMatches].title = "Search results"
-	ge.lists[geScreenPreview].title = "Match"
-	ge.lists[geScreenDelete].title = "Delete game"
-	for i := range ge.lists {
-		ge.lists[i].kind = ListCard
-	}
-	ge.page = geScreenEdit
-	return ge
 }
-
-// cur returns the screen on screen; its embedded list owns that screen's rows.
-func (ge *gameEdit) cur() *MenuList { return ge.Cur() }
 
 // enterPage pushes the current screen for B to unwind to.
 func (ge *gameEdit) enterPage(p int) {
-	ge.Enter(int(p))
+	ge.Enter(p)
 	ge.status = ""
 }
 
-// backToParent pops to the screen that opened the current one (the editor at the top level).
+// backToParent pops to the screen that opened the current one.
 func (ge *gameEdit) backToParent() {
 	ge.Back(geScreenEdit)
 	ge.status = ""
@@ -688,70 +777,70 @@ func (ge *gameEdit) backToParent() {
 // editItems builds the editor's main rows: Version only for multi-version
 // games, game.Core only when several cores are installed for the system. Each row
 // carries the behaviour A runs, so the screen needs no tag to switch on.
-func (ge *gameEdit) editItems() []MenuItem {
-	var items []MenuItem
+func (ge *gameEdit) editItems() []row {
+	var items []row
 	if len(ge.game.Versions) > 1 {
-		items = append(items, MenuItem{
+		items = append(items, row{
 			name:    "Version",
 			value:   ge.game.Versions[ge.currentVersionIndex()].Label,
 			chevron: true,
 			open: func() Signal {
 				ge.enterPage(geScreenVersion)
-				ge.lists[geScreenVersion].sel = ge.currentVersionIndex()
+				ge.pages[geScreenVersion].sel = ge.currentVersionIndex()
 				return signalNone
 			},
 		})
 	}
 	if len(ge.cores) > 1 {
-		items = append(items, MenuItem{
+		items = append(items, row{
 			name:    "Core",
 			value:   game.CoreDisplayName(ge.chosenCore()),
 			chevron: true,
 			open: func() Signal {
 				ge.enterPage(geScreenCore)
-				ge.lists[geScreenCore].sel = ge.currentCoreIndex()
+				ge.pages[geScreenCore].sel = ge.currentCoreIndex()
 				return signalNone
 			},
 		})
 	}
 	return append(items,
-		MenuItem{name: "Rescrape", open: func() Signal {
-			ge.kb = ge.scrapePrompt(ge.game.Title)
-			ge.kb.open()
-			ge.kbReopen = nil
+		row{name: "Rescrape", open: func() Signal {
+			ge.kb = NewDialog("Rescrape", "").WithField(&oskInput{
+				heading: "Rescrape",
+				hint:    ge.game.Title + " · " + ge.game.System,
+				initial: ge.game.Title,
+			})
 			return signalNone
 		}},
-		MenuItem{name: "Delete", destructive: true, open: func() Signal {
-			dlg := NewDialog("Delete game", "Removes the ROM and its artwork. Savestates are kept.", "Cancel", "Delete")
-			ge.confirm = &dlg
+		row{name: "Delete", destructive: true, open: func() Signal {
+			ge.confirm = NewDialog("Delete game", "Removes the ROM and its artwork. Savestates are kept.", "Cancel", "Delete")
 			ge.enterPage(geScreenDelete)
 			return signalNone
 		}},
 	)
 }
 
-func (ge *gameEdit) versionItems() []MenuItem {
-	items := make([]MenuItem, len(ge.game.Versions))
+func (ge *gameEdit) versionItems() []row {
+	items := make([]row, len(ge.game.Versions))
 	for i, v := range ge.game.Versions {
-		items[i] = MenuItem{name: v.Label}
+		items[i] = row{name: v.Label}
 	}
 	return items
 }
 
-func (ge *gameEdit) coreItems() []MenuItem {
-	items := make([]MenuItem, len(ge.cores))
+func (ge *gameEdit) coreItems() []row {
+	items := make([]row, len(ge.cores))
 	chosen := ge.chosenCore()
 	for i, c := range ge.cores {
-		on := c == chosen
-		items[i] = MenuItem{name: game.CoreDisplayName(c), checked: on}
+		items[i] = row{name: game.CoreDisplayName(c), checked: c == chosen}
 	}
 	return items
 }
 
-func (ge *gameEdit) matchItems() []MenuItem {
-	items := make([]MenuItem, len(ge.matches))
+func (ge *gameEdit) matchItems() []row {
+	items := make([]row, len(ge.matches))
 	for i, mt := range ge.matches {
-		items[i] = MenuItem{name: mt.Name, value: mt.Value()}
+		items[i] = row{name: mt.Name, value: mt.Value()}
 	}
 	return items
 }
@@ -788,16 +877,16 @@ func (ge *gameEdit) currentCoreIndex() int {
 
 // poll rebuilds the screen's rows and polls its list. Screens check B
 // themselves because back means different things per screen.
-func (ge *gameEdit) poll(pressed uint32, items []MenuItem) listEventKind {
-	page := ge.cur()
-	page.SetItems(items)
-	ev, _ := page.Update(pressed)
+func (ge *gameEdit) poll(pressed uint32, items []row) listEventKind {
+	l := ge.Cur()
+	l.SetItems(items)
+	ev, _ := l.Update(pressed)
 	return ev
 }
 
 // pickRow runs a picker screen: B backs out, A hands the focused index to
 // apply and returns to the editor on success.
-func (ge *gameEdit) pickRow(b *Browser, pressed uint32, items []MenuItem, apply func(int) error) {
+func (ge *gameEdit) pickRow(b *Shelf, pressed uint32, items []row, apply func(int) error) {
 	if pressed&(1<<platform.DeviceIDJoypadB) != 0 {
 		b.sfx.PlayBack()
 		ge.backToParent()
@@ -806,7 +895,7 @@ func (ge *gameEdit) pickRow(b *Browser, pressed uint32, items []MenuItem, apply 
 	if ge.poll(pressed, items) != listConfirm {
 		return
 	}
-	if err := apply(ge.cur().Cursor()); err != nil {
+	if err := apply(ge.Cur().Cursor()); err != nil {
 		ge.status = err.Error()
 		return
 	}
@@ -815,22 +904,19 @@ func (ge *gameEdit) pickRow(b *Browser, pressed uint32, items []MenuItem, apply 
 	ge.backToParent()
 }
 
-// --- Update ---
-
 // update routes one input poll through the open screen; the keyboard overlay
-// owns input while it is up. pressed is this frame's edge-detected buttons
-// from the app's input arbiter.
-func (ge *gameEdit) update(b *Browser, pressed uint32) {
+// owns input while it is up.
+func (ge *gameEdit) update(b *Shelf, pressed uint32) {
 	if ge.kb != nil {
-		switch ge.kb.update(pressed) {
-		case oskCancel:
+		switch ge.kb.Classify(pressed) {
+		case DialogCancelled:
 			ge.kb = nil
 			b.sfx.PlayBack()
-		case oskSubmit:
-			text := ge.kb.text()
-			ge.kb = nil
-			ge.kbReopen = ge.scrapePrompt(text)
-			ge.startSearch(b, text)
+		case DialogConfirmed:
+			if text, ok := ge.kb.Typed(); ok {
+				ge.kb = nil
+				ge.startSearch(b, text)
+			}
 		}
 		return
 	}
@@ -853,7 +939,7 @@ func (ge *gameEdit) update(b *Browser, pressed uint32) {
 
 // updateEdit routes the editor's main screen: each row's open runs its
 // picker, keyboard or confirmation.
-func (ge *gameEdit) updateEdit(b *Browser, pressed uint32) {
+func (ge *gameEdit) updateEdit(b *Shelf, pressed uint32) {
 	if pressed&(1<<platform.DeviceIDJoypadB) != 0 {
 		b.sfx.PlayBack()
 		b.edit = nil
@@ -864,30 +950,20 @@ func (ge *gameEdit) updateEdit(b *Browser, pressed uint32) {
 	}
 	b.sfx.PlayEnter()
 	ge.status = ""
-	if it := ge.cur().Selected(); it.open != nil {
+	if it := ge.Cur().Selected(); it.open != nil {
 		it.open()
 	}
 }
 
-// scrapePrompt builds the rescrape keyboard prompt; the B-reopen path reuses it
-// so the heading and hint survive.
-func (ge *gameEdit) scrapePrompt(initial string) *oskPrompt {
-	return &oskPrompt{
-		heading: "Rescrape",
-		hint:    ge.game.Title + " · " + ge.game.System,
-		initial: initial,
-	}
-}
-
 // updateVersion picks the version to remember and returns to the editor.
-func (ge *gameEdit) updateVersion(b *Browser, pressed uint32) {
+func (ge *gameEdit) updateVersion(b *Shelf, pressed uint32) {
 	ge.pickRow(b, pressed, ge.versionItems(), func(i int) error {
 		return game.LibrarySetVersion(ge.romsDir, ge.game.System, ge.game.Title, ge.game.Versions[i].RelPath)
 	})
 }
 
 // updateCore picks the launch core and returns to the editor.
-func (ge *gameEdit) updateCore(b *Browser, pressed uint32) {
+func (ge *gameEdit) updateCore(b *Shelf, pressed uint32) {
 	ge.pickRow(b, pressed, ge.coreItems(), func(i int) error {
 		return game.LibrarySetCore(ge.romsDir, ge.game.System, ge.game.Title, ge.cores[i])
 	})
@@ -895,28 +971,23 @@ func (ge *gameEdit) updateCore(b *Browser, pressed uint32) {
 
 // updateMatches routes the search-results screen: A previews a match; input is
 // inert while a search or preview is in flight, B backs out otherwise.
-func (ge *gameEdit) updateMatches(b *Browser, pressed uint32) {
+func (ge *gameEdit) updateMatches(b *Shelf, pressed uint32) {
 	if ge.searching || ge.previewLoading {
 		return
 	}
 	if pressed&(1<<platform.DeviceIDJoypadB) != 0 {
 		b.sfx.PlayBack()
-		if ge.kbReopen != nil {
-			ge.kb = ge.kbReopen
-			ge.kb.open()
-			ge.kbReopen = nil
-		}
 		ge.backToParent()
 		return
 	}
 	if ge.poll(pressed, ge.matchItems()) != listConfirm {
 		return
 	}
-	ge.startPreview(b, ge.matches[ge.cur().Cursor()])
+	ge.startPreview(b, ge.matches[ge.Cur().Cursor()])
 }
 
 // updatePreview applies the previewed match on X and backs out on B.
-func (ge *gameEdit) updatePreview(b *Browser, pressed uint32) {
+func (ge *gameEdit) updatePreview(b *Shelf, pressed uint32) {
 	switch {
 	case pressed&(1<<platform.DeviceIDJoypadB) != 0:
 		b.sfx.PlayBack()
@@ -937,7 +1008,7 @@ func (ge *gameEdit) updatePreview(b *Browser, pressed uint32) {
 				}
 				ge.rec = game.LibraryRecord(ge.romsDir, ge.game.System, ge.game.Title)
 				b.sfx.PlayEnter()
-				ge.Reset(geScreenEdit)
+				ge.ResetAll(geScreenEdit)
 				ge.status = ""
 			})
 		}()
@@ -945,17 +1016,17 @@ func (ge *gameEdit) updatePreview(b *Browser, pressed uint32) {
 }
 
 // updateDelete routes the delete confirmation Dialog.
-func (ge *gameEdit) updateDelete(b *Browser, pressed uint32) {
+func (ge *gameEdit) updateDelete(b *Shelf, pressed uint32) {
 	if ge.confirm == nil {
 		return
 	}
-	switch ge.confirm.ClassifyDialog(pressed) {
+	switch ge.confirm.Classify(pressed) {
 	case DialogCancelled:
 		b.sfx.PlayBack()
 		ge.confirm = nil
 		ge.backToParent()
 	case DialogConfirmed:
-		if ge.confirm.sel != 1 {
+		if ge.confirm.Cursor() != 1 {
 			b.sfx.PlayBack()
 			ge.backToParent()
 			return
@@ -976,7 +1047,7 @@ func (ge *gameEdit) updateDelete(b *Browser, pressed uint32) {
 // --- game.Scraper flow ---
 
 // startSearch runs the ScreenScraper name search for the keyboard's text.
-func (ge *gameEdit) startSearch(b *Browser, value string) {
+func (ge *gameEdit) startSearch(b *Shelf, value string) {
 	if value == "" {
 		ge.status = "Enter a game name"
 		return
@@ -1012,7 +1083,7 @@ func (ge *gameEdit) startSearch(b *Browser, value string) {
 }
 
 // startPreview fetches a match's art for the preview screen.
-func (ge *gameEdit) startPreview(b *Browser, match game.SSMatch) {
+func (ge *gameEdit) startPreview(b *Shelf, match game.SSMatch) {
 	if ge.scraper == nil {
 		ge.status = "ScreenScraper is not configured"
 		return
@@ -1085,33 +1156,38 @@ func (ge *gameEdit) deleteGame(settings *platform.SettingsStore) error {
 // --- Draw ---
 
 // draw renders the open screen over the browser.
-func (ge *gameEdit) draw(screen *ebiten.Image, w, h int, thumb *game.ArtSlot) {
+func (ge *gameEdit) draw(dst *ebiten.Image, w, h int, thumb *game.ArtSlot) {
 	if ge.kb != nil {
-		ge.kb.drawPage(screen, theme.bg)
-		ge.drawHints(screen, h)
+		ge.kb.Draw(dst)
 		return
 	}
 
-	page := ge.cur()
-	page.media = artMedia(ge.game, thumb)
-	page.subtitle = ge.subtitle()
-
 	switch ge.page {
 	case geScreenPreview:
-		drawModal(screen, image.Rect(0, 0, w, h))
-		drawMedia(screen, image.Rect((w-360)/2, (h-h*55/100)/2-10, (w-360)/2+360, (h-h*55/100)/2-10+h*55/100),
-			Media{Image: ge.previewBG, Logo: ge.previewLogo}, ge.chosen.Name, "", true, false)
-		drawRow(screen, image.Rect(24, h-96, w-24, h-56),
-			MenuItem{name: ge.chosen.Name, value: ge.chosen.Value()}, false, rowStyle{centered: true})
+		drawPanel(dst, image.Rect(0, 0, w, h))
+		drawMedia(dst, image.Rect((w-360)/2, (h-h*55/100)/2-10, (w-360)/2+360, (h-h*55/100)/2-10+h*55/100),
+			Media{Image: ge.previewBG, Logo: ge.previewLogo}, ge.chosen.Name, "", true)
+		drawRow(dst, image.Rect(24, h-96, w-24, h-56),
+			row{name: ge.chosen.Name, value: ge.chosen.Value()}, false, rowStyle{centered: true})
 	case geScreenDelete:
 		if ge.confirm != nil {
-			ge.confirm.Draw(screen, screen.Bounds())
+			ge.confirm.Draw(dst)
 		}
 	default:
-		page.SetItems(ge.pageItems())
-		page.Draw(screen, screen.Bounds())
+		// The editor is a dialog, not a page: it floats a card over the game
+		// list it was opened from.
+		l := ge.Cur()
+		l.media = artMedia(ge.game, thumb)
+		l.subtitle = ge.subtitle()
+		l.empty = ""
+		l.footer = TextBlock{}
+		if ge.status != "" {
+			l.footer = TextBlock{Text: ge.status}
+		}
+		l.SetItems(ge.pageItems())
+		l.drawCard(dst)
 	}
-	ge.drawHints(screen, h)
+	drawBottomBar(dst, 16, h-32, "", ge.hints())
 }
 
 // subtitle is the card header's second line: what the screen is showing.
@@ -1131,7 +1207,7 @@ func (ge *gameEdit) subtitle() string {
 }
 
 // pageItems is the row set the current screen shows.
-func (ge *gameEdit) pageItems() []MenuItem {
+func (ge *gameEdit) pageItems() []row {
 	switch ge.page {
 	case geScreenVersion:
 		return ge.versionItems()
@@ -1139,42 +1215,35 @@ func (ge *gameEdit) pageItems() []MenuItem {
 		return ge.coreItems()
 	case geScreenMatches:
 		if ge.searching {
-			return []MenuItem{{name: "Searching ScreenScraper…"}}
+			return []row{{name: "Searching ScreenScraper…"}}
 		}
 		return ge.matchItems()
 	}
 	return ge.editItems()
 }
 
-// drawHints paints the screen's key hints, or the pending status message. The
-// hints come from the focused row when it advertises any; the match preview has
-// no list of its own, so it names its own keys.
-func (ge *gameEdit) drawHints(screen *ebiten.Image, h int) {
-	if ge.status != "" {
-		drawBottomBar(screen, 16, h-32, ge.status, theme.textMuted, nil)
-		return
+// hints is the footer: the focused row's hints, else the screen's own keys.
+func (ge *gameEdit) hints() []barItem {
+	if ge.kb != nil {
+		return []barItem{{Badge: "A", Text: "Type"}, {Badge: "B", Text: "Cancel"}}
 	}
-	var hints []barItem
-	switch {
-	case ge.kb != nil:
-		hints = []barItem{{Badge: "A", Text: "Type"}, {Badge: "B", Text: "Cancel"}}
-	case ge.page == geScreenPreview:
+	switch ge.page {
+	case geScreenPreview:
 		// The preview has no list of its own: X sets the art, B backs out.
-		hints = []barItem{{Badge: "X", Text: "Set"}, {Badge: "B", Text: "Back"}}
-	case ge.page == geScreenDelete:
-		hints = []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Cancel"}}
-	default:
-		if hints = ge.cur().FocusedHints(); hints == nil {
-			hints = []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
-		}
+		return []barItem{{Badge: "X", Text: "Set"}, {Badge: "B", Text: "Back"}}
+	case geScreenDelete:
+		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Cancel"}}
 	}
-	drawKeyHints(screen, 16, h-32, hints)
+	if h := ge.Cur().FocusedHints(); h != nil {
+		return h
+	}
+	return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
 }
 
 // SetScraper attaches the scraper after construction: the scraper itself needs
 // the browser's art-invalidation and status callbacks, so it cannot be a
-// BrowserConfig field.
-func (b *Browser) SetScraper(s *game.Scraper) {
+// ListConfig field.
+func (b *Shelf) SetScraper(s *game.Scraper) {
 	b.scraper = s
 	if b.lib != nil {
 		b.lib.SetScraper(s)

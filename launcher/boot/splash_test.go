@@ -28,7 +28,7 @@ func TestCPUFontMatchesEbitenSplashMetrics(t *testing.T) {
 
 	// Ensure CPU rasterization produces visible pixels for the bold logo.
 	dst := image.NewRGBA(image.Rect(0, 0, 640, 480))
-	cpu.draw(dst, "me", 100, 100, shell.ActiveTheme().Text())
+	cpu.draw(dst, "me", 100, 100, shell.Palette.Text)
 	lit := 0
 	for i := 3; i < len(dst.Pix); i += 4 {
 		if dst.Pix[i] != 0 {
