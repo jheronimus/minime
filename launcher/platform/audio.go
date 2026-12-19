@@ -2,6 +2,7 @@ package platform
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -105,6 +106,15 @@ func (a *Audio) SetRoute(route Route, level int) error {
 	// A sink PipeWire has just adopted is restored at its own level, so the
 	// route change would silently undo the user's choice.
 	return setSinkVolume(a.client, indexes[name], channels[name], level)
+}
+
+// NewPlayer returns a player that pulls from r through the shared context, so
+// the core's sound and the launcher's own sounds take the same path to the
+// sound server. The buffer is 60 ms, which is what a core's jitter needs.
+func (a *Audio) NewPlayer(r io.Reader) *oto.Player {
+	p := a.ctx.NewPlayer(r)
+	p.SetBufferSize(sampleRate * 4 * 60 / 1000)
+	return p
 }
 
 // SetVolume applies a 0-100 level to the default sink.

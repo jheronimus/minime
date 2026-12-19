@@ -1,49 +1,28 @@
-// Command minime is the launcher. It currently draws the platform state alone,
-// so the display path can be checked on a device before any other domain exists.
+// Command minime is the launcher.
+//
+// This file is the whole boot order and nothing else: it prepares the process,
+// loads the settings, probes the device, and hands the screen to the app. Every
+// behaviour below it belongs to a domain.
 package main
 
 import (
-	"fmt"
-	"image/color"
 	"log"
 	"os"
 	"path/filepath"
-	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 
 	"github.com/jheronimus/minime/launcher/platform"
 )
 
-const (
-	width  = 640
-	height = 480
-
-	// probeInterval paces the endpoint reads. One of them spawns amixer, which
-	// costs about 20ms on this SoC, so a per-frame read would cap the frame
-	// loop at 50fps.
-	probeInterval = time.Second
-)
-
-type app struct {
-	p        *platform.Platform
-	lastRead time.Time
-
-	opening  chan opened
-	audio    *platform.Audio
-	audioErr error
-	routed   platform.Route
-}
-
 func main() {
+	initLogging()
 	initMusl()
 	runtimeCache()
 
-	path := filepath.Join(os.Getenv("HOME"), ".minime", "platform.json")
-	p, err := platform.Load(path)
+	p, err := platform.Load(settingsPath())
 	if err != nil {
 		log.Print(err)
 	}
@@ -54,6 +33,32 @@ func main() {
 	}
 }
 
+// settingsPath is the preference file on the boot card. The card is mounted by
+// the init RAM disk before the launcher starts, so the path needs no probe.
+func settingsPath() string {
+	return filepath.Join(bootCard, ".minime", "platform.json")
+}
+
+// initLogging sends the launcher's stderr to the per-boot log the init service
+// names. The service keeps the file itself out of the supervisor's hands, so a
+// log it cannot open has to be a silent no-op rather than a failed boot.
+func initLogging() {
+	path := os.Getenv("MINIME_LOG_FILE")
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	// The standard logger captured os.Stderr when the package initialized, so
+	// assigning os.Stderr alone would leave every log.Print on supervisor's
+	// /dev/null. Both have to point at the file: one for log, one for anything
+	// that writes to stderr directly.
+	log.SetOutput(f)
+	os.Stderr = f
+}
+
 // runtimeCache moves Mesa's shader cache to RAM before the GL context exists.
 // The card is FAT, and Mesa reads this path during Ebiten's GL initialization.
 func runtimeCache() {
@@ -62,91 +67,6 @@ func runtimeCache() {
 		return
 	}
 	_ = os.Setenv("MESA_SHADER_CACHE_DIR", dir)
-}
-
-func (a *app) Update() error {
-	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
-		return ebiten.Termination
-	}
-	if time.Since(a.lastRead) >= probeInterval {
-		a.lastRead = time.Now()
-		a.p.Refresh()
-		a.openAudio()
-		a.followRoute()
-	}
-	return nil
-}
-
-// opened is the result of the background sound-server connection.
-type opened struct {
-	audio *platform.Audio
-	err   error
-}
-
-// openAudio connects to the sound server on its own goroutine.
-//
-// Oto reports readiness only after PulseAudio accepts the playback stream, and
-// that call can stall on this device. Opening it from the frame loop or from
-// main would then stop the launcher, so the work runs apart and the result is
-// picked up when it arrives. No audio is a working launcher without sound.
-func (a *app) openAudio() {
-	if a.opening != nil || a.audio != nil {
-		return
-	}
-	ch := make(chan opened, 1)
-	a.opening = ch
-	go func() {
-		out, err := platform.Open()
-		ch <- opened{audio: out, err: err}
-	}()
-}
-
-func (a *app) followRoute() {
-	if a.audio == nil {
-		select {
-		case res := <-a.opening:
-			a.opening = nil
-			a.audio, a.audioErr = res.audio, res.err
-		default:
-		}
-		if a.audio == nil {
-			return
-		}
-	}
-	if a.routed == a.p.Audio {
-		return
-	}
-	if err := a.audio.SetRoute(a.p.Audio, a.p.Volume); err != nil {
-		log.Printf("audio: route %q volume %d: %v", a.p.Audio, a.p.Volume, err)
-		a.audioErr = err
-		return
-	}
-	a.routed, a.audioErr = a.p.Audio, nil
-}
-
-func (a *app) Draw(screen *ebiten.Image) {
-	screen.Fill(color.RGBA{0x1e, 0x1e, 0x1c, 0xff})
-
-	y := float64(24)
-	line := func(format string, args ...any) {
-		ebitenutil.DebugPrintAt(screen, fmt.Sprintf(format, args...), 24, int(y))
-		y += 20
-	}
-
-	line("audio   %s", a.p.Audio)
-	line("video   %s", a.p.Video)
-	line("")
-	line("hdmi %v  headphones %v  bt-audio %v", a.p.HDMI, a.p.Headphones, a.p.BluetoothAudio)
-	line("audio   open=%v routed=%s err=%v", a.audio != nil, a.routed, a.audioErr)
-	line("charger %v  battery %d", a.p.Charger, a.p.Battery)
-	line("brightness %d  volume %d  wifi %v  bt %v", a.p.Brightness, a.p.Volume, a.p.WiFi, a.p.Bluetooth)
-	line("")
-	for _, c := range a.p.Storage {
-		line("card  %s  %s", c.Root, c.Device)
-	}
-	for _, g := range a.p.Controls {
-		line("pad   %s  %s", g.Device, g.Name)
-	}
 }
 
 // initMusl fills the libc process-name pointers before any GL or DRM call. A
@@ -172,8 +92,4 @@ func initMusl() {
 		}
 		return
 	}
-}
-
-func (a *app) Layout(int, int) (int, int) {
-	return width, height
 }

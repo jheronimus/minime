@@ -6,10 +6,16 @@ import (
 	"strings"
 )
 
-const dataCardRoot = "/mnt/sdcard2"
+// bootCardRoot is where the init RAM disk mounts the boot card. It is not "/":
+// the card's root file system is an image mounted on top of it, so a path
+// under "/" points into the read-only system and never at the user's ROMs.
+const (
+	bootCardRoot = "/mnt/sdcard"
+	dataCardRoot = "/mnt/sdcard2"
+)
 
 func probeCards() []Card {
-	cards := []Card{{Root: "/"}}
+	cards := []Card{{Root: bootCardRoot}}
 	if isMounted(dataCardRoot) {
 		cards = append(cards, Card{Root: dataCardRoot, Device: mountSource(dataCardRoot), Data: true})
 	}
