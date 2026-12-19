@@ -15,7 +15,7 @@ import (
 type launchPrompt struct {
 	game game.Game // carrying the resolved ROM and core
 	slot int       // savestate slot Resume restores
-	dlg  Dialog
+	dlg  MenuList
 }
 
 // newLaunchPrompt returns nil when the game has no savestates to offer.

@@ -72,7 +72,7 @@ func WriteScreenshotPNG(path string, frame Frame) error {
 
 // Screenshot writes the game's last presented frame into its per-title screenshots folder on the same card as the ROM.
 func (s *GameSession) Screenshot() (string, error) {
-	frame := s.frames.shown()
+	frame := s.screen.shown()
 	if frame.RGBA == nil {
 		return "", errors.New("no frame to capture")
 	}

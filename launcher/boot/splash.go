@@ -416,21 +416,7 @@ func dropDRMBuffer(fd uintptr, fbID, handle uint32, f *os.File) {
 }
 
 func (d *drmDumbDisplay) present(src *image.RGBA) {
-	w := min(d.w, src.Bounds().Dx())
-	h := min(d.h, src.Bounds().Dy())
-	for y := range h {
-		rowOff := y * d.pitch
-		srcOff := y * src.Stride
-		for x := range w {
-			si := srcOff + x*4
-			di := rowOff + x*4
-			// RGBA -> XRGB8888 (B, G, R, X in little-endian memory)
-			d.mmapBuf[di+0] = src.Pix[si+2]
-			d.mmapBuf[di+1] = src.Pix[si+1]
-			d.mmapBuf[di+2] = src.Pix[si+0]
-			d.mmapBuf[di+3] = 0xFF
-		}
-	}
+	blitRGBA(d.mmapBuf, d.w, d.h, d.pitch, 32, 0, 0, src)
 }
 
 func (d *drmDumbDisplay) close() {
@@ -516,17 +502,25 @@ func (c *framebufferConsole) present(src *image.RGBA) {
 	if c == nil {
 		return
 	}
-	w := min(c.w-c.xoff, src.Bounds().Dx())
-	h := min(c.h-c.yoff, src.Bounds().Dy())
-	bytesPerPixel := c.bpp / 8
+	blitRGBA(c.buf, c.w-c.xoff, c.h-c.yoff, c.stride, c.bpp, c.xoff, c.yoff, src)
+}
+
+// blitRGBA copies an RGBA frame into a mapped display buffer, converting to the
+// panel's pixel format. Both direct displays end here: the DRM dumb buffer is a
+// 32bpp surface at the origin, and the fbdev console is the same copy into a
+// larger buffer, possibly 16bpp and possibly offset inside it.
+func blitRGBA(dst []byte, w, h, dstStride, bpp, xoff, yoff int, src *image.RGBA) {
+	w = min(w, src.Bounds().Dx())
+	h = min(h, src.Bounds().Dy())
+	bytesPerPixel := bpp / 8
 	for y := range h {
-		row := c.buf[(c.yoff+y)*c.stride:]
+		row := dst[(yoff+y)*dstStride:]
 		srcRow := src.Pix[y*src.Stride:]
 		for x := range w {
 			si := x * 4
 			r, g, b := srcRow[si], srcRow[si+1], srcRow[si+2]
-			di := (c.xoff + x) * bytesPerPixel
-			switch c.bpp {
+			di := (xoff + x) * bytesPerPixel
+			switch bpp {
 			case 32:
 				row[di], row[di+1], row[di+2], row[di+3] = b, g, r, 0xFF
 			case 16:

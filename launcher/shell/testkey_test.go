@@ -8,7 +8,7 @@ import (
 )
 
 func TestMenuKeyTesterLauncherOnly(t *testing.T) {
-	m := NewMenu(MenuConfig{WiFi: platformtest.NewWiFi(), BT: platformtest.NewBluetooth()})
+	m := NewMenu(nil, nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
 	m.Open(false, "")
 	m.cur().sel = 2 // Interface
 	if act := m.updateMain(1 << platform.DeviceIDJoypadA); act != signalNone || m.page != menuPageInterface {

@@ -424,7 +424,8 @@ func TestGameEditRescrapeBackToMenu(t *testing.T) {
 
 	ge.lists[geScreenEdit].sel = 2 // Rescrape row
 	ge.update(b, 1<<platform.DeviceIDJoypadA)
-	ge.kb.open(oskRequest{initial: "Custom query"})
+	ge.kb.initial = "Custom query"
+	ge.kb.open()
 	ge.update(b, 1<<platform.DeviceIDJoypadStart)
 	waitFor(t, 5*time.Second, func() bool {
 		drainDispatch(b)

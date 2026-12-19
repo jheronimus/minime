@@ -129,6 +129,10 @@ type MenuList struct {
 	sel      int // selected row
 	start    int // first row of the scroll window
 	end      int // one past the last row of the scroll window
+
+	// onAnswer runs with the focused action index when a dialog closes. Only
+	// ListDialog lists use it; every other kind ignores it.
+	onAnswer func(choice int)
 }
 
 // SetItems swaps the rows and keeps the cursor and window in range.
@@ -301,7 +305,6 @@ func (s *ListStack) root(page int) { s.stack = s.stack[:0]; s.page = page }
 type rowStyle struct {
 	filled   bool
 	centered bool
-	onScrim  bool
 }
 
 // drawRow paints one row into r. The same routine renders menu rows, list
@@ -324,9 +327,6 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it MenuItem, sel bool, st row
 	DrawSurface(dst, r, SurfaceOptions{Radius: RadiusPill, Fill: fill})
 
 	nameColor, valueColor := theme.text, theme.textMuted
-	if st.onScrim {
-		nameColor, valueColor = theme.menuText, theme.menuTextMuted
-	}
 	if it.destructive {
 		nameColor = theme.accent
 	}
@@ -497,12 +497,12 @@ func drawList(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 				w += int(TextWidth(v, textSmall, weightRegular)) + 26
 			}
 			row.Max.X = min(row.Max.X, row.Min.X+max(w, 168))
-			drawRow(dst, row, l.items[i], i == l.sel, rowStyle{onScrim: true})
+			drawRow(dst, row, l.items[i], i == l.sel, rowStyle{})
 		case ListCard:
 			inset := image.Rect(row.Min.X+16, row.Min.Y, row.Max.X-16, row.Max.Y)
-			drawRow(dst, inset, l.items[i], i == l.sel, rowStyle{filled: true, onScrim: true})
+			drawRow(dst, inset, l.items[i], i == l.sel, rowStyle{filled: true})
 		default:
-			drawRow(dst, row, l.items[i], i == l.sel, rowStyle{onScrim: true})
+			drawRow(dst, row, l.items[i], i == l.sel, rowStyle{})
 		}
 	}
 
@@ -534,7 +534,7 @@ func drawEmptyState(dst *ebiten.Image, l *MenuList, r image.Rectangle) {
 	title, detail, _ := strings.Cut(l.empty, "\n")
 	if detail == "" {
 		DrawText(dst, title, float64(r.Min.X), float64(vcenterY(r.Min.Y, r.Dy(), textBody, weightRegular)),
-			TextOptions{Size: textBody, Color: theme.menuTextMuted})
+			TextOptions{Size: textBody, Color: theme.textMuted})
 		return
 	}
 
@@ -1083,14 +1083,15 @@ type Theme struct {
 	onAccent     color.RGBA
 	scrim        color.RGBA // backdrop dim behind modals
 	shadow       color.RGBA // drop-shadow tint under floating surfaces
+}
 
-	// The full-screen menu replaces the card with text over a dimmed frame,
-	// these are its backdrop and foreground colors.
-	// They follow the palette: off-white with dark text in Light, near-black
-	// with light text in Dark.
-	menuScrim     color.RGBA
-	menuText      color.RGBA
-	menuTextMuted color.RGBA
+// overlay is the opaque canvas tone with the alpha the full-screen menu uses
+// to dim the frame behind it. The menu is not a second palette: it draws its
+// text in the same foreground the launcher uses.
+func (t Theme) overlay() color.RGBA {
+	bg := t.bg
+	bg.A = 0xEE
+	return bg
 }
 
 // Palette from the design doc: DMG-inspired warm neutrals with magenta-pink.
@@ -1108,10 +1109,6 @@ var (
 		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
 		scrim:        color.RGBA{0x18, 0x16, 0x14, 0x7E},
 		shadow:       color.RGBA{0x17, 0x18, 0x1C, 0x30},
-
-		menuScrim:     color.RGBA{0xED, 0xEB, 0xE4, 0xEE},
-		menuText:      color.RGBA{0x17, 0x18, 0x1C, 0xFF},
-		menuTextMuted: color.RGBA{0x87, 0x8E, 0x98, 0xFF},
 	}
 	darkTheme = Theme{
 		bg:           color.RGBA{0x14, 0x14, 0x12, 0xFF},
@@ -1124,10 +1121,6 @@ var (
 		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
 		scrim:        color.RGBA{0x00, 0x00, 0x00, 0x8C},
 		shadow:       color.RGBA{0x00, 0x00, 0x00, 0x3C},
-
-		menuScrim:     color.RGBA{0x14, 0x14, 0x12, 0xEE},
-		menuText:      color.RGBA{0xF0, 0xEE, 0xE4, 0xFF},
-		menuTextMuted: color.RGBA{0x9B, 0x98, 0x8C, 0xFF},
 	}
 )
 
@@ -1767,7 +1760,6 @@ type PillOptions struct {
 	Muted    bool     // surfaceMuted fill (modifier/action keys)
 	Selected bool     // accent fill with onAccent content (cursor/pressed)
 	Badge    bool     // 24px hint-badge chip
-	OnScrim  bool     // badge palette for the menu backdrop
 	Radius   float32  // 0 → kind default (RadiusPill for badges, radiusKeycap else)
 }
 
@@ -1779,10 +1771,10 @@ func drawPill(dst *ebiten.Image, r image.Rectangle, o PillOptions) {
 
 	fill, glyph := theme.surface, theme.text
 	switch {
-	case o.Badge && o.OnScrim:
-		fill, glyph = theme.menuText, theme.bg
 	case o.Badge:
-		fill, glyph = theme.text, theme.onAccent
+		// A badge inverts the canvas: the foreground fills it and the canvas
+		// tone letters it, so it reads on either palette and either backdrop.
+		fill, glyph = theme.text, theme.bg
 	case o.Selected:
 		fill, glyph = theme.accent, theme.onAccent
 	case o.Muted:
@@ -1849,10 +1841,10 @@ func keyBadgeWidth(badge string) int {
 
 // drawKeyBadge draws one button badge and returns its width — circle for
 // single letters, pill for words, chevron pair for "◀▶".
-func drawKeyBadge(dst *ebiten.Image, x, y int, badge string, onScrim bool) int {
+func drawKeyBadge(dst *ebiten.Image, x, y int, badge string) int {
 	const badgeH = 24
 	w := keyBadgeWidth(badge)
-	drawPill(dst, image.Rect(x, y, x+w, y+badgeH), PillOptions{Label: badge, Badge: true, OnScrim: onScrim})
+	drawPill(dst, image.Rect(x, y, x+w, y+badgeH), PillOptions{Label: badge, Badge: true})
 	return w
 }
 
@@ -1873,10 +1865,9 @@ type barItem struct {
 // tray share the shape. It is stateless: the host rebuilds items each frame.
 type uiBar struct {
 	items    []barItem
-	onScrim  bool // menu-backdrop palette
-	band     int  // row height items center in; 0 → 24
-	iconSize int  // default icon edge; 0 → 18
-	gap      int  // gap between items; 0 → 10
+	band     int // row height items center in; 0 → 24
+	iconSize int // default icon edge; 0 → 18
+	gap      int // gap between items; 0 → 10
 }
 
 func (b uiBar) metrics() (band, iconSize, gap int) {
@@ -1946,11 +1937,7 @@ func (b uiBar) drawRight(dst *ebiten.Image, right, y int) {
 func (b uiBar) drawItem(dst *ebiten.Image, x, y int, it barItem) int {
 	band, iconSize, _ := b.metrics()
 
-	fg := theme.text
-	muted := theme.textMuted
-	if b.onScrim {
-		fg, muted = theme.menuText, theme.menuTextMuted
-	}
+	fg, muted := theme.text, theme.textMuted
 	textColor := muted
 	if it.Primary {
 		textColor = fg
@@ -1958,7 +1945,7 @@ func (b uiBar) drawItem(dst *ebiten.Image, x, y int, it barItem) int {
 
 	switch {
 	case it.Badge != "":
-		bw := drawKeyBadge(dst, x, y+(band-24)/2, it.Badge, b.onScrim)
+		bw := drawKeyBadge(dst, x, y+(band-24)/2, it.Badge)
 		x += bw + 8
 		w := bw + 8
 		if it.Text != "" {
@@ -1992,7 +1979,6 @@ type StatusBar struct {
 	Battery   int // percent; negative hides
 	Charging  bool
 	Time      string
-	OnScrim   bool // drawn over the menu backdrop: use its foreground colors
 }
 
 // drawStatusBar draws the indicators right-aligned along the top edge, time rightmost.
@@ -2020,17 +2006,17 @@ func DrawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
 	if s.Time != "" {
 		items = append(items, barItem{Text: s.Time, Primary: true})
 	}
-	uiBar{items: items, onScrim: s.OnScrim, band: band, iconSize: 18, gap: igap}.drawRight(dst, w-margin, trayY)
+	uiBar{items: items, band: band, iconSize: 18, gap: igap}.drawRight(dst, w-margin, trayY)
 }
 
-// drawKeyHints draws the hint row starting at (x, y). onScrim switches both
-// labels and badges to the full-screen menu's palette foreground.
-func drawKeyHints(dst *ebiten.Image, x, y int, hints []barItem, onScrim bool) {
-	uiBar{items: hints, onScrim: onScrim, band: 24, gap: 18}.draw(dst, x, y)
+// drawKeyHints draws the hint row starting at (x, y).
+func drawKeyHints(dst *ebiten.Image, x, y int, hints []barItem) {
+	uiBar{items: hints, band: 24, gap: 18}.draw(dst, x, y)
 }
 
 // drawStatusLine paints a transient status message along the bottom edge in
-// the slot the key hints would otherwise occupy.
+// the slot the key hints would otherwise occupy. Every screen uses the same
+// inset and baseline, so a status message lands in one place across the app.
 func drawStatusLine(dst *ebiten.Image, h int, s string) {
 	DrawText(dst, s, 16, float64(h-26), TextOptions{Size: textSmall, Color: theme.textMuted})
 }
@@ -2064,17 +2050,14 @@ func drawKeyCap(dst *ebiten.Image, r image.Rectangle, label string, pressed bool
 	})
 }
 
-// drawPageDots draws count round dots centered on centerX with the active one in accent. onScrim switches the idle dots to the menu's light foreground.
-func drawPageDots(dst *ebiten.Image, centerX, y, count, active int, onScrim bool) {
+// drawPageDots draws count round dots centered on centerX with the active one in accent. The idle dots are the same muted tone on either backdrop.
+func drawPageDots(dst *ebiten.Image, centerX, y, count, active int) {
 	const dot = 5
 	gap := 15
 	if count > 16 {
 		gap = 11
 	}
 	idle := theme.border
-	if onScrim {
-		idle = theme.menuTextMuted
-	}
 	startX := centerX - count*gap/2 + dot/2
 	cy := float32(y + dot/2)
 	for i := range count {
@@ -2102,7 +2085,7 @@ func drawModal(dst *ebiten.Image, r image.Rectangle) {
 	DrawSurface(dst, r, SurfaceOptions{Radius: radiusPanel, Fill: theme.surface, Shadow: true})
 }
 
-// DialogEvent reports what one input poll did to an open Dialog.
+// DialogEvent reports what one input poll did to an open dialog.
 type DialogEvent uint8
 
 const (
@@ -2112,53 +2095,34 @@ const (
 	DialogCancelled                    // B: the last action was chosen
 )
 
-// Dialog is the shared blocking modal: a title, a body and stacked actions.
-// It is a MenuList in ListDialog clothing, so it draws and navigates through
-// the same path as every other list.
-type Dialog struct {
-	MenuList
-	OnAnswer func(choice int) // runs with the focused action index when it closes
-}
-
-// NewDialog builds a Dialog from its title, body and action labels.
-func NewDialog(title, body string, actions ...string) Dialog {
-	ml := MenuList{title: title, body: body, kind: ListDialog}
-	d := Dialog{MenuList: ml}
-	d.setActions(actions)
-	return d
-}
-
-// setActions replaces the action rows.
-func (d *Dialog) setActions(actions []string) {
+// NewDialog builds a blocking modal: a title, a body and stacked actions. It
+// is a MenuList in ListDialog clothing, so it draws and navigates through the
+// same path as every other list.
+func NewDialog(title, body string, actions ...string) MenuList {
+	d := MenuList{title: title, body: body, kind: ListDialog}
 	items := make([]MenuItem, len(actions))
 	for i, a := range actions {
 		items[i] = MenuItem{name: a}
 	}
 	d.SetItems(items)
+	return d
 }
 
-// Body replaces the Dialog's message.
-func (d *Dialog) Body(body string) *Dialog { d.body = body; return d }
-
-// update classifies one input poll through the shared list path and reports it
-// as a Dialog event. A and Start confirm the focused action, arrows move
-// between actions, and B cancels onto the last one.
-func (d *Dialog) Update(pressed uint32) DialogEvent {
-	ev, moved := d.MenuList.Update(pressed)
+// ClassifyDialog turns one list poll into a dialog answer: A and Start confirm,
+// arrows move between actions, and B cancels onto the last one.
+func (l *MenuList) ClassifyDialog(pressed uint32) DialogEvent {
+	ev, moved := l.Update(pressed)
 	switch {
 	case ev == listConfirm:
 		return DialogConfirmed
 	case moved:
 		return DialogMoved
 	case pressed&(1<<platform.DeviceIDJoypadB) != 0:
-		d.sel = max(0, len(d.items)-1)
+		l.sel = max(0, len(l.items)-1)
 		return DialogCancelled
 	}
 	return DialogNone
 }
-
-// draw renders the modal.
-func (d *Dialog) Draw(dst *ebiten.Image) { drawDialog(dst, &d.MenuList) }
 
 // --- OSD notices ---
 

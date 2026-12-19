@@ -71,7 +71,7 @@ func TestVideoConverterConvert(t *testing.T) {
 // on: the published frame is never a buffer the producer writes into, so a
 // reader that copies it under the lock always sees one whole frame.
 func TestFrameBufferNeverTears(t *testing.T) {
-	var b frameBuffer
+	var b Screen
 	for gen := range 4 {
 		buf := b.begin(2, 2)
 		for i := range buf {
@@ -101,7 +101,7 @@ func TestFrameBufferNeverTears(t *testing.T) {
 		t.Fatal("a new conversion overwrote the frame the presenter shows")
 	}
 
-	var empty frameBuffer
+	var empty Screen
 	if _, ok := empty.take(); ok {
 		t.Fatal("take on a fresh buffer should report nothing")
 	}

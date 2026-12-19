@@ -4,10 +4,8 @@ import (
 	"archive/zip"
 	"errors"
 	"fmt"
-	"image/color"
 	"io"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,7 +18,6 @@ import (
 
 	"github.com/jheronimus/minime/launcher/platform"
 
-	"github.com/ebitengine/oto/v3"
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
@@ -38,19 +35,19 @@ type SessionConfig struct {
 
 // GameSession coordinates execution of an active Libretro core and ROM.
 type GameSession struct {
-	game    Game   // the game being run: identity, card, saves and record
-	title   string // storage key for savestates and screenshots
-	core    *Core
-	video   *platform.Video
-	input   *platform.InputService
-	effects *Effects
-	// Embedded so the session *is* the menu's SavestatesBackend: slots,
-	// load/save and thumbnails are served without a forwarding layer.
+	game  Game   // the game being run: identity, card, saves and record
+	title string // storage key for savestates and screenshots
+	core  *Core
+	video *platform.Video
+	input *platform.InputService
+	// Embedded so the session serves its slots, load/save and thumbnails to
+	// the menu without a forwarding layer.
 	*FrameController
 
-	audio       *platform.Audio
-	audioBuf    *AudioBuffer
-	audioPlayer *oto.Player
+	// The two hardware clocks the core drives: one frame handover with its
+	// effects, and one sample ring with its resampler and player.
+	screen *Screen
+	sound  *Sound
 
 	fps       float64
 	emuFrames atomic.Int64 // retro_run frames since the last FPS sample
@@ -58,24 +55,15 @@ type GameSession struct {
 	fpsSample time.Time    // last emuFPS sample; app goroutine only
 	tempDir   string
 
-	// The core runs on its own goroutine and hands finished frames to the app
-	// loop through frames; aspect is published for the presenter because the
-	// core's environment callbacks set it from the emulation goroutine.
-	frames frameBuffer
-	gpu    *ebiten.Image // the presenter's texture, sized to the frame
-	aspect atomic.Uint64
-
 	coreStop chan struct{}
 	coreDone chan struct{}
 	running  bool
 
 	// hw is the EGL/GLES context a hardware-rendering core negotiated through
 	// SET_HW_RENDER. It is nil for software cores; hwFrames counts readbacks so
-	// the first frame is logged once. flipY tracks whether the texture holds
-	// bottom-up rows, which only a HW readback produces.
+	// the first frame is logged once.
 	hw       *hwGL
 	hwFrames int
-	flipY    bool
 
 	// prof measures the emulation frame when MINIME_PROFILE is set, splitting
 	// the core's own work from the frontend readback. It is inert otherwise.
@@ -102,12 +90,10 @@ type GameSession struct {
 	persistedOptions map[string]string
 }
 
+// applyGeometry records the core's published geometry on the screen, and sizes
+// a HW context's framebuffer to cover it.
 func (s *GameSession) applyGeometry(geom GameGeometry) {
-	if geom.AspectRatio > 0 {
-		s.aspect.Store(math.Float64bits(geom.AspectRatio))
-	} else if geom.BaseWidth > 0 && geom.BaseHeight > 0 {
-		s.aspect.Store(math.Float64bits(float64(geom.BaseWidth) / float64(geom.BaseHeight)))
-	}
+	s.screen.applyGeometry(geom)
 	// A HW core renders into our FBO, so the advertised maximum is what the
 	// framebuffer has to cover; a software core never has a context to size.
 	if s.hw != nil {
@@ -115,14 +101,9 @@ func (s *GameSession) applyGeometry(geom GameGeometry) {
 	}
 }
 
-// aspectRatio is the geometry the core most recently published.
-func (s *GameSession) aspectRatio() float64 {
-	return math.Float64frombits(s.aspect.Load())
-}
-
 // snapshot returns the frame the presenter is showing.
 func (s *GameSession) snapshot() Frame {
-	return s.frames.shown()
+	return s.screen.shown()
 }
 
 // NewGameSession loads the core and ROM, binding all subsystems for execution.
@@ -197,8 +178,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		core:             core,
 		video:            cfg.Video,
 		input:            cfg.Input,
-		audio:            cfg.Audio,
-		audioBuf:         NewAudioBuffer(),
+		sound:            NewSound(),
 		tempDir:          tempDir,
 		coreName:         coreID,
 		settings:         cfg.Settings,
@@ -273,7 +253,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 			av := GetSystemAVInfo(data)
 			s.applyGeometry(av.Geometry)
 			if av.Timing.SampleRate > 0 {
-				s.audioBuf.SetRates(int(av.Timing.SampleRate), platform.OutputSampleRate)
+				s.sound.SetRates(int(av.Timing.SampleRate), platform.OutputSampleRate)
 			}
 			if av.Timing.FPS > 0 {
 				s.fps = av.Timing.FPS
@@ -324,18 +304,18 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		if data == nil || width <= 0 || height <= 0 {
 			return
 		}
-		buf := s.frames.begin(int(width), int(height))
-		s.frames.end(convertFrame(buf, data, int(width), int(height), int(pitch), pixelFormat))
+		buf := s.screen.begin(int(width), int(height))
+		s.screen.end(convertFrame(buf, data, int(width), int(height), int(pitch), pixelFormat))
 	})
 	core.SetAudioSample(func(left, right int16) {
-		s.audioBuf.WriteSamples([]int16{left, right})
+		s.sound.WriteSamples([]int16{left, right})
 	})
 	core.SetAudioSampleBatch(func(buf []byte, frames int32) int32 {
 		if len(buf) == 0 || frames <= 0 {
 			return 0
 		}
 		samples := unsafe.Slice((*int16)(unsafe.Pointer(&buf[0])), int(frames)*2)
-		s.audioBuf.WriteSamples(samples)
+		s.sound.WriteSamples(samples)
 		return int32(len(buf))
 	})
 	core.SetInputPoll(func() {
@@ -400,14 +380,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	if sampleRate <= 0 {
 		sampleRate = 44100
 	}
-	s.audioBuf.SetRates(sampleRate, platform.OutputSampleRate)
-
-	if cfg.Audio != nil {
-		s.audioPlayer = cfg.Audio.NewPlayer(s.audioBuf)
-		if s.audioPlayer != nil {
-			s.audioPlayer.Play()
-		}
-	}
+	s.sound.SetRates(sampleRate, platform.OutputSampleRate)
+	s.sound.Open(cfg.Audio)
 
 	panelW, panelH := platform.DefaultWidth, platform.DefaultHeight
 	// Bezel art belongs to the handheld panel. A hotplug re-execs the launcher,
@@ -417,7 +391,7 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		panelW, panelH = cfg.Video.PanelSize()
 		internal = !cfg.Video.HDMI()
 	}
-	s.effects = NewEffects(cfg.Settings, game.System, panelW, panelH, internal)
+	s.screen = NewScreen(cfg.Settings, game.System, panelW, panelH, internal)
 
 	s.FrameController = NewFrameController(FrameConfig{
 		Core:     core,
@@ -427,8 +401,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 		SaveDir:  game.SaveDir(),
 		Snapshot: s.snapshot,
 
-		SuspendAudio: s.suspendPlayback,
-		RestoreAudio: s.restorePlayback,
+		SuspendAudio: s.sound.Hold,
+		RestoreAudio: s.sound.Release,
 	})
 
 	// Raise the GPU for the session. The governor is a frequency policy, so it
@@ -480,7 +454,7 @@ func (s *GameSession) hwFrame(width, height int) {
 		return
 	}
 	start := s.prof.now()
-	buf := s.frames.begin(width, height)
+	buf := s.screen.begin(width, height)
 	if !s.hw.readFrame(buf, width, height) {
 		return
 	}
@@ -491,11 +465,18 @@ func (s *GameSession) hwFrame(width, height int) {
 		fmt.Fprintf(os.Stderr, "hwgl: first frame %dx%d\n", width, height)
 	}
 	s.hwFrames++
-	s.frames.end(Frame{Width: width, Height: height, RGBA: buf, FlipY: true})
+	s.screen.end(Frame{Width: width, Height: height, RGBA: buf, FlipY: true})
 }
 
-// Effects exposes the session's video effects to the menu.
-func (s *GameSession) Effects() *Effects { return s.effects }
+// Screen exposes the session's video path.
+func (s *GameSession) Screen() *Screen { return s.screen }
+
+// EffectOptions and SetEffect forward the menu's Effects page to the Screen,
+// which owns the video path. The names differ from Options and ApplyOptions
+// because those are the core's option dictionary, not the picture.
+func (s *GameSession) EffectOptions() []CoreOption { return s.screen.Options() }
+
+func (s *GameSession) SetEffect(key, value string) { s.screen.SetOption(key, value) }
 
 // Title returns the clean display title of the running game.
 func (s *GameSession) Title() string {
@@ -613,31 +594,10 @@ func (s *GameSession) Resume() {
 }
 
 // PauseAudio halts playback without touching pacing; used around suspend.
-func (s *GameSession) PauseAudio() {
-	if s.audioPlayer != nil {
-		s.audioPlayer.Pause()
-	}
-}
+func (s *GameSession) PauseAudio() { s.sound.Pause() }
 
 // ResumeAudio resumes playback; the counterpart of PauseAudio.
-func (s *GameSession) ResumeAudio() {
-	if s.audioPlayer != nil {
-		s.audioPlayer.Play()
-	}
-}
-
-// suspendPlayback pauses the player and drops buffered samples so a held fast-forward/rewind never plays stale sound.
-func (s *GameSession) suspendPlayback() {
-	s.PauseAudio()
-	s.audioBuf.Reset()
-}
-
-// restorePlayback drops buffered samples and resumes normal-speed playback.
-func (s *GameSession) restorePlayback() {
-	s.PauseAudio()
-	s.audioBuf.Reset()
-	s.ResumeAudio()
-}
+func (s *GameSession) ResumeAudio() { s.sound.Resume() }
 
 // Options returns a snapshot of the options the core declared, with current values filled in and options the core hides omitted.
 func (s *GameSession) Options() []CoreOption {
@@ -809,7 +769,7 @@ func (s *GameSession) persistCoreOptions(values map[string]string) error {
 	})
 }
 
-// --- DiscsBackend, consumed by the menu ---
+// --- Disc tray, consumed by the menu ---
 
 // DiskCount reports how many discs the loaded game exposes. Cores without disk control, and single-disc games, report 0 or 1.
 func (s *GameSession) DiskCount() int {
@@ -888,22 +848,7 @@ func (s *GameSession) EmuFPS() float64 { return s.emuFPS }
 func (s *GameSession) Draw(screen *ebiten.Image) {
 	// The screen is not cleared between frames, and Present letterboxes, so
 	// the backdrop has to be painted here or stale pixels show around the game.
-	screen.Fill(color.Black)
-	if frame, ok := s.frames.take(); ok {
-		if s.gpu == nil || s.gpu.Bounds().Dx() != frame.Width || s.gpu.Bounds().Dy() != frame.Height {
-			// A core that changes resolution mid-session needs a new texture;
-			// release the old one or every switch leaks a GPU allocation.
-			if s.gpu != nil {
-				s.gpu.Deallocate()
-			}
-			s.gpu = ebiten.NewImage(frame.Width, frame.Height)
-		}
-		s.gpu.WritePixels(frame.RGBA)
-		s.flipY = frame.FlipY
-	}
-	if s.gpu != nil {
-		s.effects.Draw(screen, s.gpu, s.aspectRatio(), s.flipY)
-	}
+	s.screen.draw(screen)
 }
 
 // Layout implements ebiten.Game.
@@ -929,20 +874,13 @@ func (s *GameSession) Close() error {
 	if s.FrameController != nil {
 		s.FrameController.Close()
 	}
-	if s.audioBuf != nil {
+	if s.sound != nil {
 		// Unblock the player's parked Read first: PauseAndStopReading waits
 		// for an in-flight read to finish, and a closed buffer is what ends it.
-		s.audioBuf.Close()
+		s.sound.Close()
 	}
-	if s.audioPlayer != nil {
-		s.audioPlayer.PauseAndStopReading()
-	}
-	if s.gpu != nil {
-		s.gpu.Deallocate()
-		s.gpu = nil
-	}
-	if s.effects != nil {
-		s.effects.Close()
+	if s.screen != nil {
+		s.screen.Close()
 	}
 	if s.core != nil {
 		s.core.UnloadGame()
@@ -958,7 +896,7 @@ func (s *GameSession) Close() error {
 	return nil
 }
 
-// --- SavestatesBackend, consumed by the menu ---
+// --- Savestates, consumed by the menu ---
 
 // SaveOnQuit stores the current state in the active slot before teardown.
 func (s *GameSession) SaveOnQuit() error {

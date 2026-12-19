@@ -62,28 +62,23 @@ var oskKeyGlyphs = map[string]IconName{
 	"BS": IconBackspace, "OK": IconCheck,
 }
 
-// oskRequest describes one prompt shown on the on-screen keyboard overlay.
-type oskRequest struct {
+// oskPrompt is one prompt shown on the on-screen keyboard: the prompt metadata
+// its host draws and submits, plus the key widget itself. The menu and the
+// game editor both host one; only the panel chrome around it differs.
+type oskPrompt struct {
 	heading string // shown in the header bar
 	hint    string // optional line above the entry field explaining the prompt
 	initial string // prefilled text; OK without edits keeps it
 	masked  bool   // hide typed characters (passwords)
 	status  string // status message shown on entry
 	submit  func(value string)
-}
 
-// oskPrompt is an open keyboard request: the shared osk widget plus the
-// prompt metadata its host draws and submits. The menu and the game editor
-// both host one; only the panel chrome around it differs.
-type oskPrompt struct {
-	req oskRequest
-	kb  osk
+	kb osk
 }
 
 // open starts the prompt, prefilling the keyboard with the request's initial text.
-func (p *oskPrompt) open(req oskRequest) {
-	p.req = req
-	p.kb.open(req.initial)
+func (p *oskPrompt) open() {
+	p.kb.open(p.initial)
 }
 
 // update polls the keyboard for one frame.
@@ -94,7 +89,7 @@ func (p *oskPrompt) text() string { return p.kb.text() }
 
 // draw renders the field and keycap grid into r.
 func (p *oskPrompt) draw(screen *ebiten.Image, r image.Rectangle) {
-	p.kb.draw(screen, r, p.req.masked)
+	p.kb.draw(screen, r, p.masked)
 }
 
 // drawPage renders the prompt as a full-screen page over bg: the heading, the
@@ -105,20 +100,20 @@ func (p *oskPrompt) drawPage(dst *ebiten.Image, bg color.RGBA) {
 	dst.Fill(bg)
 
 	const titleSize, titleWeight = textTitle + 6, weightBold
-	title := ellipsizeText(p.req.heading, float64(w-menuMarginX-menuTrayReserve), titleSize, titleWeight)
+	title := ellipsizeText(p.heading, float64(w-menuMarginX-menuTrayReserve), titleSize, titleWeight)
 	DrawText(dst, title, float64(menuMarginX), 20,
 		TextOptions{Size: titleSize, Weight: titleWeight, Color: theme.text})
 
 	content := image.Rect(menuMarginX, 64, w-menuMarginX, h-64)
 	kbW := min(content.Dx(), 560)
 	hintH := 0
-	if p.req.hint != "" {
+	if p.hint != "" {
 		hintH = int(TextHeight("Ay", textSmall, weightRegular)) + 10
 	}
 	top := content.Min.Y + max(0, (content.Dy()-(hintH+oskHeight))/2)
 	cx := (content.Min.X + content.Max.X) / 2
 	if hintH > 0 {
-		DrawText(dst, p.req.hint, float64(cx), float64(top+hintH/2-int(TextHeight("Ay", textSmall, weightRegular))/2),
+		DrawText(dst, p.hint, float64(cx), float64(top+hintH/2-int(TextHeight("Ay", textSmall, weightRegular))/2),
 			TextOptions{Size: textSmall, Color: theme.textMuted, Align: AlignCenter})
 	}
 	r := image.Rect(
@@ -275,7 +270,7 @@ func (k *osk) draw(screen *ebiten.Image, r image.Rectangle, masked bool) {
 		badgeW := int(TextWidth("SELECT", textTiny, weightSemiBold)) + 16
 		labelW := int(TextWidth(label, textSmall, weightRegular))
 		bx := field.Max.X - 12 - labelW - 8 - badgeW
-		drawKeyBadge(screen, bx, field.Min.Y+(fieldH-24)/2, "SELECT", false)
+		drawKeyBadge(screen, bx, field.Min.Y+(fieldH-24)/2, "SELECT")
 		DrawText(screen, label, float64(bx+badgeW+8), float64(vcenterY(field.Min.Y, fieldH, textSmall, weightRegular)),
 			TextOptions{Size: textSmall, Color: theme.textMuted})
 	}
