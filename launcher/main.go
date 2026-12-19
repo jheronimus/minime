@@ -15,6 +15,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 
+	"github.com/jheronimus/minime/launcher/audio"
 	"github.com/jheronimus/minime/launcher/platform"
 )
 
@@ -31,6 +32,10 @@ const (
 type app struct {
 	p        *platform.Platform
 	lastRead time.Time
+
+	audio    *audio.Audio
+	audioErr error
+	routed   platform.Route
 }
 
 func main() {
@@ -44,7 +49,8 @@ func main() {
 	}
 	p.Refresh()
 
-	if err := ebiten.RunGame(&app{p: p}); err != nil {
+	a := &app{p: p}
+	if err := ebiten.RunGame(a); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -66,8 +72,31 @@ func (a *app) Update() error {
 	if time.Since(a.lastRead) >= probeInterval {
 		a.lastRead = time.Now()
 		a.p.Refresh()
+		a.followRoute()
 	}
 	return nil
+}
+
+// followRoute opens the output once and moves it to the route the platform
+// chose. PipeWire can start after the launcher, so a failed open is retried on
+// the next poll instead of failing the boot.
+func (a *app) followRoute() {
+	if a.audio == nil {
+		out, err := audio.Open()
+		if err != nil {
+			a.audioErr = err
+			return
+		}
+		a.audio, a.audioErr = out, nil
+	}
+	if a.routed == a.p.Audio {
+		return
+	}
+	if err := a.audio.SetRoute(a.p.Audio, a.p.Volume); err != nil {
+		a.audioErr = err
+		return
+	}
+	a.routed, a.audioErr = a.p.Audio, nil
 }
 
 func (a *app) Draw(screen *ebiten.Image) {
@@ -83,6 +112,7 @@ func (a *app) Draw(screen *ebiten.Image) {
 	line("video   %s", a.p.Video)
 	line("")
 	line("hdmi %v  headphones %v  bt-audio %v", a.p.HDMI, a.p.Headphones, a.p.BluetoothAudio)
+	line("audio   open=%v routed=%s err=%v", a.audio != nil, a.routed, a.audioErr)
 	line("charger %v  battery %d", a.p.Charger, a.p.Battery)
 	line("brightness %d  volume %d  wifi %v  bt %v", a.p.Brightness, a.p.Volume, a.p.WiFi, a.p.Bluetooth)
 	line("")
