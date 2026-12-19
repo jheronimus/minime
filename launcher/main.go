@@ -15,12 +15,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	platform.Loop(ctx, func(r platform.Routes) {
-		println("video:", r.Video.String(), "audio:", r.Audio.String())
-		for _, p := range r.Pads {
+	platform.Loop(ctx, func(s platform.State) {
+		println("video:", s.Video().String(), "audio:", s.Audio().String())
+		for _, p := range s.Pads {
 			println("pad:", p.Device, p.Name)
 		}
-		for _, c := range r.Cards {
+		for _, c := range s.Cards {
 			println("card:", c.Root, c.Device)
 		}
 	})

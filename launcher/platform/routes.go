@@ -1,13 +1,5 @@
 package platform
 
-// Routes is what the loop resolved from one pass over the endpoints.
-type Routes struct {
-	Video VideoRoute
-	Audio AudioRoute
-	Pads  []Pad
-	Cards []Card
-}
-
 type VideoRoute uint8
 
 const (
@@ -43,29 +35,20 @@ func (r AudioRoute) String() string {
 	return "speakers"
 }
 
-func resolve(p Presence) Routes {
-	return Routes{
-		Video: resolveVideo(p),
-		Audio: resolveAudio(p),
-		Pads:  p.Pads,
-		Cards: p.Cards,
-	}
-}
-
-func resolveVideo(p Presence) VideoRoute {
-	if p.HDMI {
+func (s State) Video() VideoRoute {
+	if s.HDMI {
 		return VideoHDMI
 	}
 	return VideoPanel
 }
 
-func resolveAudio(p Presence) AudioRoute {
+func (s State) Audio() AudioRoute {
 	switch {
-	case p.Jack:
+	case s.Jack:
 		return AudioHeadphones
-	case p.BluetoothAudio:
+	case s.BluetoothAudio:
 		return AudioBluetooth
-	case p.HDMI:
+	case s.HDMI:
 		return AudioHDMI
 	default:
 		return AudioSpeakers
