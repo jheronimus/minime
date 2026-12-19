@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -20,10 +21,16 @@ import (
 const (
 	width  = 640
 	height = 480
+
+	// probeInterval paces the endpoint reads. One of them spawns amixer, which
+	// costs about 20ms on this SoC, so a per-frame read would cap the frame
+	// loop at 50fps.
+	probeInterval = time.Second
 )
 
 type app struct {
-	p *platform.Platform
+	p        *platform.Platform
+	lastRead time.Time
 }
 
 func main() {
@@ -56,7 +63,10 @@ func (a *app) Update() error {
 	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
 		return ebiten.Termination
 	}
-	a.p.Refresh()
+	if time.Since(a.lastRead) >= probeInterval {
+		a.lastRead = time.Now()
+		a.p.Refresh()
+	}
 	return nil
 }
 
