@@ -32,6 +32,7 @@ type app struct {
 	p        *platform.Platform
 	lastRead time.Time
 
+	opening  chan opened
 	audio    *platform.Audio
 	audioErr error
 	routed   platform.Route
@@ -48,8 +49,7 @@ func main() {
 	}
 	p.Refresh()
 
-	a := &app{p: p}
-	if err := ebiten.RunGame(a); err != nil {
+	if err := ebiten.RunGame(&app{p: p}); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -71,27 +71,53 @@ func (a *app) Update() error {
 	if time.Since(a.lastRead) >= probeInterval {
 		a.lastRead = time.Now()
 		a.p.Refresh()
+		a.openAudio()
 		a.followRoute()
 	}
 	return nil
 }
 
-// followRoute opens the output once and moves it to the route the platform
-// chose. PipeWire can start after the launcher, so a failed open is retried on
-// the next poll instead of failing the boot.
+// opened is the result of the background sound-server connection.
+type opened struct {
+	audio *platform.Audio
+	err   error
+}
+
+// openAudio connects to the sound server on its own goroutine.
+//
+// Oto reports readiness only after PulseAudio accepts the playback stream, and
+// that call can stall on this device. Opening it from the frame loop or from
+// main would then stop the launcher, so the work runs apart and the result is
+// picked up when it arrives. No audio is a working launcher without sound.
+func (a *app) openAudio() {
+	if a.opening != nil || a.audio != nil {
+		return
+	}
+	ch := make(chan opened, 1)
+	a.opening = ch
+	go func() {
+		out, err := platform.Open()
+		ch <- opened{audio: out, err: err}
+	}()
+}
+
 func (a *app) followRoute() {
 	if a.audio == nil {
-		out, err := platform.Open()
-		if err != nil {
-			a.audioErr = err
+		select {
+		case res := <-a.opening:
+			a.opening = nil
+			a.audio, a.audioErr = res.audio, res.err
+		default:
+		}
+		if a.audio == nil {
 			return
 		}
-		a.audio, a.audioErr = out, nil
 	}
 	if a.routed == a.p.Audio {
 		return
 	}
 	if err := a.audio.SetRoute(a.p.Audio, a.p.Volume); err != nil {
+		log.Printf("audio: route %q volume %d: %v", a.p.Audio, a.p.Volume, err)
 		a.audioErr = err
 		return
 	}
