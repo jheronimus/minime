@@ -43,6 +43,15 @@ func (r AudioRoute) String() string {
 	return "speakers"
 }
 
+func resolve(p Presence) Routes {
+	return Routes{
+		Video: resolveVideo(p),
+		Audio: resolveAudio(p),
+		Pads:  p.Pads,
+		Cards: p.Cards,
+	}
+}
+
 func resolveVideo(p Presence) VideoRoute {
 	if p.HDMI {
 		return VideoHDMI
@@ -60,14 +69,5 @@ func resolveAudio(p Presence) AudioRoute {
 		return AudioHDMI
 	default:
 		return AudioSpeakers
-	}
-}
-
-func resolve(p Presence) Routes {
-	return Routes{
-		Video: resolveVideo(p),
-		Audio: resolveAudio(p),
-		Pads:  p.Pads,
-		Cards: p.Cards,
 	}
 }
