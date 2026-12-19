@@ -28,7 +28,7 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/platformtest"
+	"github.com/jheronimus/minime/launcher/platform/platformtest"
 	"github.com/jheronimus/minime/launcher/util"
 )
 
