@@ -347,7 +347,7 @@ func (s *Shell) initServices() {
 	scraper := game.NewScraper(s.settings, wifi, s.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
 	browser.SetScraper(scraper)
 
-	menu := NewMenu(audioSvc, input, s.video, wifi, bt, s.settings, scraper, sfx, s.newUpdater)
+	menu := NewMenu(input, wifi, bt, s.settings, scraper, sfx, s.newUpdater)
 	menu.OnRestart = s.requestRestart
 
 	s.input = input

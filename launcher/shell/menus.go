@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"image"
 
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -146,9 +145,7 @@ var menus = [...]menuPageDef{
 // Menu is the single context-aware overlay for both system and in-game
 // settings: a full-screen list over the dimmed launcher or paused game frame.
 type Menu struct {
-	audio *platform.Audio
 	input *platform.InputService
-	video *platform.Video
 	wifi  platform.WiFiBackend
 	bt    platform.BluetoothBackend
 
@@ -266,23 +263,15 @@ func (nopRun) DiskCount() int                                             { retu
 func (nopRun) CurrentDisk() int                                           { return 0 }
 func (nopRun) SwapDisk(int) error                                         { return errNoGameBackend }
 
-// hdmiConnected reports whether the launcher is driving a TV output. The
-// volume row is for that case only: on the handheld the rocker is always in
-// reach, so a volume row would duplicate it.
-func (m *Menu) hdmiConnected() bool {
-	return m.video != nil && m.video.HDMI()
-}
-
 // NewMenu constructs the unified menu controller.
-func NewMenu(audio *platform.Audio, input *platform.InputService, video *platform.Video, wifi platform.WiFiBackend, bt platform.BluetoothBackend, settings *platform.SettingsStore, scraper *game.Scraper, sounds *SoundEffects, newUpdater func(onMain func(fn func()), setStatus func(string), setBusy func(bool)) Updater) *Menu {
+func NewMenu(input *platform.InputService, wifi platform.WiFiBackend, bt platform.BluetoothBackend, settings *platform.SettingsStore, scraper *game.Scraper, sounds *SoundEffects, newUpdater func(onMain func(fn func()), setStatus func(string), setBusy func(bool)) Updater) *Menu {
 	titles := make([]string, pageCount)
 	for i := range menus {
 		titles[i] = menus[i].title
 	}
 	m := &Menu{
-		audio:    audio,
+
 		input:    input,
-		video:    video,
 		wifi:     wifi,
 		bt:       bt,
 		settings: settings,
@@ -416,30 +405,6 @@ func (m *Menu) Update(pressed uint32) Signal {
 
 // --- Main page ---
 
-// volumeItem builds the context-aware volume row on the 0-10 scale.
-func (m *Menu) volumeItem() row {
-	level := 0
-	if m.audio != nil {
-		level = m.audio.VolumeLevel()
-	}
-	return row{
-		name:  "Sound volume",
-		value: strconv.Itoa(level),
-		open:  func() Signal { m.changeVolume(1); return signalNone },
-		cycle: m.changeVolume,
-	}
-}
-
-// changeVolume steps the menu volume; the audio domain shows the volume pill.
-func (m *Menu) changeVolume(dir int) {
-	if m.audio == nil {
-		return
-	}
-	if m.audio.AddVolume(dir * 10) {
-		m.sfx.PlayNav()
-	}
-}
-
 // mainItems builds the main page rows for the current context. In-game the
 // list adds game-specific commands; the launcher keeps its system stack.
 func (m *Menu) mainItems() []row {
@@ -465,9 +430,6 @@ func (m *Menu) mainItems() []row {
 				hints:   []barItem{{Badge: "A", Text: "Load"}, {Badge: "X", Text: "Delete"}, {Badge: "B", Text: "Resume"}},
 			},
 		}
-		if m.hdmiConnected() {
-			items = append(items, m.volumeItem())
-		}
 		items = append(items, row{name: "Options", open: func() Signal { m.enterPage(pageOptions); return signalNone }})
 		// Multi-disc games get a tray entry before Quit.
 		if n := m.diskCount(); n > 1 {
@@ -490,11 +452,6 @@ func (m *Menu) mainItems() []row {
 		{name: "Interface", open: func() Signal { m.enterPage(pageInterface); return signalNone }},
 		{name: "Check for updates", open: func() Signal { m.sfx.PlayEnter(); m.startUpdateCheck(); return signalNone }},
 		{name: "Power off", destructive: true, open: func() Signal { m.sfx.PlayBack(); m.Close(); return SignalPoweroff }},
-	}
-	if m.hdmiConnected() {
-		// Keep the TV-only entry next to the other system settings, ahead of
-		// the terminal actions.
-		items = append(items[:len(items)-1], append([]row{m.volumeItem()}, items[len(items)-1:]...)...)
 	}
 	return items
 }

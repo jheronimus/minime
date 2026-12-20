@@ -34,16 +34,11 @@ func TestVolumeStepsAndPill(t *testing.T) {
 	a := &Audio{volumeLevel: 100}
 	a.notify = func(o Notice) { shown = append(shown, o.Value) }
 
-	// The menu steps in 0-10 units, the rocker in percent: both land on the
-	// same percent level, and the 0-10 view rounds it.
 	if !a.AddVolume(-10) {
 		t.Fatal("a real move should report a change")
 	}
 	if got := a.volume(); got != 90 {
 		t.Fatalf("after -10%% = %d%%, want 90", got)
-	}
-	if got := a.VolumeLevel(); got != 9 {
-		t.Fatalf("90%% = level %d, want 9", got)
 	}
 
 	// A move that reaches the ceiling still counts; a move already at it is a
@@ -68,8 +63,8 @@ func TestVolumeStepsAndPill(t *testing.T) {
 	if len(shown) != 2 {
 		t.Fatalf("silent set showed %d pills, want 2", len(shown))
 	}
-	if a.VolumeLevel() != 0 {
-		t.Fatalf("level after 0%% = %d, want 0", a.VolumeLevel())
+	if got := a.volume(); got != 0 {
+		t.Fatalf("level after 0%% = %d, want 0", got)
 	}
 
 	// A move below zero is clamped and therefore silent, and AddVolume needs
@@ -168,5 +163,43 @@ func TestOwnedSinkInputMatchesThisProcessOnly(t *testing.T) {
 	}
 	if ownedSinkInput(nil) {
 		t.Error("a stream with no properties was claimed")
+	}
+}
+
+// TestTVRouteOwnsItsVolume covers the TV route: a display controls its own
+// gain, so the launcher pins the sink at full scale and the volume keys stand
+// down instead of fighting the remote.
+func TestTVRouteOwnsItsVolume(t *testing.T) {
+	var shown int
+	a := &Audio{volumeLevel: 60}
+	a.notify = func(o Notice) { shown++ }
+
+	// A handheld route keeps the keys live.
+	if !a.AddVolume(10) {
+		t.Fatal("handheld route should move the volume")
+	}
+	if got := a.volume(); got != 70 {
+		t.Fatalf("after +10%% = %d%%, want 70", got)
+	}
+
+	// The TV route takes the keys away and pins the sink at full scale.
+	a.fixedLevel.Store(true)
+	a.pinLevel(100)
+	if a.AddVolume(-20) {
+		t.Fatal("a TV route must ignore volume moves")
+	}
+	if got := a.volume(); got != 70 {
+		t.Fatalf("saved level = %d%%, want 70 untouched by the TV pin", got)
+	}
+
+	// The pin is a route property, not a user change: no pill either way.
+	if shown != 1 {
+		t.Fatalf("pill shown %d times, want 1 (the handheld move only)", shown)
+	}
+
+	// Unplugging the TV hands the keys back.
+	a.fixedLevel.Store(false)
+	if !a.AddVolume(10) {
+		t.Fatal("handheld route should move the volume again")
 	}
 }

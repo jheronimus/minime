@@ -97,6 +97,10 @@ type Audio struct {
 	appliedRoute AudioRoute
 	appliedBT    string
 	hasApplied   bool
+	// fixedLevel marks a route whose level the launcher does not own: a TV
+	// controls its own volume, so the sink is pinned at full scale and the
+	// volume keys and the menu row stand down for that route.
+	fixedLevel atomic.Bool
 
 	// Route inputs, wired by main before Watch starts: the Bluetooth audio
 	// devices from the link domain and HDMI presence from the video domain.
@@ -144,9 +148,10 @@ func NewAudio(settings *SettingsStore, notify func(Notice)) (*Audio, error) {
 	a.hpSignal.Store(-1)
 
 	a.probeAudioMixer()
-	if a.mixerControl != "" {
-		a.wg.Go(a.volumeWorker)
-	}
+	// The worker is what applies levels to the sink, which is the only stage
+	// that exists on a Pulse route. Gating it on an amixer control would leave
+	// boards without one, and every HDMI route, unable to set a level at all.
+	a.wg.Go(a.volumeWorker)
 	if HotkeyLog() {
 		fmt.Fprintf(os.Stderr, "audio: mixerControl=%q\n", a.mixerControl)
 		if a.mixerControl == "" {
@@ -233,12 +238,30 @@ func (a *Audio) volume() int {
 	return a.volumeLevel
 }
 
-// VolumeLevel reports the volume on the 0-10 scale the menus use.
-func (a *Audio) VolumeLevel() int { return min(10, (a.volume()+5)/10) }
-
 // AddVolume moves the volume by delta percent, clamped to 0-100, and shows the
-// volume pill when the level actually moved. It reports whether it did.
-func (a *Audio) AddVolume(delta int) bool { return a.setVolume(a.volume()+delta, true) }
+// volume pill when the level actually moved. It reports whether it did. A route
+// that owns its own level (a TV) ignores the request entirely, so the keys never
+// fight the remote.
+func (a *Audio) AddVolume(delta int) bool {
+	if a.fixedLevel.Load() {
+		return false
+	}
+	return a.setVolume(a.volume()+delta, true)
+}
+
+// pinLevel applies a level to the live route without touching the saved
+// setting. The TV's full-scale ceiling is a property of that route, not the
+// user's handheld volume, so unplugging the TV must not inherit it.
+func (a *Audio) pinLevel(v int) {
+	select {
+	case <-a.volCh:
+	default:
+	}
+	select {
+	case a.volCh <- v:
+	default:
+	}
+}
 
 // setVolume applies val (0-100) to the mixer and the saved settings. Only a
 // user-facing move shows the pill: boot restore and route changes stay silent,
@@ -283,9 +306,6 @@ func (a *Audio) volumeWorker() {
 		case <-a.stopCh:
 			return
 		case v := <-a.volCh:
-			if a.codecMuted.Load() {
-				continue
-			}
 			a.applyMixerVolume(v)
 		}
 	}
@@ -305,6 +325,11 @@ func (a *Audio) applyMixerVolume(v int) {
 			return
 		}
 	} else if a.pulse.setMuted(true) == nil {
+		return
+	}
+	// Only the raw codec path is silenced while another route owns the
+	// output: the sink write above is the live route's volume, whatever it is.
+	if a.codecMuted.Load() {
 		return
 	}
 
@@ -516,10 +541,20 @@ func (a *Audio) applyRoute() {
 		amixer(codec, "sset", s[0], s[1])
 	}
 	a.setCodecMuted(route == AudioRouteBluetooth || route == AudioRouteHDMI)
-	if route == AudioRouteSpeakers || route == AudioRouteHeadphones {
+	// The TV is the one route whose level the launcher does not own: its remote
+	// sets the gain, so the sink sits at full scale and the volume keys stand
+	// down. Any other route hands the level back to the saved value.
+	a.fixedLevel.Store(route == AudioRouteHDMI)
+	switch route {
+	case AudioRouteSpeakers, AudioRouteHeadphones:
 		// Re-apply the user's level to the codec path that just resumed:
 		// setting it again is all a "reapply" ever was.
 		a.setVolume(a.volume(), false)
+	case AudioRouteHDMI:
+		// The TV owns the gain, so the sink is pinned at full scale and the
+		// remote is the only volume control left. pinLevel leaves the saved
+		// handheld level alone for when the TV comes off.
+		a.pinLevel(100)
 	}
 
 	if err := a.pulse.route(route, btAddr); err != nil {
@@ -536,6 +571,11 @@ func (a *Audio) applyRoute() {
 		a.mu.Lock()
 		a.hasApplied = false
 		a.mu.Unlock()
+	} else {
+		// A sink the server has not routed to before arrives at its own default
+		// level, so the launcher's saved volume has to be re-applied to the new
+		// default sink or the switch silently drops the level.
+		a.setVolume(a.volume(), false)
 	}
 	if toast && a.notify != nil {
 		a.notify(Notice{Icon: IconVolume, Title: "Audio output", Subtitle: route.String(), Placement: PlacementTopLeft})
