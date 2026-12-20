@@ -1186,12 +1186,6 @@ func (m *Menu) setPowerTimer(change func(*platform.PowerConfig)) {
 	m.sfx.PlayNav()
 }
 
-// toggleIgnoreHDMI flips whether the idle timers stand down on HDMI.
-func (m *Menu) toggleIgnoreHDMI() {
-	next := !m.powerConfig().IgnoreOnHDMI()
-	m.setPowerTimer(func(c *platform.PowerConfig) { c.IgnoreHDMI = new(next) })
-}
-
 // powerConfig returns the stored Power page settings, defaults included.
 func (m *Menu) powerConfig() platform.PowerConfig {
 	if m.settings == nil {
@@ -1200,8 +1194,15 @@ func (m *Menu) powerConfig() platform.PowerConfig {
 	return m.settings.Snapshot().Power
 }
 
-// powerItems builds the Power page rows: the two idle timers and the HDMI
-// exemption. Power off and restart are not here; the timers are the page.
+// toggleBool stores the flipped form of an on/off Power setting.
+func (m *Menu) toggleBool(current bool, set func(*platform.PowerConfig, *bool)) {
+	next := !current
+	m.setPowerTimer(func(c *platform.PowerConfig) { set(c, new(next)) })
+}
+
+// powerItems builds the Power page rows: the two idle timers, then the two
+// rules that qualify them. Power off and restart are not here; the timers are
+// the page.
 func (m *Menu) powerItems() []row {
 	power := m.powerConfig()
 	idle := func(current int, choices []int, store func(*platform.PowerConfig, int)) row {
@@ -1220,16 +1221,74 @@ func (m *Menu) powerItems() []row {
 	shutdown := idle(power.AutoShutdown, shutdownMinutes, func(c *platform.PowerConfig, v int) { c.AutoShutdown = v })
 	shutdown.name = "Auto shutdown"
 
-	ignoreHDMI := "On"
-	if !power.IgnoreOnHDMI() {
-		ignoreHDMI = "Off"
+	onOff := func(on bool) string {
+		if on {
+			return "On"
+		}
+		return "Off"
+	}
+	toggle := func(current bool, set func(*platform.PowerConfig, *bool)) func(int) {
+		return func(int) { m.toggleBool(current, set) }
 	}
 	return []row{
 		sleep,
 		shutdown,
-		{name: "Ignore on HDMI", value: ignoreHDMI,
-			open:  func() Signal { m.toggleIgnoreHDMI(); return signalNone },
-			cycle: func(int) { m.toggleIgnoreHDMI() }},
+		{name: "Ignore on HDMI", value: onOff(power.IgnoreOnHDMI()),
+			open: func() Signal {
+				m.toggleBool(power.IgnoreOnHDMI(), func(c *platform.PowerConfig, v *bool) { c.IgnoreHDMI = v })
+				return signalNone
+			},
+			cycle: toggle(power.IgnoreOnHDMI(), func(c *platform.PowerConfig, v *bool) { c.IgnoreHDMI = v })},
+		{name: "Power off after any sleep", value: onOff(power.PowersOffAfterAnySleep()),
+			open: func() Signal {
+				m.toggleBool(power.PowersOffAfterAnySleep(), func(c *platform.PowerConfig, v *bool) { c.PowerOffAnySleep = v })
+				return signalNone
+			},
+			cycle: toggle(power.PowersOffAfterAnySleep(), func(c *platform.PowerConfig, v *bool) { c.PowerOffAnySleep = v })},
+	}
+}
+
+// powerHelp is the Power page footer for the focused row. Every row has one, so
+// the band stays reserved and the list does not shift as the cursor moves.
+func (m *Menu) powerHelp() []string {
+	power := m.powerConfig()
+	sleepMin, shutdownMin := power.AutoSleep, power.AutoShutdown
+
+	// sleepsFirst mirrors IdleTimers.idleLimit: the sleep only happens when it
+	// is strictly shorter than the shutdown. Equal or longer limits mean the
+	// device powers off before it ever sleeps.
+	sleepsFirst := sleepMin > 0 && shutdownMin > sleepMin
+
+	sleep := "Never sleeps by itself."
+	switch {
+	case sleepMin > 0 && shutdownMin > 0 && shutdownMin <= sleepMin:
+		sleep = fmt.Sprintf("Never sleeps: the device powers off at %d min.", shutdownMin)
+	case sleepMin > 0:
+		sleep = fmt.Sprintf("Sleeps after %d min without input.", sleepMin)
+	}
+
+	shutdown := "Never powers off by itself."
+	switch {
+	case shutdownMin == 0:
+	case sleepsFirst:
+		shutdown = fmt.Sprintf("After sleeping for %d min, powers off unless you wake it.", shutdownMin)
+	default:
+		shutdown = fmt.Sprintf("Powers off after %d min without input.", shutdownMin)
+	}
+
+	anySleep := "Takes effect once Auto shutdown is set."
+	switch {
+	case shutdownMin == 0:
+	case power.PowersOffAfterAnySleep():
+		anySleep = "Also powers off after a sleep you start yourself."
+	default:
+		anySleep = "A sleep you start yourself is left alone."
+	}
+	return []string{
+		sleep,
+		shutdown,
+		"Leaves the device awake while a TV is connected.",
+		anySleep,
 	}
 }
 
@@ -1604,6 +1663,10 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 			l.footer = m.optionHelp(l)
 		case m.page == int(pageScreenScraper):
 			l.footer = TextBlock{Text: "Game art is scraped automatically while online."}
+		case m.page == int(pagePower):
+			if help := m.powerHelp(); l.Cursor() < len(help) {
+				l.footer = TextBlock{Text: help[l.Cursor()]}
+			}
 		default:
 			l.footer = TextBlock{}
 		}

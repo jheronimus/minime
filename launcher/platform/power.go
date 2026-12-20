@@ -41,8 +41,8 @@ type PowerDeps struct {
 
 // IdleTimers are the Power page's idle limits. Zero means that timer is off.
 type IdleTimers struct {
-	Sleep    time.Duration
-	Shutdown time.Duration
+	Sleep    time.Duration // suspend after this much idle
+	Shutdown time.Duration // power off after this much idle, or this long asleep
 }
 
 // idleLimit returns the first timer that can fire, and its limit. A shutdown
@@ -350,9 +350,15 @@ func (p *Power) tickIdle() {
 	// The first limit to expire wins: a sleep shorter than the shutdown sleeps,
 	// otherwise the device powers off.
 	if timers.Sleep > 0 && limit < timers.Shutdown {
-		p.Suspend()
+		p.Sleep()
 		return
 	}
+	p.powerOff("Idle")
+}
+
+// powerOff banks the running session and raises the graceful shutdown, with an
+// OSD notice titled title explaining who asked for it.
+func (p *Power) powerOff(title string) {
 	if p.deps.OnMain != nil {
 		p.deps.OnMain(func() {
 			subtitle := "Powering off..."
@@ -360,7 +366,7 @@ func (p *Power) tickIdle() {
 				subtitle = p.deps.BankState()
 			}
 			if p.deps.Notify != nil {
-				p.deps.Notify(Notice{Title: "Idle", Subtitle: subtitle, Placement: PlacementTopCenter})
+				p.deps.Notify(Notice{Title: title, Subtitle: subtitle, Placement: PlacementTopCenter})
 			}
 		})
 	}
@@ -371,14 +377,81 @@ func (p *Power) tickIdle() {
 
 // --- Suspend and the lid ---
 
-// Suspend freezes playback around the hardware suspend call.
-func (p *Power) Suspend() {
+// Suspend is the sleep the user asked for: the power key or the lid. Manual
+// sleep arms the shutdown window only when Power off after any sleep is on.
+func (p *Power) Suspend() { p.sleep(false) }
+
+// Sleep is the sleep the idle timer asked for, which always carries the
+// shutdown window the Power page configured.
+func (p *Power) Sleep() { p.sleep(true) }
+
+// sleep suspends the device and, when a shutdown window is configured, lets it
+// power off once that much time has passed asleep.
+//
+// The window is armed on the SoC RTC rather than timed here: suspend freezes the
+// process until something wakes the device, so a shutdown that fires while only
+// an alarm is watching can only happen if the device wakes itself. The arm is
+// therefore a wake alarm, and the power-off runs on resume.
+func (p *Power) sleep(auto bool) {
+	window := p.IdleTimers().Shutdown
+	if !auto && p.deps.Settings != nil && !p.deps.Settings.Snapshot().Power.PowersOffAfterAnySleep() {
+		// The user asked for this sleep, so there is nothing to rescue them
+		// from: leave the device asleep until they come back to it.
+		window = 0
+	}
+	if window > 0 {
+		if err := armWakeAlarm(window); err != nil {
+			fmt.Fprintf(os.Stderr, "power: arm wake alarm: %v\n", err)
+			window = 0
+		}
+	}
+
 	if p.deps.FrozenPlayback != nil {
 		p.deps.FrozenPlayback(p.suspendHW)
+	} else {
+		p.suspendHW()
+	}
+
+	if window <= 0 {
 		return
 	}
-	p.suspendHW()
+	// Back from suspend. An alarm still armed means a button or the lid woke the
+	// device early, and the alarm goes with the sleep it belonged to. A spent
+	// alarm is the one that woke it, so the window has elapsed.
+	if wakeAlarmPending() {
+		clearWakeAlarm()
+		return
+	}
+	p.powerOff("Sleeping")
 }
+
+// armWakeAlarm points the SoC RTC at now+window. It is a var so tests can
+// substitute a fake clock and filesystem.
+var armWakeAlarm = func(window time.Duration) error {
+	base, err := os.ReadFile(wakeAlarmPath + "since_epoch")
+	if err != nil {
+		return err
+	}
+	epoch, err := strconv.ParseInt(strings.TrimSpace(string(base)), 10, 64)
+	if err != nil {
+		return err
+	}
+	target := epoch + int64(window/time.Second)
+	return os.WriteFile(wakeAlarmPath+"wakealarm", fmt.Appendf(nil, "%d\n", target), 0644)
+}
+
+// wakeAlarmPending reports whether an alarm is still armed, i.e. nothing fired.
+var wakeAlarmPending = func() bool {
+	data, err := os.ReadFile(wakeAlarmPath + "wakealarm")
+	return err == nil && strings.TrimSpace(string(data)) != ""
+}
+
+var clearWakeAlarm = func() { _ = os.WriteFile(wakeAlarmPath+"wakealarm", []byte("0\n"), 0644) }
+
+// wakeAlarmPath is the SoC RTC's sysfs directory: the only clock on the board
+// that keeps running in suspend. It disagrees with system time, so the alarm is
+// armed against the RTC's own epoch.
+var wakeAlarmPath = "/sys/class/rtc/rtc1/"
 
 // suspendHW triggers kernel suspend-to-RAM or suspend-to-idle.
 func (p *Power) suspendHW() {

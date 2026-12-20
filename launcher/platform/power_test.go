@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -157,9 +158,36 @@ func TestLowBatterySequence(t *testing.T) {
 	}
 }
 
+// fakeWake lets a test drive the RTC alarm instead of the real sysfs files.
+type fakeWake struct {
+	armed  string // "" once the alarm has fired or was never set
+	err    error  // armWakeAlarm failure
+	window time.Duration
+}
+
+// installWake points the power domain at the fake alarm and restores it when
+// the test ends. The returned fake records what was armed.
+func installWake(t *testing.T) *fakeWake {
+	t.Helper()
+	f := &fakeWake{}
+	oldArm, oldPending, oldClear := armWakeAlarm, wakeAlarmPending, clearWakeAlarm
+	armWakeAlarm = func(w time.Duration) error {
+		if f.err != nil {
+			return f.err
+		}
+		f.window, f.armed = w, "armed"
+		return nil
+	}
+	wakeAlarmPending = func() bool { return f.armed != "" }
+	clearWakeAlarm = func() { f.armed = "" }
+	t.Cleanup(func() { armWakeAlarm, wakeAlarmPending, clearWakeAlarm = oldArm, oldPending, oldClear })
+	return f
+}
+
 // TestIdleTimers pins the Power page timers: the shorter of the two limits
 // fires first, and both count from the last input.
 func TestIdleTimers(t *testing.T) {
+	installWake(t)
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	slept, poweredOff := 0, 0
 	hdmi := false
@@ -229,6 +257,98 @@ func TestIdleTimers(t *testing.T) {
 	hdmi = false
 	if _, armed := p.IdleTimers().idleLimit(); !armed {
 		t.Fatal("idle timers must run off HDMI")
+	}
+}
+
+// TestSleepChainsShutdown pins the smart shutdown: on its own it is an idle
+// power-off, and behind an auto-sleep it is a window armed on the RTC and
+// decided when the device comes back.
+func TestSleepChainsShutdown(t *testing.T) {
+	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	var mu sync.Mutex
+	poweredOff := 0
+	notified := ""
+	p := NewPower(PowerDeps{
+		Settings:        settings,
+		OnMain:          func(fn func()) { fn() },
+		FrozenPlayback:  func(fn func()) { fn() },
+		PowerOffRequest: func() { mu.Lock(); poweredOff++; mu.Unlock() },
+		Notify:          func(o Notice) { mu.Lock(); notified = o.Title; mu.Unlock() },
+	})
+	defer p.Close()
+	count := func() (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return poweredOff, notified
+	}
+	set := func(sleep, shutdown int) {
+		t.Helper()
+		if err := settings.Update(func(s *Settings) {
+			s.Power.AutoSleep, s.Power.AutoShutdown = sleep, shutdown
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Alarm armed, a button woke the device before it fired: the sleep is over
+	// and so is its window, so nothing powers off.
+	wake := installWake(t)
+	set(1, 5)
+	p.Sleep()
+	if wake.window != 5*time.Minute {
+		t.Fatalf("armed %v, want the 5 minute shutdown window", wake.window)
+	}
+	if off, _ := count(); off != 0 {
+		t.Fatalf("early wake powered off (%d)", off)
+	}
+	if wake.armed != "" {
+		t.Fatal("the alarm was not cleared after an early wake")
+	}
+
+	// The alarm fired and woke the device: that is the shutdown. The fake
+	// consumes the alarm while the device is suspended, as the RTC would.
+	wake = installWake(t)
+	p.deps.FrozenPlayback = func(fn func()) { fn(); wake.armed = "" }
+	p.Sleep()
+	if off, title := count(); off != 1 || title != "Sleeping" {
+		t.Fatalf("alarm wake: off=%d title=%q", off, title)
+	}
+	p.deps.FrozenPlayback = func(fn func()) { fn() }
+
+	// Manual sleep is exempt by default: no alarm, no shutdown.
+	wake = installWake(t)
+	p.Suspend()
+	if wake.window != 0 {
+		t.Fatalf("manual sleep armed a %v window with the exemption on", wake.window)
+	}
+	// With "Power off after any sleep" on, a manual sleep arms the same window.
+	if err := settings.Update(func(s *Settings) { s.Power.PowerOffAnySleep = new(true) }); err != nil {
+		t.Fatal(err)
+	}
+	p.Suspend()
+	if wake.window != 5*time.Minute {
+		t.Fatalf("manual sleep armed %v, want 5m", wake.window)
+	}
+
+	// No auto sleep: the shutdown is an idle power-off and never arms the RTC.
+	wake = installWake(t)
+	set(0, 5)
+	p.TouchActivity()
+	p.lastActivity.Store(time.Now().Add(-6 * time.Minute).UnixNano())
+	p.tickIdle()
+	if off, _ := count(); off != 2 {
+		t.Fatalf("idle shutdown: off=%d, want 2", off)
+	}
+	if wake.window != 0 {
+		t.Fatalf("idle shutdown armed a %v alarm", wake.window)
+	}
+
+	// A device that cannot arm its alarm still sleeps; it just cannot chain.
+	wake = installWake(t)
+	wake.err = errors.New("no rtc")
+	p.Sleep()
+	if off, _ := count(); off != 2 {
+		t.Fatalf("unarmed sleep powered off (%d)", off)
 	}
 }
 

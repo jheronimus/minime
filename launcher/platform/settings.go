@@ -72,20 +72,32 @@ func (c ClockConfig) ShowTime() bool { return c.Show == nil || *c.Show }
 // TwelveHour reports whether the clock reads 12-hour time.
 func (c ClockConfig) TwelveHour() bool { return c.Hour12 != nil && *c.Hour12 }
 
-// PowerConfig holds the Power page's idle timers in minutes; 0 turns a timer off.
-// AutoSleep suspends the device, and AutoShutdown powers it off once that much
-// time passes without input. IgnoreHDMI suppresses both while a TV is attached,
-// because nothing over HDMI can wake the handheld again; nil means the default,
-// which is to suppress them.
+// PowerConfig holds the Power page's idle timers in minutes; 0 turns a timer
+// off. AutoSleep suspends the device once that much time passes without input.
+// AutoShutdown powers it off: on its own it is an idle power-off, and with
+// AutoSleep set it is the window the device stays asleep before powering off.
+//
+// IgnoreHDMI suppresses both while a TV is attached, because nothing over HDMI
+// can wake the handheld again (default on). PowerOffAnySleep extends the
+// shutdown window to a sleep the user started by hand, with the power key or
+// the lid (default off).
 type PowerConfig struct {
-	AutoSleep    int   `json:"auto_sleep,omitempty"`
-	AutoShutdown int   `json:"auto_shutdown,omitempty"`
-	IgnoreHDMI   *bool `json:"ignore_on_hdmi,omitempty"`
+	AutoSleep        int   `json:"auto_sleep,omitempty"`
+	AutoShutdown     int   `json:"auto_shutdown,omitempty"`
+	IgnoreHDMI       *bool `json:"ignore_on_hdmi,omitempty"`
+	PowerOffAnySleep *bool `json:"power_off_after_any_sleep,omitempty"`
 }
 
 // IgnoreOnHDMI reports whether the idle timers stand down while HDMI is active
 // (default true).
 func (p PowerConfig) IgnoreOnHDMI() bool { return p.IgnoreHDMI == nil || *p.IgnoreHDMI }
+
+// PowersOffAfterAnySleep reports whether a sleep the user chose is subject to
+// the shutdown window too (default false): the timers exist to save a device
+// the user forgot, not to overrule one they put down on purpose.
+func (p PowerConfig) PowersOffAfterAnySleep() bool {
+	return p.PowerOffAnySleep != nil && *p.PowerOffAnySleep
+}
 
 // ScalingMode selects how a core frame is sized on the panel. The values are
 // the persisted strings in EffectsConfig.Scaling; "" is aspect-correct.
