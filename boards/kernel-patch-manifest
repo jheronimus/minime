@@ -56,14 +56,27 @@ suspend gating, `0033` pinctrl release LCD0 pads, `0034` ASoC sun4i codec suspen
 `0035` H616 CPU PLL notifier, `0036` H616 PLL output gating, `0037` H616 GPU PLL
 notifier, `0038` H616 480 MHz suspend OPP, `0039` sunxi_v2 AHUB.
 
-`0039` imports Rocknix `0203` (the out-of-tree sunxi_v2 SoC driver) verbatim.
-It was originally omitted as "disabled upstream", but `0023` enables the H616
-audio-hub DT nodes unconditionally, and without this driver nothing binds them:
+`0039` imports Rocknix `0203` (the out-of-tree sunxi_v2 SoC driver), which
+Rocknix itself ships as `.disabled` and therefore never compiles. It was
+originally omitted here for that reason, but `0023` enables the H616 audio-hub
+DT nodes unconditionally, and without this driver nothing binds them:
 `soc:ahub1_plat`, `soc:ahub1_mach_hdmi` and `5097000.ahub_dam_plat` stay
 unbound, no HDMI sound card registers, and `/proc/asound/cards` lists only the
 codec. HDMI then has no sink and the launcher falls back to the speakers.
-Re-enabling the driver is what makes HDMI audio work; the DT has been waiting
-for it since `0023`.
+
+Mainline cannot replace it: the H616 has no I2S node, no `CLK_I2S*` id in its
+CCU header, no I2S gate in `ccu-sun50i-h616.c`, and `sun4i-i2s` has no H616
+compatible. `dw-hdmi-i2s-audio` accepts I2S only, so SPDIF is not a route
+either. Audio on this SoC exists only behind the AHUB, which is why the vendor
+driver is the only option.
+
+The patch is not verbatim: it is ported against 7.3.8 with two fixups.
+`linux/of_gpio.h` is removed from `snd_sunxi_ahub.c` and `snd_sunxi_ahub_dam.c`
+(both include it without using any GPIO call), and the two
+`snd_soc_kcontrol_component()` uses in `snd_sunxi_ahub.c` become
+`snd_kcontrol_chip()`, which every in-tree codec uses. The remaining
+`of_get_named_gpio` user, `snd_sunxi_common.c`, is not in the Makefile and is
+included by nothing, so it never compiles and needed no port.
 
 ### H700 — omitted (Rocknix-specific or opt-in)
 
