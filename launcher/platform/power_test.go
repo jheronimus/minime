@@ -157,6 +157,61 @@ func TestLowBatterySequence(t *testing.T) {
 	}
 }
 
+// TestIdleTimers pins the Power page timers: the shorter of the two limits
+// fires first, and both count from the last input.
+func TestIdleTimers(t *testing.T) {
+	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	slept, poweredOff := 0, 0
+	p := NewPower(PowerDeps{
+		Settings:        settings,
+		FrozenPlayback:  func(fn func()) { slept++; fn() },
+		PowerOffRequest: func() { poweredOff++ },
+	})
+	defer p.Close()
+
+	// No timers stored: nothing arms, however stale the activity stamp.
+	p.lastActivity.Store(time.Now().Add(-time.Hour).UnixNano())
+	p.tickIdle()
+	if slept != 0 || poweredOff != 0 || p.idleAt.Load() != 0 {
+		t.Fatalf("idle without timers: slept=%d off=%d at=%d", slept, poweredOff, p.idleAt.Load())
+	}
+
+	set := func(sleep, shutdown int) {
+		t.Helper()
+		if err := settings.Update(func(s *Settings) {
+			s.Power = PowerConfig{AutoSleep: sleep, AutoShutdown: shutdown}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A sleep limit shorter than the shutdown limit sleeps first.
+	set(1, 5)
+	p.TouchActivity()
+	p.tickIdle()
+	if slept != 0 || poweredOff != 0 || p.idleAt.Load() == 0 {
+		t.Fatalf("recent input: slept=%d off=%d at=%d", slept, poweredOff, p.idleAt.Load())
+	}
+	p.lastActivity.Store(time.Now().Add(-2 * time.Minute).UnixNano())
+	p.tickIdle()
+	if slept != 1 || poweredOff != 0 {
+		t.Fatalf("past the sleep limit: slept=%d off=%d", slept, poweredOff)
+	}
+
+	// With sleep off, the shutdown limit is the one that fires, and it banks
+	// the session first.
+	set(0, 1)
+	p.lastActivity.Store(time.Now().Add(-2 * time.Minute).UnixNano())
+	p.tickIdle()
+	if poweredOff != 1 || slept != 1 {
+		t.Fatalf("past the shutdown limit: slept=%d off=%d", slept, poweredOff)
+	}
+	// Firing resets the clock so the next input re-arms it.
+	if stamp := p.lastActivity.Load(); stamp != 0 {
+		t.Fatalf("activity stamp survived the fire: %d", stamp)
+	}
+}
+
 func TestBrightnessClampAndPersist(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".minime", "config", "settings.json")
 	settings := NewSettingsStore(path)

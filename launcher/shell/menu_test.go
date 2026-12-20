@@ -60,7 +60,7 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
-	wantSystem := []string{"Wi-Fi", "Bluetooth", "Interface", "Check for updates", "Power off"}
+	wantSystem := []string{"Wi-Fi", "Bluetooth", "Power", "Interface", "Time", "Check for updates"}
 	if len(sysItems) != len(wantSystem) {
 		t.Fatalf("expected %d system rows, got %+v", len(wantSystem), sysItems)
 	}
@@ -97,11 +97,10 @@ func TestMenuContextSwitching(t *testing.T) {
 		t.Fatal("expected menu to close on Quit")
 	}
 
-	// Power off is a launcher entry: the in-game menu only leaves the game.
+	// Power is a launcher-only page: the in-game menu only leaves the game.
 	m.Open(false, "")
-	m.Cur().sel = 4
-	if act := m.Update(press(platform.DeviceIDJoypadA)); act != SignalPoweroff {
-		t.Fatalf("expected SignalPoweroff, got %v", act)
+	if act := selectRow(t, m, "Power"); act != signalNone || m.page != int(pagePower) {
+		t.Fatalf("expected the Power page, page=%v act=%v", m.page, act)
 	}
 }
 

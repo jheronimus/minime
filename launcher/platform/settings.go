@@ -25,6 +25,10 @@ type Settings struct {
 	Brightness       *int  `json:"brightness,omitempty"`
 	InterfaceSounds  *bool `json:"interface_sounds,omitempty"`
 
+	// Clock and Power are the launcher's Time and Power pages.
+	Clock ClockConfig `json:"clock,omitzero"`
+	Power PowerConfig `json:"power,omitzero"`
+
 	// CoreOptions maps core name → option key → value override applied to every
 	// game run with that core. Missing keys fall back to the core's default.
 	CoreOptions map[string]map[string]string `json:"core_options,omitempty"`
@@ -52,6 +56,28 @@ type LastGame struct {
 // SoundsEnabled reports whether interface haptic sounds are enabled (default true).
 func (s Settings) SoundsEnabled() bool {
 	return s.InterfaceSounds == nil || *s.InterfaceSounds
+}
+
+// ClockConfig holds the status-tray clock choices. A nil pointer means the
+// default: the clock is shown and reads 24-hour time.
+type ClockConfig struct {
+	Show   *bool `json:"show,omitempty"`    // nil = shown
+	Hour12 *bool `json:"hour_12,omitempty"` // nil = 24-hour
+	Zone   int   `json:"zone,omitempty"`    // hours east of UTC
+}
+
+// ShowTime reports whether the tray carries the clock.
+func (c ClockConfig) ShowTime() bool { return c.Show == nil || *c.Show }
+
+// TwelveHour reports whether the clock reads 12-hour time.
+func (c ClockConfig) TwelveHour() bool { return c.Hour12 != nil && *c.Hour12 }
+
+// PowerConfig holds the Power page's idle timers in minutes; 0 turns a timer off.
+// AutoSleep suspends the device, and AutoShutdown powers it off once that much
+// time passes without input.
+type PowerConfig struct {
+	AutoSleep    int `json:"auto_sleep,omitempty"`
+	AutoShutdown int `json:"auto_shutdown,omitempty"`
 }
 
 // ScalingMode selects how a core frame is sized on the panel. The values are

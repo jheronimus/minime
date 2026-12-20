@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
-
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +28,6 @@ const (
 	signalNone Signal = iota
 	SignalClose
 	SignalQuitGame
-	SignalPoweroff
 	// SignalDiscSwapped closes the menu after a tray change so the shell can
 	// show the swap notice over the resumed game.
 	SignalDiscSwapped
@@ -46,6 +45,8 @@ const (
 	pageEffects
 	pageScreenScraper
 	pageInterface
+	pageTime
+	pagePower
 	pageKeyTest
 	pageCount
 )
@@ -76,7 +77,7 @@ type menuPageDef struct {
 // in the navigation stack, so a page's id is also its stack index.
 var menus = [...]menuPageDef{
 	pageMain: {
-		title:  "System menu",
+		title:  "Settings",
 		update: (*Menu).updateMain,
 		items:  (*Menu).mainItems,
 		hints:  (*Menu).mainHints,
@@ -131,10 +132,22 @@ var menus = [...]menuPageDef{
 		items:  (*Menu).interfaceItems,
 		hints:  func(*Menu) []barItem { return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}} },
 	},
+	pageTime: {
+		title:  "Time",
+		update: (*Menu).updateTime,
+		items:  (*Menu).timeItems,
+		hints:  func(*Menu) []barItem { return []barItem{{Badge: "A", Text: "Change"}, {Badge: "B", Text: "Back"}} },
+	},
+	pagePower: {
+		title:  "Power",
+		update: (*Menu).updatePower,
+		items:  (*Menu).powerItems,
+		hints:  func(*Menu) []barItem { return []barItem{{Badge: "A", Text: "Change"}, {Badge: "B", Text: "Back"}} },
+	},
 	pageKeyTest: {
 		title: "Key tester",
-		back: func(_ *Menu, pressed uint32) bool {
-			return pressed&(1<<platform.DeviceIDJoypadStart) != 0 && pressed&(1<<platform.DeviceIDJoypadSelect) != 0
+		back: func(m *Menu, pressed uint32) bool {
+			return m.quitChordHeld(pressed)
 		},
 		items: func(*Menu) []row { return nil },
 		draw:  (*Menu).drawKeyTest,
@@ -149,13 +162,17 @@ type Menu struct {
 	wifi  platform.WiFiBackend
 	bt    platform.BluetoothBackend
 
-	// mask is the frame's button state, handed over by the shell's input
-	// arbiter in Update. The menu never derives it from the input service: the
-	// arbiter owns edge detection and the published masks.
-	mask uint32
-
 	// OnRestart restarts the device through the launcher's clean path.
 	OnRestart func()
+
+	// lit stamps each physical button the key tester has seen held, so a held
+	// keycap stays lit and a quick tap still shows.
+	lit map[uint32]time.Time
+
+	// held is the raw button state the key tester saw this frame. The quit
+	// chord reads it because the menu is only handed presses, and a chord
+	// pressed across two frames would otherwise never match.
+	held uint32
 
 	// run exposes the running session: core options, video effects, savestates
 	// and the disc tray. nopRun stands in while no game runs.
@@ -295,7 +312,7 @@ func (m *Menu) Open(inGame bool, title string) {
 	m.open = true
 	m.inGame = inGame
 	if title == "" {
-		title = "System menu"
+		title = "Settings"
 	}
 	m.ResetAll(int(pageMain))
 	m.pages[pageMain].title = title
@@ -382,7 +399,9 @@ func (m *Menu) persistSetting(update func(*platform.Settings)) {
 // pressed is this frame's edge-detected buttons from the shell's input arbiter.
 func (m *Menu) Update(pressed uint32) Signal {
 	m.dispatch.Drain()
-	m.mask = pressed
+	if m.open && m.page == int(pageKeyTest) {
+		m.trackKeys()
+	}
 	if !m.open {
 		return signalNone
 	}
@@ -449,9 +468,10 @@ func (m *Menu) mainItems() []row {
 	items := []row{
 		{name: "Wi-Fi", value: m.wifiValue(), open: func() Signal { m.openWiFi(); return signalNone }},
 		{name: "Bluetooth", value: m.bluetoothValue(), open: func() Signal { m.openBT(); return signalNone }},
+		{name: "Power", open: func() Signal { m.enterPage(pagePower); return signalNone }},
 		{name: "Interface", open: func() Signal { m.enterPage(pageInterface); return signalNone }},
+		{name: "Time", open: func() Signal { m.enterPage(pageTime); return signalNone }},
 		{name: "Check for updates", open: func() Signal { m.sfx.PlayEnter(); m.startUpdateCheck(); return signalNone }},
-		{name: "Power off", destructive: true, open: func() Signal { m.sfx.PlayBack(); m.Close(); return SignalPoweroff }},
 	}
 	return items
 }
@@ -1060,6 +1080,140 @@ func (m *Menu) interfaceItems() []row {
 
 func (m *Menu) updateInterface(pressed uint32) Signal {
 	return m.subpage(pressed, m.interfaceItems())
+}
+
+// --- Time page ---
+
+// clockText formats t for the status tray and the Time page: the stored UTC
+// offset shifts the clock the user reads, and the format picks 12- or
+// 24-hour time.
+func clockText(cfg platform.ClockConfig, t time.Time) string {
+	t = t.UTC().Add(time.Duration(cfg.Zone) * time.Hour)
+	if cfg.TwelveHour() {
+		return t.Format("3:04 PM")
+	}
+	return t.Format("15:04")
+}
+
+// utcOffsetLabel spells an hour offset the way the Time page shows it.
+func utcOffsetLabel(hours int) string {
+	if hours == 0 {
+		return "UTC"
+	}
+	return fmt.Sprintf("UTC%+d", hours)
+}
+
+// setClock persists one Time page preference.
+func (m *Menu) setClock(change func(*platform.ClockConfig)) {
+	m.persistSetting(func(cfg *platform.Settings) { change(&cfg.Clock) })
+	m.sfx.PlayNav()
+}
+
+// timeItems builds the Time page rows: the tray clock's visibility, its
+// format and the UTC offset it applies.
+func (m *Menu) timeItems() []row {
+	clock := platform.ClockConfig{}
+	if m.settings != nil {
+		clock = m.settings.Snapshot().Clock
+	}
+	show, twelve := "On", "24-hour"
+	if !clock.ShowTime() {
+		show = "Off"
+	}
+	if clock.TwelveHour() {
+		twelve = "12-hour"
+	}
+	toggleShow := func() {
+		next := !clock.ShowTime()
+		m.setClock(func(c *platform.ClockConfig) { c.Show = new(next) })
+	}
+	toggleFormat := func() {
+		next := !clock.TwelveHour()
+		m.setClock(func(c *platform.ClockConfig) { c.Hour12 = new(next) })
+	}
+	stepZone := func(dir int) {
+		zone := clock.Zone + dir
+		if zone < -12 || zone > 14 {
+			return
+		}
+		m.setClock(func(c *platform.ClockConfig) { c.Zone = zone })
+	}
+	return []row{
+		{name: "Show time", value: show,
+			open:  func() Signal { toggleShow(); return signalNone },
+			cycle: func(int) { toggleShow() }},
+		{name: "Format", value: twelve,
+			open:  func() Signal { toggleFormat(); return signalNone },
+			cycle: func(int) { toggleFormat() }},
+		{name: "Time zone", value: utcOffsetLabel(clock.Zone),
+			open:  func() Signal { stepZone(1); return signalNone },
+			cycle: stepZone},
+	}
+}
+
+func (m *Menu) updateTime(pressed uint32) Signal {
+	return m.subpage(pressed, m.timeItems())
+}
+
+// --- Power page ---
+
+// powerMinutes are the idle limits the Power page scrolls through. Zero is Off.
+var (
+	sleepMinutes    = []int{0, 1, 2, 5, 10, 15, 30}
+	shutdownMinutes = []int{0, 5, 10, 15, 30, 60, 120}
+)
+
+// minutesLabel spells an idle limit in minutes.
+func minutesLabel(minutes int) string {
+	if minutes == 0 {
+		return "Off"
+	}
+	return fmt.Sprintf("%d min", minutes)
+}
+
+// stepMinutes moves value one step through choices in dir, holding at the ends.
+func stepMinutes(choices []int, value, dir int) int {
+	i := slices.Index(choices, value)
+	if i < 0 {
+		i = 0
+	}
+	return choices[min(max(0, i+dir), len(choices)-1)]
+}
+
+// setPowerTimer stores one idle limit.
+func (m *Menu) setPowerTimer(change func(*platform.PowerConfig)) {
+	m.persistSetting(func(cfg *platform.Settings) { change(&cfg.Power) })
+	m.sfx.PlayNav()
+}
+
+// powerItems builds the Power page rows: the two idle timers. Power off and
+// restart are not here; the idle timers are the whole page.
+func (m *Menu) powerItems() []row {
+	power := platform.PowerConfig{}
+	if m.settings != nil {
+		power = m.settings.Snapshot().Power
+	}
+	idle := func(current int, choices []int, store func(*platform.PowerConfig, int)) row {
+		cycle := func(dir int) {
+			next := stepMinutes(choices, current, dir)
+			if next == current {
+				return
+			}
+			m.setPowerTimer(func(c *platform.PowerConfig) { store(c, next) })
+		}
+		return row{name: "", value: minutesLabel(current), cycle: cycle,
+			open: func() Signal { cycle(1); return signalNone }}
+	}
+	sleep := idle(power.AutoSleep, sleepMinutes, func(c *platform.PowerConfig, v int) { c.AutoSleep = v })
+	sleep.name = "Auto sleep"
+	shutdown := idle(power.AutoShutdown, shutdownMinutes, func(c *platform.PowerConfig, v int) { c.AutoShutdown = v })
+	shutdown.name = "Auto shutdown"
+
+	return []row{sleep, shutdown}
+}
+
+func (m *Menu) updatePower(pressed uint32) Signal {
+	return m.subpage(pressed, m.powerItems())
 }
 
 // --- ScreenScraper account page ---

@@ -39,6 +39,25 @@ type PowerDeps struct {
 	PowerOffRequest func()
 }
 
+// IdleTimers are the Power page's idle limits. Zero means that timer is off.
+type IdleTimers struct {
+	Sleep    time.Duration
+	Shutdown time.Duration
+}
+
+// idleLimit returns the first timer that can fire, and its limit. A shutdown
+// limit of zero means no idle timer is armed at all.
+func (t IdleTimers) idleLimit() (time.Duration, bool) {
+	switch {
+	case t.Shutdown <= 0:
+		return 0, false
+	case t.Sleep > 0 && t.Sleep < t.Shutdown:
+		return t.Sleep, true
+	default:
+		return t.Shutdown, true
+	}
+}
+
 // Power holds the power domain's entire mutable state and runs the battery
 // loop.
 type Power struct {
@@ -61,6 +80,13 @@ type Power struct {
 	// message or races the save. It is atomic because the loop writes it
 	// while Update and Draw read it.
 	lowBatteryAt atomic.Int64
+
+	// idleAt is the unix-nano deadline of the armed auto-sleep or auto-shutdown;
+	// 0 when no idle timer is armed. lastActivity is the unix-nano stamp of the
+	// most recent input. Both are atomic because the loop reads them while the
+	// shell stamps every input frame.
+	idleAt       atomic.Int64
+	lastActivity atomic.Int64
 }
 
 // NewPower probes the battery and backlight, restores the persisted brightness, and starts the battery loop.
@@ -164,6 +190,19 @@ func (p *Power) SetPanelOn(on bool) {
 		level = 0
 	}
 	_ = os.WriteFile(path, []byte(strconv.Itoa(level)+"\n"), 0644)
+}
+
+// IdleTimers returns the idle limits stored in the settings, or none when no
+// store is bound.
+func (p *Power) IdleTimers() IdleTimers {
+	if p.deps.Settings == nil {
+		return IdleTimers{}
+	}
+	cfg := p.deps.Settings.Snapshot().Power
+	return IdleTimers{
+		Sleep:    time.Duration(cfg.AutoSleep) * time.Minute,
+		Shutdown: time.Duration(cfg.AutoShutdown) * time.Minute,
+	}
 }
 
 // AdjustBrightness steps the display backlight by 10% and shows the brightness pill.
@@ -270,6 +309,57 @@ func (p *Power) probeBacklight() {
 			p.brightness = val
 			p.mu.Unlock()
 		}
+	}
+}
+
+// --- Idle timers ---
+
+// TouchActivity stamps one frame of input. The idle timer starts counting from
+// the last stamp, so the countdown restarts on any press, release or stick move.
+func (p *Power) TouchActivity() { p.lastActivity.Store(time.Now().UnixNano()) }
+
+// tickIdle arms the idle timer for the current settings and fires suspend or
+// power-off once the limit has passed without input. It runs from the battery
+// loop; its work is two clock reads on the common path.
+func (p *Power) tickIdle() {
+	timers := p.IdleTimers()
+	limit, armed := timers.idleLimit()
+	if !armed {
+		p.idleAt.Store(0)
+		return
+	}
+	if p.lastActivity.Load() == 0 {
+		p.TouchActivity()
+	}
+	deadline := p.lastActivity.Load() + int64(limit)
+	p.idleAt.Store(deadline)
+	if time.Now().UnixNano() < deadline {
+		return
+	}
+	// A zero stamp means the timer fired; the next input re-arms it after the
+	// device wakes or the power-off request has been raised.
+	p.idleAt.Store(0)
+	p.lastActivity.Store(0)
+
+	// The first limit to expire wins: a sleep shorter than the shutdown sleeps,
+	// otherwise the device powers off.
+	if timers.Sleep > 0 && limit < timers.Shutdown {
+		p.Suspend()
+		return
+	}
+	if p.deps.OnMain != nil {
+		p.deps.OnMain(func() {
+			subtitle := "Powering off..."
+			if p.deps.BankState != nil {
+				subtitle = p.deps.BankState()
+			}
+			if p.deps.Notify != nil {
+				p.deps.Notify(Notice{Title: "Idle", Subtitle: subtitle, Placement: PlacementTopCenter})
+			}
+		})
+	}
+	if p.deps.PowerOffRequest != nil {
+		p.deps.PowerOffRequest()
 	}
 }
 
@@ -415,6 +505,7 @@ func (p *Power) loop() {
 		case <-ticker.C:
 			p.probeBattery()
 			p.checkLowBattery()
+			p.tickIdle()
 		}
 	}
 }

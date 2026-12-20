@@ -96,12 +96,18 @@ var keyCapArrows = map[string]IconName{
 	"▶": IconArrowRight,
 }
 
+// keyCapWidth sizes one keycap for its label: a glyph or a single letter keeps
+// the minimum, a word grows to fit.
+func keyCapWidth(label string) int {
+	if _, ok := keyCapArrows[label]; ok {
+		return 38
+	}
+	return max(38, int(TextWidth(label, textTiny, weightSemiBold))+18)
+}
+
 // drawKeyCap draws one Key Tester keycap, filled in accent while pressed.
 func drawKeyCap(dst *ebiten.Image, r image.Rectangle, label string, pressed bool) {
-	w := 38
-	if _, ok := keyCapArrows[label]; !ok {
-		w = max(38, int(TextWidth(label, textTiny, weightSemiBold))+18)
-	}
+	w := keyCapWidth(label)
 	drawPill(dst, image.Rect(r.Min.X, r.Min.Y, r.Min.X+w, r.Max.Y), PillOptions{
 		Label:    label,
 		Icon:     keyCapArrows[label],

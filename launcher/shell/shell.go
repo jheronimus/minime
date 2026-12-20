@@ -580,7 +580,7 @@ func (s *Shell) toggleMenu() {
 		}
 		return
 	}
-	title := "System menu"
+	title := "Settings"
 	if s.session != nil {
 		s.session.Pause()
 		// The menu owns the paused state while it is open.
@@ -620,7 +620,15 @@ func (s *Shell) pollInput() uint32 {
 	s.input.Publish()
 	s.pollGlobalHotkeys()
 
-	pressed, _ := s.uiPoll.Poll(s.input.RawState(), s.repeatDirs())
+	raw := s.input.RawState()
+	// The idle timers only run while the device sits untouched in the launcher:
+	// any button restarts them, and a running game holds them off outright so a
+	// game left on a title screen never sleeps or powers the device off under
+	// the player.
+	if raw != 0 || s.session != nil {
+		s.power.TouchActivity()
+	}
+	pressed, _ := s.uiPoll.Poll(raw, s.repeatDirs())
 	if s.suppressUI {
 		// Drop this frame's buttons, including any edge still pending: the
 		// surface that acted on the press may not be the one still open.
@@ -812,8 +820,6 @@ func (s *Shell) Update() error {
 			})
 		case SignalQuitGame:
 			s.closeSession()
-		case SignalPoweroff:
-			s.requestPowerOff()
 		}
 		return nil
 	}
@@ -936,7 +942,11 @@ func (s *Shell) chromeStatus() StatusBar {
 		bar.Battery = bat.Percent
 		bar.Charging = bat.Charging
 	}
-	bar.Time = time.Now().Format("15:04")
+	if s.settings != nil {
+		if clock := s.settings.Snapshot().Clock; clock.ShowTime() {
+			bar.Time = clockText(clock, time.Now())
+		}
+	}
 	return bar
 }
 
