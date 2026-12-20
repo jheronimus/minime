@@ -1186,13 +1186,24 @@ func (m *Menu) setPowerTimer(change func(*platform.PowerConfig)) {
 	m.sfx.PlayNav()
 }
 
-// powerItems builds the Power page rows: the two idle timers. Power off and
-// restart are not here; the idle timers are the whole page.
-func (m *Menu) powerItems() []row {
-	power := platform.PowerConfig{}
-	if m.settings != nil {
-		power = m.settings.Snapshot().Power
+// toggleIgnoreHDMI flips whether the idle timers stand down on HDMI.
+func (m *Menu) toggleIgnoreHDMI() {
+	next := !m.powerConfig().IgnoreOnHDMI()
+	m.setPowerTimer(func(c *platform.PowerConfig) { c.IgnoreHDMI = new(next) })
+}
+
+// powerConfig returns the stored Power page settings, defaults included.
+func (m *Menu) powerConfig() platform.PowerConfig {
+	if m.settings == nil {
+		return platform.PowerConfig{}
 	}
+	return m.settings.Snapshot().Power
+}
+
+// powerItems builds the Power page rows: the two idle timers and the HDMI
+// exemption. Power off and restart are not here; the timers are the page.
+func (m *Menu) powerItems() []row {
+	power := m.powerConfig()
 	idle := func(current int, choices []int, store func(*platform.PowerConfig, int)) row {
 		cycle := func(dir int) {
 			next := stepMinutes(choices, current, dir)
@@ -1209,7 +1220,17 @@ func (m *Menu) powerItems() []row {
 	shutdown := idle(power.AutoShutdown, shutdownMinutes, func(c *platform.PowerConfig, v int) { c.AutoShutdown = v })
 	shutdown.name = "Auto shutdown"
 
-	return []row{sleep, shutdown}
+	ignoreHDMI := "On"
+	if !power.IgnoreOnHDMI() {
+		ignoreHDMI = "Off"
+	}
+	return []row{
+		sleep,
+		shutdown,
+		{name: "Ignore on HDMI", value: ignoreHDMI,
+			open:  func() Signal { m.toggleIgnoreHDMI(); return signalNone },
+			cycle: func(int) { m.toggleIgnoreHDMI() }},
+	}
 }
 
 func (m *Menu) updatePower(pressed uint32) Signal {

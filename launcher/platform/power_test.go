@@ -162,8 +162,10 @@ func TestLowBatterySequence(t *testing.T) {
 func TestIdleTimers(t *testing.T) {
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	slept, poweredOff := 0, 0
+	hdmi := false
 	p := NewPower(PowerDeps{
 		Settings:        settings,
+		HDMIActive:      func() bool { return hdmi },
 		FrozenPlayback:  func(fn func()) { slept++; fn() },
 		PowerOffRequest: func() { poweredOff++ },
 	})
@@ -209,6 +211,24 @@ func TestIdleTimers(t *testing.T) {
 	// Firing resets the clock so the next input re-arms it.
 	if stamp := p.lastActivity.Load(); stamp != 0 {
 		t.Fatalf("activity stamp survived the fire: %d", stamp)
+	}
+
+	// The HDMI exemption stands the timers down while a TV is attached, and
+	// only while the user wants it to.
+	p.TouchActivity()
+	hdmi = true
+	if _, armed := p.IdleTimers().idleLimit(); armed {
+		t.Fatal("idle timers must stand down on HDMI by default")
+	}
+	if err := settings.Update(func(s *Settings) { s.Power.IgnoreHDMI = new(false) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, armed := p.IdleTimers().idleLimit(); !armed {
+		t.Fatal("idle timers must run on HDMI when the exemption is off")
+	}
+	hdmi = false
+	if _, armed := p.IdleTimers().idleLimit(); !armed {
+		t.Fatal("idle timers must run off HDMI")
 	}
 }
 

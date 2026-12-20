@@ -74,11 +74,18 @@ func (c ClockConfig) TwelveHour() bool { return c.Hour12 != nil && *c.Hour12 }
 
 // PowerConfig holds the Power page's idle timers in minutes; 0 turns a timer off.
 // AutoSleep suspends the device, and AutoShutdown powers it off once that much
-// time passes without input.
+// time passes without input. IgnoreHDMI suppresses both while a TV is attached,
+// because nothing over HDMI can wake the handheld again; nil means the default,
+// which is to suppress them.
 type PowerConfig struct {
-	AutoSleep    int `json:"auto_sleep,omitempty"`
-	AutoShutdown int `json:"auto_shutdown,omitempty"`
+	AutoSleep    int   `json:"auto_sleep,omitempty"`
+	AutoShutdown int   `json:"auto_shutdown,omitempty"`
+	IgnoreHDMI   *bool `json:"ignore_on_hdmi,omitempty"`
 }
+
+// IgnoreOnHDMI reports whether the idle timers stand down while HDMI is active
+// (default true).
+func (p PowerConfig) IgnoreOnHDMI() bool { return p.IgnoreHDMI == nil || *p.IgnoreHDMI }
 
 // ScalingMode selects how a core frame is sized on the panel. The values are
 // the persisted strings in EffectsConfig.Scaling; "" is aspect-correct.

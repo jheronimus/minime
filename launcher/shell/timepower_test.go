@@ -106,9 +106,10 @@ func TestMenuPowerPage(t *testing.T) {
 		t.Fatalf("expected the Power page, page=%v act=%v", m.page, act)
 	}
 
-	// Both timers start off, and the page carries nothing else.
+	// Both timers start off, HDMI ignores them by default, and the page carries
+	// nothing else.
 	rows := m.powerItems()
-	want := []string{"Auto sleep", "Auto shutdown"}
+	want := []string{"Auto sleep", "Auto shutdown", "Ignore on HDMI"}
 	if len(rows) != len(want) {
 		t.Fatalf("power rows = %+v", rows)
 	}
@@ -119,6 +120,9 @@ func TestMenuPowerPage(t *testing.T) {
 	}
 	if rows[0].value != "Off" || rows[1].value != "Off" {
 		t.Fatalf("idle timers start at %q/%q", rows[0].value, rows[1].value)
+	}
+	if rows[2].value != "On" {
+		t.Fatalf("HDMI exemption starts at %q, want On", rows[2].value)
 	}
 
 	// ◀▶ steps an idle timer and stores it in minutes.
@@ -133,6 +137,17 @@ func TestMenuPowerPage(t *testing.T) {
 	}
 	if got := m.powerItems()[0].value; got != "2 min" {
 		t.Fatalf("auto sleep row = %q", got)
+	}
+
+	// The HDMI row flips and persists.
+	if act := selectRow(t, m, "Ignore on HDMI"); act != signalNone {
+		t.Fatalf("Ignore on HDMI acted with %v", act)
+	}
+	if settings.Snapshot().Power.IgnoreOnHDMI() {
+		t.Fatal("Ignore on HDMI did not turn off")
+	}
+	if got := m.powerItems()[2].value; got != "Off" {
+		t.Fatalf("Ignore on HDMI row = %q, want Off", got)
 	}
 
 	// Power off and restart are not on the page; the timers are the page.

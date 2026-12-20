@@ -199,6 +199,12 @@ func (p *Power) IdleTimers() IdleTimers {
 		return IdleTimers{}
 	}
 	cfg := p.deps.Settings.Snapshot().Power
+	// On a TV the timers are ignored by default. The handheld is across the
+	// room from the player, and nothing over HDMI wakes it or turns it back
+	// on: sleeping or powering off means getting up to press the button.
+	if cfg.IgnoreOnHDMI() && p.deps.HDMIActive != nil && p.deps.HDMIActive() {
+		return IdleTimers{}
+	}
 	return IdleTimers{
 		Sleep:    time.Duration(cfg.AutoSleep) * time.Minute,
 		Shutdown: time.Duration(cfg.AutoShutdown) * time.Minute,
