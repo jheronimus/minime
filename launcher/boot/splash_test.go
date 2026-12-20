@@ -7,6 +7,41 @@ import (
 	"github.com/jheronimus/minime/launcher/shell"
 )
 
+func TestPreferredSplashMode(t *testing.T) {
+	mode := func(w, h uint16, preferred bool) drmModeModeInfo {
+		m := drmModeModeInfo{hdisplay: w, vdisplay: h}
+		if preferred {
+			m.typ = drmModeTypePreferred
+		}
+		return m
+	}
+
+	// A TV advertises 4K as preferred; the splash must not take it.
+
+	tests := []struct {
+		name  string
+		modes []drmModeModeInfo
+		want  [2]uint16
+	}{
+		{"tv prefers 4k", []drmModeModeInfo{mode(3840, 2160, true), mode(1920, 1080, false), mode(1280, 720, false), mode(640, 480, false)}, [2]uint16{1280, 720}},
+		{"panel is already small", []drmModeModeInfo{mode(640, 480, true)}, [2]uint16{640, 480}},
+		// A preferred mode inside the cap wins over a larger unreferenced one.
+		{"preferred within cap", []drmModeModeInfo{mode(1920, 1080, false), mode(1280, 720, true)}, [2]uint16{1280, 720}},
+		// Nothing fits: take the preferred mode rather than go dark.
+		{"nothing fits", []drmModeModeInfo{mode(3840, 2160, false), mode(2560, 1440, true)}, [2]uint16{2560, 1440}},
+		// No flag at all and nothing fits: the first mode is the fallback.
+		{"no preferred flag", []drmModeModeInfo{mode(3840, 2160, false), mode(1920, 1080, false)}, [2]uint16{3840, 2160}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := preferredSplashMode(tt.modes)
+			if [2]uint16{got.hdisplay, got.vdisplay} != tt.want {
+				t.Fatalf("preferredSplashMode = %dx%d, want %dx%d", got.hdisplay, got.vdisplay, tt.want[0], tt.want[1])
+			}
+		})
+	}
+}
+
 func TestCPUFontMatchesEbitenSplashMetrics(t *testing.T) {
 	cpu, err := newCPUFont(shell.UIFontData(), 68, shell.WeightBold)
 	if err != nil {

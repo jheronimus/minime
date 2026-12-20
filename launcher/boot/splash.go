@@ -304,13 +304,7 @@ func openDRMDumbDisplay() (*drmDumbDisplay, error) {
 		runtime.KeepAlive(modes)
 
 		chosenConn = cid
-		chosenMode = modes[0]
-		for _, m := range modes {
-			if m.typ&drmModeTypePreferred != 0 {
-				chosenMode = m
-				break
-			}
-		}
+		chosenMode = preferredSplashMode(modes)
 		if conn.encoderID != 0 {
 			var enc drmModeGetEncoder
 			enc.encoderID = conn.encoderID
@@ -1501,14 +1495,11 @@ func RunFramebufferSplash(s *SplashState, stop <-chan struct{}) {
 	setConsoleGraphicsMode()
 
 	fonts := newCPUFonts(shell.UIFontData())
-	w, h := platform.DefaultWidth, platform.DefaultHeight
-	if fb.w > 0 && fb.w < w {
-		w = fb.w
-	}
-	if fb.h > 0 && fb.h < h {
-		h = fb.h
-	}
-	frame := image.NewRGBA(image.Rect(0, 0, w, h))
+	// Paint the whole console buffer. fbcon shows part of it when the buffer is
+	// taller than the visible mode (drm_fbdev_overalloc), and the scene centres
+	// itself, so a frame smaller than the buffer would land in a corner instead
+	// of the middle of the screen.
+	frame := image.NewRGBA(image.Rect(0, 0, fb.w, fb.h))
 
 	runSceneDisplay(fb, frame, stop, scenePainter(s, fonts, frame))
 }
@@ -1533,6 +1524,51 @@ func scenePainter(s *SplashState, fonts *cpuFonts, frame *image.RGBA) func() boo
 		}
 		return done
 	}
+}
+
+// splashMaxWidth and splashMaxHeight cap the modeline the pre-Ebiten splash
+// modesets. The splash is a few words and a dot on a flat background, so a 4K
+// mode buys it nothing while costing a 3840x2160 dumb buffer and a CPU blit per
+// frame. A TV advertises 4K as its preferred mode, so the cap picks the largest
+// mode that fits instead: 720p, the same output Ebiten is set up for, so the
+// handoff does not change the picture. Ebitengine chooses for itself after it.
+// largest mode that fits instead. Ebitengine chooses for itself after the
+// handoff.
+const (
+	splashMaxWidth  = platform.HDMIWidth
+	splashMaxHeight = platform.HDMIHeight
+)
+
+// preferredSplashMode picks the connector mode for the splash: the largest one
+// that fits the cap, preferring the advertised preferred mode when it fits.
+// Every mode is acceptable when none fits, so an unusual panel still lights up.
+func preferredSplashMode(modes []drmModeModeInfo) drmModeModeInfo {
+	fits := func(m drmModeModeInfo) bool {
+		return int(m.hdisplay) <= splashMaxWidth && int(m.vdisplay) <= splashMaxHeight
+	}
+	var best drmModeModeInfo
+	for _, m := range modes {
+		if !fits(m) {
+			continue
+		}
+		if m.typ&drmModeTypePreferred != 0 {
+			return m
+		}
+		// Compare in int: hdisplay and vdisplay are uint16, so a direct product
+		// wraps and 1280x720 (921600) would compare as 4096.
+		if best.hdisplay == 0 || int(m.hdisplay)*int(m.vdisplay) > int(best.hdisplay)*int(best.vdisplay) {
+			best = m
+		}
+	}
+	if best.hdisplay != 0 {
+		return best
+	}
+	for _, m := range modes {
+		if m.typ&drmModeTypePreferred != 0 {
+			return m
+		}
+	}
+	return modes[0]
 }
 
 // runPreEbitenSplash renders the boot or shutdown splash directly to a DRM

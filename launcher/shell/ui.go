@@ -470,10 +470,15 @@ func drawGrid(dst *ebiten.Image, r image.Rectangle, items []row, sel int) {
 	}
 }
 
-// gridBounds insets a view for the TV card grid: the key-hint band along the
-// bottom and an even margin around the cards.
+// gridTrayBand is the strip along the top edge the status tray occupies. The
+// tray is drawn in the same logical canvas as the cards, so a grid that starts
+// at the top edge runs underneath it.
+const gridTrayBand = 50
+
+// gridBounds insets a view for the TV card grid: the status tray along the top,
+// the key-hint band along the bottom and an even margin around the cards.
 func gridBounds(w, h int) image.Rectangle {
-	return image.Rect(0, 0, w, h-54).Inset(22)
+	return image.Rect(0, gridTrayBand, w, h-54).Inset(22)
 }
 
 // drawMedia paints artwork into r: the image cropped to fill, the logo
