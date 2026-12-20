@@ -1166,7 +1166,7 @@ func (ge *gameEdit) draw(dst *ebiten.Image, w, h int, thumb *game.ArtSlot) {
 	case geScreenPreview:
 		drawPanel(dst, image.Rect(0, 0, w, h))
 		drawMedia(dst, image.Rect((w-360)/2, (h-h*55/100)/2-10, (w-360)/2+360, (h-h*55/100)/2-10+h*55/100),
-			Media{Image: ge.previewBG, Logo: ge.previewLogo}, ge.chosen.Name, "", true)
+			Media{Image: ge.previewBG, Logo: ge.previewLogo}, ge.chosen.Name, "", true, logoTopCarousel)
 		drawRow(dst, image.Rect(24, h-96, w-24, h-56),
 			row{name: ge.chosen.Name, value: ge.chosen.Value()}, false, rowStyle{centered: true})
 	case geScreenDelete:

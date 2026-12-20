@@ -146,14 +146,17 @@ func (s *Sound) Release() {
 // on a producer that has stopped.
 func (s *Sound) Close() {
 	s.mu.Lock()
-	defer func() {
-		s.mu.Unlock()
-		s.signal()
-	}()
 	s.closed = true
+	s.mu.Unlock()
+	s.signal()
+
 	if s.player != nil {
-		// PauseAndStopReading waits for an in-flight read to finish, and the
-		// closed flag is what ends it.
+		// PauseAndStopReading waits for an in-flight Read to finish, and that
+		// Read takes s.mu to re-check the closed flag. Holding the lock across
+		// this call deadlocks the two: the reader waits for the mutex this
+		// goroutine owns, and this goroutine waits for the reader. The flag is
+		// set and signalled above so the parked Read wakes and returns io.EOF
+		// once the ring drains.
 		s.player.PauseAndStopReading()
 	}
 }

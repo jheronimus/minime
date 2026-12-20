@@ -992,7 +992,7 @@ func (m *Menu) drawSlotPreview(dst *ebiten.Image, content image.Rectangle, save 
 	}
 	// A slot with no thumbnail still occupies the card's box, so the preview
 	// keeps its geometry and the caption reads as the title.
-	drawMedia(dst, r, Media{Image: m.stateThumb(m.ssSlot)}, caption, "", true)
+	drawMedia(dst, r, Media{Image: m.stateThumb(m.ssSlot)}, caption, "", true, logoTopCarousel)
 	drawPageDots(dst, (r.Min.X+r.Max.X)/2, r.Max.Y+12, len(positions), idx)
 }
 

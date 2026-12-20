@@ -4,6 +4,7 @@ package platform
 
 import (
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/jheronimus/minime/launcher/util"
 )
 
 // --- Display domain ---
@@ -48,34 +48,56 @@ type Video struct {
 	stopCh    chan struct{}
 	closeOnce sync.Once
 
-	// canvas is the 640x480 logical surface the UI is composed into before it
-	// is scaled to a TV output. Launcher-only: it lives here because the
-	// display domain owns every output decision, including this one.
+	// canvas is the logical surface the UI is composed into before it is scaled
+	// to a TV output. Launcher-only: it lives here because the display domain
+	// owns every output decision, including this one.
 	canvas *ebiten.Image
 }
 
 // UIPresent composes the launcher UI and puts it on screen for the current
 // output. On the handheld the UI draws straight to the screen at its native
-// size; on a TV it is composed into a fixed logical canvas and scaled up, so
-// the launcher keeps its proportions while a running game stays at the core's
-// resolution behind the overlay layers.
+// size; on a TV it is composed into a logical canvas shaped like the output and
+// scaled up uniformly, so the launcher fills the frame whatever the display's
+// aspect is and a running game stays at the core's resolution behind the
+// overlay layers.
 func (v *Video) UIPresent(screen *ebiten.Image, draw func(*ebiten.Image)) {
 	if !v.HDMI() {
 		draw(screen)
 		return
 	}
-	if v.canvas == nil {
-		v.canvas = ebiten.NewImage(DefaultWidth, DefaultHeight)
+	out := screen.Bounds()
+	cw, ch := canvasSize(out)
+	if v.canvas == nil || v.canvas.Bounds().Dx() != cw || v.canvas.Bounds().Dy() != ch {
+		if v.canvas != nil {
+			v.canvas.Deallocate()
+		}
+		v.canvas = ebiten.NewImage(cw, ch)
 	}
 	v.canvas.Clear()
 	draw(v.canvas)
 
-	scale, ox, oy := util.FitRect(DefaultWidth, DefaultHeight,
-		screen.Bounds().Dx(), screen.Bounds().Dy(), util.FitContain)
+	scale := float64(out.Dy()) / float64(ch)
 	opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
 	opts.GeoM.Scale(scale, scale)
-	opts.GeoM.Translate(float64(ox), float64(oy))
 	screen.DrawImage(v.canvas, opts)
+}
+
+// canvasSize is the logical surface the launcher UI is composed into for a TV
+// output: DefaultHeight tall, with the output's aspect ratio. Matching the
+// output means the scale is uniform with no bars around it, and the layout sees
+// the shape the display actually has, so a 3:2 or 16:9 panel needs no special
+// case. The width rounds up so the canvas' linear-scaled edge cannot fall a
+// fraction of a pixel short and leave the previous frame showing through.
+func canvasSize(out image.Rectangle) (int, int) {
+	if out.Dx() <= 0 || out.Dy() <= 0 {
+		return DefaultWidth, DefaultHeight
+	}
+	h := DefaultHeight
+	w := (out.Dx()*h + out.Dy() - 1) / out.Dy()
+	if w < 1 {
+		return DefaultWidth, DefaultHeight
+	}
+	return w, h
 }
 
 // NewVideo probes the panel mode and HDMI presence, applies the boot-time DPMS and window layout, and starts the HDMI poll loop.
@@ -284,11 +306,14 @@ func PrepareDisplayOutput() {
 // Default window size used when the display cannot be probed and no game
 // session overrides the layout.
 const (
+	// DefaultWidth/DefaultHeight is the handheld panel the launcher assumes
+	// when the display cannot be probed.
 	DefaultWidth  = 640
 	DefaultHeight = 480
-	// HDMIWidth/HDMIHeight is the TV output mode. The launcher still draws
-	// its logical UI at DefaultWidth×DefaultHeight and scales it to fill this
-	// frame, while gameplay keeps the core's own resolution.
+	// HDMIWidth/HDMIHeight is the TV output the launcher asks for. The logical
+	// UI canvas is shaped like whatever the output turns out to be (see
+	// canvasSize), so these only set the window request and the splash cap, while
+	// gameplay keeps the core's own resolution.
 	HDMIWidth  = 1280
 	HDMIHeight = 720
 )

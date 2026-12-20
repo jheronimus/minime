@@ -403,7 +403,7 @@ func (l *Page) drawCard(dst *ebiten.Image) {
 	drawPanel(dst, image.Rect(x, y, x+panelW, y+panelH))
 
 	// Header: art, title, subtitle and the rule under them.
-	drawMedia(dst, image.Rect(x+20, y+16, x+20+artSize, y+16+artSize), l.media, l.title, "", false)
+	drawMedia(dst, image.Rect(x+20, y+16, x+20+artSize, y+16+artSize), l.media, l.title, "", false, logoTopCarousel)
 	tx := x + 88
 	ty := y + 16
 	for _, line := range titleLines {
@@ -451,7 +451,7 @@ func drawCarousel(dst *ebiten.Image, r image.Rectangle, items []row, glide float
 			continue
 		}
 		x := cx + int((float64(i)-glide)*float64(unit))
-		drawMedia(dst, image.Rect(x, cardY, x+cardW, cardY+cardH), items[i].media, items[i].name, "", i == sel)
+		drawMedia(dst, image.Rect(x, cardY, x+cardW, cardY+cardH), items[i].media, items[i].name, "", i == sel, logoTopCarousel)
 	}
 }
 
@@ -466,7 +466,7 @@ func drawGrid(dst *ebiten.Image, r image.Rectangle, items []row, sel int) {
 		x := r.Min.X + (j%gridColumns)*cellW
 		y := r.Min.Y + (j/gridColumns)*cellH
 		cell := image.Rect(x+7, y+7, x+cellW-7, y+cellH-7)
-		drawMedia(dst, cell, items[i].media, items[i].name, "", i == sel)
+		drawMedia(dst, cell, items[i].media, items[i].name, "", i == sel, logoTopGrid)
 	}
 }
 
@@ -481,10 +481,19 @@ func gridBounds(w, h int) image.Rectangle {
 	return image.Rect(0, gridTrayBand, w, h-54).Inset(22)
 }
 
+// logoTop is where a card's wheel logo starts, as a percentage of card height.
+// The handheld carousel shows a tall card where the art matters most, so the
+// wheel takes the lower part; the TV grid sizes its cells by columns and rows,
+// so the default leaves the wheel too small to read across a room.
+const (
+	logoTopCarousel = 55
+	logoTopGrid     = 22
+)
+
 // drawMedia paints artwork into r: the image cropped to fill, the logo
 // centered over it, and the caption pill along the bottom. With no art it
 // paints a titled card, so an unscraped library still reads as a library.
-func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption string, focused bool) {
+func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption string, focused bool, logoTop int) {
 	if r.Dx() <= 0 || r.Dy() <= 0 {
 		return
 	}
@@ -506,7 +515,7 @@ func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption str
 		drawArtwork(dst, m.Image, r, util.FitCover, ebiten.FilterLinear, radius, m.Logo == nil)
 	}
 	if m.Logo != nil {
-		box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*55/100, r.Max.X-16, r.Max.Y-16)
+		box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*logoTop/100, r.Max.X-16, r.Max.Y-16)
 		b := m.Logo.Bounds()
 		scale, ox, oy := util.FitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), util.FitContain)
 		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
