@@ -1,10 +1,11 @@
-// frame profiling: opt-in per-stage timing for the emulation frame, so the
+// profile.go holds opt-in per-stage timing for the emulation frame, so the
 // split between the core's own work and the frontend's readback is measured
 // rather than inferred.
 //
 // Everything is inert unless MINIME_PROFILE is set. The stages are recorded
 // from the emulation goroutine and the report is emitted there too, so no
 // locking is needed; the app goroutine never touches this.
+
 package game
 
 import (

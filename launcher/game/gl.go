@@ -11,6 +11,7 @@
 // on different goroutines, and an EGL context can only be current on one
 // thread at a time, so the session releases it after load and re-acquires it
 // on the emulation goroutine.
+
 package game
 
 import (

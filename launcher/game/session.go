@@ -1,3 +1,7 @@
+// Package game runs libretro cores and owns the per-card game library. It has
+// two entry points, one for each half: NewGameSession loads a core and ROM and
+// drives them (session.go), and the Library/Game pair in library.go is the
+// on-card metadata every other screen reads from.
 package game
 
 import (

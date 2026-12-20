@@ -1,4 +1,5 @@
-// Libretro purego bindings, adapted from Ludo.
+// libretro.go holds the libretro ABI as purego bindings, adapted from Ludo.
+
 package game
 
 import (

@@ -29,7 +29,7 @@ type Settings struct {
 	// game run with that core. Missing keys fall back to the core's default.
 	CoreOptions map[string]map[string]string `json:"core_options,omitempty"`
 
-	// VideoEffects holds the Effects page preferences (effects.go).
+	// VideoEffects holds the Effects page preferences.
 	VideoEffects EffectsConfig `json:"video_effects,omitzero"`
 
 	// ScreenScraper account used by the background art scraper. A nil pointer
@@ -52,6 +52,35 @@ type LastGame struct {
 // SoundsEnabled reports whether interface haptic sounds are enabled (default true).
 func (s Settings) SoundsEnabled() bool {
 	return s.InterfaceSounds == nil || *s.InterfaceSounds
+}
+
+// ScalingMode selects how a core frame is sized on the panel. The values are
+// the persisted strings in EffectsConfig.Scaling; "" is aspect-correct.
+type ScalingMode string
+
+const (
+	ScalingAspect  ScalingMode = ""
+	ScalingNative  ScalingMode = "native"
+	ScalingStretch ScalingMode = "stretch"
+)
+
+// ScreenEffect overlays a simulated LCD grid or CRT scanlines. The values are
+// the persisted strings in EffectsConfig.Effect; "" is off.
+type ScreenEffect string
+
+const (
+	EffectNone      ScreenEffect = ""
+	EffectGrid      ScreenEffect = "grid"
+	EffectScanlines ScreenEffect = "scanlines"
+)
+
+// EffectsConfig is the persisted Effects page state.
+type EffectsConfig struct {
+	Scaling ScalingMode  `json:"scaling,omitempty"` // "" aspect, "native", "stretch"
+	Scale   int          `json:"scale,omitempty"`   // 0 = auto, else forced integer factor
+	Effect  ScreenEffect `json:"effect,omitempty"`  // "", "grid", "scanlines"
+	Filter  string       `json:"filter,omitempty"`  // "" sharp, "soft", "smooth", "crisp"
+	Bezel   *bool        `json:"bezel,omitempty"`   // nil = off
 }
 
 // SettingsStore loads and atomically persists Settings to disk.
