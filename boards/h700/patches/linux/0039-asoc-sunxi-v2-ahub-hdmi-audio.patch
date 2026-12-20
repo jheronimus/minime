@@ -2935,7 +2935,7 @@ index 0000000..ee26c29
 +
 diff --git a/sound/soc/sunxi_v2/snd_sunxi_mach.c b/sound/soc/sunxi_v2/snd_sunxi_mach.c
 new file mode 100644
-index 0000000..74d276a
+index 0000000..d4c84d5
 --- /dev/null
 +++ b/sound/soc/sunxi_v2/snd_sunxi_mach.c
 @@ -0,0 +1,479 @@
@@ -3149,7 +3149,7 @@ index 0000000..74d276a
 +{
 +	int i;
 +	struct snd_soc_card *card = rtd->card;
-+	struct snd_soc_dapm_context *dapm = &card->dapm;
++	struct snd_soc_dapm_context *dapm = card->dapm;
 +
 +	const struct snd_kcontrol_new *controls = card->controls;
 +
