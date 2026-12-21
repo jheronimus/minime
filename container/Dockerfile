@@ -89,6 +89,9 @@ RUN apk add --no-cache --no-progress \
 		sdl2_ttf-dev \
 		xz-dev \
 		zlib-dev \
+		# libFLAC headers: libchdr's cd/flac codec builds against the system
+		# library rather than a vendored decoder.
+		flac-dev \
 		zstd-dev \
 		lz4-dev \
 		openssl-dev \

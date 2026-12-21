@@ -103,6 +103,10 @@ libdrm
 # --- Media / runtime support ----------------------------------------------
 libpng
 zlib
+# libflac: the YabaSanshiro core's libchdr links libFLAC.so.14 for the
+# cd/flac CHD codec. It only arrives transitively through libsndfile
+# today, so name it rather than depend on another package's closure.
+libflac
 # libstdc++: C++ runtime for cores that need it.
 libstdc++
 
