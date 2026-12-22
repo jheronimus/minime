@@ -1,0 +1,106 @@
+From 2878fed555ff556f6bb8af7ad7759c8fb283cfe6 Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:26:58 +0300
+Subject: [PATCH 5/5] fix remaining compile issues: GLES 3.1 header on the
+ libretro path, YuiMsg/YuiGetFB declarations, YabNanosleep, non-zero error
+ buffer element size
+
+---
+ yabause/src/error.c        |  2 +-
+ yabause/src/thr-rthreads.c | 17 +++++++++++++++++
+ yabause/src/ygl.h          | 13 +++++++++++++
+ yabause/src/yui.h          |  6 ++++++
+ 4 files changed, 37 insertions(+), 1 deletion(-)
+
+diff --git a/yabause/src/error.c b/yabause/src/error.c
+index d8166639..16eb5c35 100644
+--- a/yabause/src/error.c
++++ b/yabause/src/error.c
+@@ -132,7 +132,7 @@ void YabErrorMsg(const char* format, ...) {
+   va_start(l, format);
+   n = vsnprintf(NULL, 0, format, l);
+   va_end(l);
+-  buffer = calloc(n + 1,0);
++  buffer = calloc(n + 1, 1);
+   if (buffer != NULL) {
+     va_start(l, format);
+     vsprintf(buffer, format, l);
+diff --git a/yabause/src/thr-rthreads.c b/yabause/src/thr-rthreads.c
+index 76ffbeb4..ab728536 100644
+--- a/yabause/src/thr-rthreads.c
++++ b/yabause/src/thr-rthreads.c
+@@ -20,6 +20,7 @@
+ 
+ #ifndef _WIN32
+ #include <sched.h>
++#include <time.h>
+ #include <unistd.h>
+ #include <sys/syscall.h>
+ #include <errno.h>
+@@ -189,6 +190,22 @@ void YabThreadUSleep( unsigned int stime )
+ #endif
+ }
+ 
++/* vdp2.cpp calls this to pace its vsync wait. thr-linux.cpp and the Windows
++   backend define it, but this backend did not, so a build selecting
++   rthreads (the libretro default) failed to link. Callers pass microseconds
++   derived from YabauseGetTicks, which is gettimeofday-based here; that is
++   why the argument is multiplied to nanoseconds rather than used directly,
++   despite the parameter's name. */
++int YabNanosleep(u64 ns)
++{
++	struct timespec ts;
++	ts.tv_sec = (time_t)(ns / 1000000);
++	ts.tv_nsec = (long)((ns % 1000000) * 1000);
++	while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
++		;
++	return 0;
++}
++
+ int YabThreadGetFastestCpuIndex(){
+   return 0;
+ }
+diff --git a/yabause/src/ygl.h b/yabause/src/ygl.h
+index 89d37a11..9d12f521 100644
+--- a/yabause/src/ygl.h
++++ b/yabause/src/ygl.h
+@@ -46,6 +46,19 @@ extern "C" {
+ #if defined(HAVE_LIBGL) || defined(__ANDROID__) || defined(IOS) || defined(NX)
+ 
+ #if defined(__LIBRETRO__) && !defined(_USEGLEW_)
++    // glsym.h only declares function pointers; it includes no GL header of
++    // its own. glsm.h pulls rglgen_headers.h, which under HAVE_OPENGLES3
++    // includes <GLES3/gl3.h> -- GLES 3.0. The compute and barrier constants
++    // below (GL_MAX_COMPUTE_*, GL_ALL_BARRIER_BITS) are 3.1 additions, so
++    // nothing defined them and ygl_texture.cpp failed to compile.
++    //
++    // The 3.1 header is a superset that includes gl3.h itself, so taking it
++    // first gives glsym's typedefs real GL types on the same declarations.
++    // Guarded because glsym is also used for desktop GL, where gl31.h does
++    // not exist.
++    #if defined(HAVE_OPENGLES3)
++    #include <GLES3/gl31.h>
++    #endif
+     #include <glsym/glsym.h>
+     #include <glsm/glsm.h>
+ #elif defined(__ANDROID__)
+diff --git a/yabause/src/yui.h b/yabause/src/yui.h
+index 3d89fcc2..b9061c8b 100644
+--- a/yabause/src/yui.h
++++ b/yabause/src/yui.h
+@@ -249,6 +249,12 @@ int YuiRevokeOGLOnThisThread();
+ */
+ 
+ const char * YuiGetShaderCachePath();
++/* Neither is part of the desktop frontend contract, but the core calls them
++   from ygles.c and yglshaderes.c. The libretro glue implements both, and
++   without a prototype YuiMsg -- variadic -- is an implicit declaration,
++   which is undefined behaviour rather than a link error. */
++void YuiMsg(const char *format, ...);
++int YuiGetFB(void);
+ 
+ #if defined (__cplusplus)
+ }
+-- 
+2.54.0 (Apple Git-157)
+

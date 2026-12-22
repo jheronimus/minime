@@ -70,6 +70,7 @@ var systemScreenscraperIDs = map[string]int{
 	"sfc":    4,   // Super Nintendo
 	"sgfx":   105, // PC Engine SuperGrafx
 	"sms":    2,   // Master System
+	"ss":     22,  // Sega Saturn
 	"ws":     45,  // WonderSwan
 }
 

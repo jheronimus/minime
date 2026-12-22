@@ -786,6 +786,7 @@ var systemCoreChoices = map[string][]string{
 	"sfc":    {"snes9x_libretro", "snes9x2010_libretro"},
 	"sgfx":   {"mednafen_supergrafx_libretro"},
 	"sms":    {"picodrive_libretro", "genesis_plus_gx_libretro"},
+	"ss":     {"yabasanshiro_libretro"},
 	"ws":     {"mednafen_wswan_libretro"},
 }
 
@@ -806,6 +807,7 @@ var coreNames = map[string]string{
 	"snes9x":          "Snes9x",
 	"snes9x2010":      "Snes9x 2010",
 	"vba_next":        "VBA Next",
+	"yabasanshiro":    "YabaSanshiro",
 }
 
 var ValidROMExts = map[string]bool{

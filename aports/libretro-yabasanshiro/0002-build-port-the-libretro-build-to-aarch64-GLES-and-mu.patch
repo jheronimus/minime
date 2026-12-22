@@ -1,0 +1,357 @@
+From 310bcd4a667f2109b099f06661f4ec1ef6bbef8e Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:26:55 +0300
+Subject: [PATCH 2/5] build: port the libretro build to aarch64, GLES and musl
+
+build.sh is the single definition of the flags (platform=arm64 selects
+the AArch64 dynarec, FORCE_GLES and ARCH_IS_LINUX); CORE_EXTRA_FLAGS is
+the append-only seam so callers stop clobbering INCFLAGS and the HAVE_*
+defines. Makefile fixes: real .cpp source names, the arm64 GLES target,
+libchdr/libFLAC/LZMA codec sources, C++ for scsp/vdp1/vdp2/thr-linux,
+remaining link inputs, PlayRecorder and ra stubs, and m68kmusashi
+without musashi's uint macro.
+---
+ build.sh                                 | 52 ++++++++++++++
+ yabause/src/libretro/Makefile            | 18 ++++-
+ yabause/src/libretro/Makefile.common     | 91 ++++++++++++++++++++++--
+ yabause/src/libretro/playrecorder_stub.c | 31 ++++++++
+ yabause/src/libretro/ra_stub.c           | 38 ++++++++++
+ 5 files changed, 221 insertions(+), 9 deletions(-)
+ create mode 100755 build.sh
+ create mode 100644 yabause/src/libretro/playrecorder_stub.c
+ create mode 100644 yabause/src/libretro/ra_stub.c
+
+diff --git a/build.sh b/build.sh
+new file mode 100755
+index 00000000..946c4897
+--- /dev/null
++++ b/build.sh
+@@ -0,0 +1,52 @@
++#!/bin/sh
++# build.sh: build the libretro core from this tree.
++#
++# This is the single definition of the build flags. The eventual
++# aports/libretro-yabasanshiro/APKBUILD takes its build() from here, so keep
++# the logic in one place rather than re-deriving flags in CI.
++#
++# The Makefile builds in place: objects land next to the sources and musashi's
++# m68kops.{c,h} are generated into SOURCE_DIR/musashi. Run this in a scratch
++# checkout, not a tree you want to keep clean.
++#
++# Requirements: gcc, g++, make, zlib-dev. platform=arm64 already selects the
++# AArch64 dynarec, FORCE_GLES and ARCH_IS_LINUX; the shared object links
++# against nothing (see link.T), so GLES symbols resolve when the frontend
++# dlopens it.
++
++set -eu
++
++root=$(cd "$(dirname "$0")" && pwd)
++libretro="$root/yabause/src/libretro"
++
++jobs=${JOBS:-$(nproc 2>/dev/null || echo 4)}
++
++# platform=arm64 carries the whole AArch64 configuration:
++#
++#   ARCH_IS_LINUX=1     enables scsp.cpp's Linux audio-sync path, which is
++#                       only reachable because of this tree's clock_gettime fix
++#   FORCE_GLES=1        adds -D_OGLES3_ -DHAVE_OPENGLES -DHAVE_OPENGLES3 and
++#                       -lGLESv2, making libretro.c's GLES branch the one
++#                       that gets compiled
++#   USE_AARCH64_DRC=1   builds sh2_dynarec_devmiyax/dynalib_arm64.s
++#   DYNAREC_DEVMIYAX=1  the SH-2 dynarec, where most of the speed comes from
++#
++# HAVE_CHD=1 is the Makefile default and pulls libchdr in; cdbase.c includes
++# chd.h unconditionally, so the tree does not link without it.
++#
++# Never pass CFLAGS= or CXXFLAGS= here. A command-line assignment overrides the
++# Makefile's own `+=`, silently dropping INCFLAGS, -std, -D__LIBRETRO__ and the
++# HAVE_* defines, which fails on the first #include of a vendored header.
++# CORE_EXTRA_FLAGS is the append-only seam; the Makefile carries it into both
++# CFLAGS and CXXFLAGS. The core's older C needs the relaxed warning handling
++# under modern GCC, but the optimisation level is the Makefile's own -O3.
++echo "==> building platform=arm64"
++make -C "$libretro" \
++	platform=arm64 \
++	-j"$jobs" \
++	CORE_EXTRA_FLAGS="-fno-strict-aliasing -Wno-implicit-function-declaration -Wno-incompatible-pointer-types -Wno-int-conversion"
++
++so="$libretro/yabasanshiro_libretro.so"
++[ -f "$so" ] || { echo "build.sh: $so was not produced" >&2; exit 1; }
++
++echo "==> $so"
+diff --git a/yabause/src/libretro/Makefile b/yabause/src/libretro/Makefile
+index 0b6bee38..1e1a10f0 100644
+--- a/yabause/src/libretro/Makefile
++++ b/yabause/src/libretro/Makefile
+@@ -1,4 +1,9 @@
+ DEBUG = 0
++HAVE_CHD = 1
++# Makefile.common is included partway down and defines per-file rules;
++# without this the first of those would become the default goal and a bare
++# `make` would build one object instead of the shared library.
++.DEFAULT_GOAL := all
+ DEBUG_ASAN = 0
+ DEBUG_UBSAN = 0
+ DEBUG_TSAN = 0
+@@ -96,10 +101,11 @@ else ifeq ($(platform), arm64)
+ 	TARGET := $(TARGET_NAME)_libretro.so
+ 	fpic := -fPIC
+ 	SHARED := -shared -Wl,--no-undefined -Wl,--version-script=link.T
+-	LDFLAGS += -lpthread -lGL
++	LDFLAGS += -lpthread
+ 	FLAGS +=  -DAARCH64
+ 	ARCH_IS_LINUX = 1
+ 	HAVE_SSE = 0
++	FORCE_GLES = 1
+ 	USE_AARCH64_DRC = 1
+ 	DYNAREC_DEVMIYAX = 1
+ 	ALLOW_POLYGON_MODE = 0
+@@ -369,6 +375,12 @@ endif
+ 
+ ifeq ($(ARCH_IS_LINUX), 1)
+ 	FLAGS += -DARCH_IS_LINUX=1
++	# cdbase.c calls stricmp, which musl does not provide. cdbase.c
++	# already maps it to strcasecmp, but only under HAVE_STRCASECMP,
++	# and nothing ever defined that. Leaving it undefined compiles the
++	# call as an implicit declaration returning int and then fails to
++	# link, because libc has no stricmp symbol.
++	FLAGS += -DHAVE_STRCASECMP
+ endif
+ 
+ ifeq ($(ARCH_IS_MACOSX), 1)
+@@ -401,10 +413,10 @@ INCFLAGS := $(foreach dir,$(INCLUDE_DIRS),-I$(dir))
+ WARNINGS :=
+ FLAGS += $(INCFLAGS) -D__LIBRETRO__ $(ENDIANNESS_DEFINES) $(WARNINGS) \
+ 	-DNO_CLI -DHAVE_BUILTIN_BSWAP16=1 -DHAVE_BUILTIN_BSWAP32=1 -DHAVE_C99_VARIADIC_MACROS=1 \
+-	-DHAVE_FLOORF=1 -DHAVE_GETTIMEOFDAY=1 -DHAVE_STDINT_H=1 -DHAVE_SYS_TIME_H=1 -DIMPROVED_SAVESTATES \
++	-DHAVE_FLOORF=1 -DHAVE_GETTIMEOFDAY=1 -DHAVE_STDINT_H=1 -DHAVE_SYS_TIME_H=1 -DIMPROVED_SAVESTATES -DCACHE_ENABLE=1 \
+ 	-DHAVE_LIBGL -DVERSION=\"2.5.1\"
+ 
+-CXXFLAGS += $(FLAGS) -std=gnu++11
++CXXFLAGS += $(FLAGS) -std=gnu++17
+ CFLAGS += $(FLAGS) -std=gnu99
+ 
+ all: $(TARGET)
+diff --git a/yabause/src/libretro/Makefile.common b/yabause/src/libretro/Makefile.common
+index 0cf4adab..8d600cdf 100644
+--- a/yabause/src/libretro/Makefile.common
++++ b/yabause/src/libretro/Makefile.common
+@@ -27,7 +27,6 @@ SOURCES_C := $(SOURCE_DIR)/osdcore.c \
+ 	$(SOURCE_DIR)/profile.c \
+ 	$(SOURCE_DIR)/scspdsp.c \
+ 	$(SOURCE_DIR)/scu.c \
+-	$(SOURCE_DIR)/scsp.c \
+ 	$(SOURCE_DIR)/sh2cache.c \
+ 	$(SOURCE_DIR)/sh2core.c \
+ 	$(SOURCE_DIR)/sh2d.c \
+@@ -43,8 +42,6 @@ SOURCES_C := $(SOURCE_DIR)/osdcore.c \
+ 	$(SOURCE_DIR)/crt/crt_layout.c \
+ 	$(SOURCE_DIR)/yglshaderes.c \
+ 	$(SOURCE_DIR)/snddummy.c \
+-	$(SOURCE_DIR)/vdp1.c \
+-	$(SOURCE_DIR)/vdp2.c \
+ 	$(SOURCE_DIR)/vidshared.c \
+ 	$(SOURCE_DIR)/vidsoft.c \
+ 	$(SOURCE_DIR)/titan/titan.c \
+@@ -56,6 +53,9 @@ SOURCES_C := $(SOURCE_DIR)/osdcore.c \
+ 	$(LIBRETRO_COMM_DIR)/file/file_path.c \
+ 	$(LIBRETRO_COMM_DIR)/compat/compat_strcasestr.c \
+ 	$(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c \
++	$(LIBRETRO_COMM_DIR)/streams/file_stream.c \
++	$(CORE_DIR)/ra_stub.c \
++	$(CORE_DIR)/playrecorder_stub.c \
+ 	$(CORE_DIR)/libretro.c
+ 
+ ifeq ($(FORCE_GLEW), 1)
+@@ -72,7 +72,15 @@ else
+ 	endif
+ endif
+ 
+-SOURCES_CXX := $(SOURCE_DIR)/Counter.cpp \
++# These were .c sources once; upstream renamed them to .cpp but left them
++# in the C list. OBJECTS_C derives objects by rewriting the .c suffix, so a
++# .cpp path there produced no object and was passed to the linker as a
++# source file -- recompiled with none of these flags, which is why vdp2.cpp
++# then failed on VIDCORE_OGL (no -DHAVE_LIBGL, no -D_OGLES3_).
++SOURCES_CXX := $(SOURCE_DIR)/scsp.cpp \
++	$(SOURCE_DIR)/vdp1.cpp \
++	$(SOURCE_DIR)/vdp2.cpp \
++	$(SOURCE_DIR)/Counter.cpp \
+ 	$(SOURCE_DIR)/ygl_texture.cpp \
+ 	$(SOURCE_DIR)/sound_hq/scsp_hq.cpp \
+ 	$(SOURCE_DIR)/sound_hq/dsp_float.cpp
+@@ -106,9 +114,9 @@ ifeq ($(USE_RTHREADS), 1)
+ 		$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c
+ else
+ 	ifeq ($(ARCH_IS_LINUX), 1)
+-		SOURCES_C += $(SOURCE_DIR)/thr-linux.c
++		SOURCES_CXX += $(SOURCE_DIR)/thr-linux.cpp
+ 	else ifeq ($(ARCH_IS_MACOSX), 1)
+-		SOURCES_C += $(SOURCE_DIR)/thr-linux.c
++		SOURCES_CXX += $(SOURCE_DIR)/thr-linux.cpp
+ 	else
+ 		SOURCES_C += $(SOURCE_DIR)/thr-windows.c
+ 	endif
+@@ -143,7 +151,78 @@ M68KMAKE_INC_SOURCES := $(SOURCE_DIR)/musashi/m68kops.h \
+ C68KEXEC_SOURCE := $(SOURCE_DIR)/c68k/c68kexec.c
+ C68KEXEC_OBJECT := $(C68KEXEC_SOURCE:.c=.c.o)
+ 
++# cdbase.c includes <chd.h> at file scope with no guard, so libchdr is not
++# an optional feature: without it the core does not link at all. 1.20.55
++# vendors libchdr under libretro-common/formats but Makefile.common never
++# referenced it.
++#
++# Two include paths, because the two consumers ask differently: cdbase.c
++# wants "chd.h" (resolved by include/libchdr) and libchdr's own sources
++# want <libchdr/chd.h> (resolved by include/, already on the list).
++#
++# All three CD codecs are enabled. Leaving one out does not degrade
++# gracefully: chd_open leaves codecintf[] NULL for a codec this build does
++# not know and still reports success, so an unhandled disc opens and then
++# faults on its first sector. chdman defaults CD images to cdlz, so HAVE_7ZIP
++# covers the common case and HAVE_FLAC the compressed-audio one.
++#
++# HAVE_ZLIB enables the cd/zlib codec and chd.c's own zlib path.
++# HAVE_7ZIP enables the cd/lzma codec, via the LZMA SDK vendored below.
++# HAVE_FLAC enables the cd/flac codec, against the system libFLAC.
++ifeq ($(HAVE_CHD), 1)
++	FLAGS += -DHAVE_CHD -DHAVE_ZLIB -DHAVE_7ZIP -DHAVE_FLAC
++	# chdman strips sync+ECC from flagged CD frames and expects the decoder
++	# to reconstitute them; without this every sector fails the sync check
++	# and is played as CD-DA, so CHD games never boot.
++	FLAGS += -DWANT_RAW_DATA_SECTOR
++	# The SDK's own CMake build sets this. Without it LzmaEnc.c pulls
++	# in LzFindMt.h and the multi-threaded match finder sources, which
++	# are not part of the vendored subset. libchdr only decodes.
++	FLAGS += -DZ7_ST
++	# libchdr_zlib.c calls inflate* directly; nothing else links zlib.
++	LDFLAGS += -lz
++	# libchdr_flac.c is a libFLAC stream decoder client, not a decoder.
++	LDFLAGS += -lFLAC
++	LZMA_DIR := $(LIBRETRO_COMM_DIR)/formats/libchdr/deps/lzma-24.05
++	INCLUDE_DIRS += $(LIBRETRO_COMM_DIR)/include/libchdr
++	INCLUDE_DIRS += $(LZMA_DIR)/include
++	SOURCES_C += $(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_bitstream.c \
++		$(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_cdrom.c \
++		$(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_chd.c \
++		$(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_huffman.c \
++		$(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_zlib.c \
++		$(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_lzma.c \
++		$(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_flac.c \
++		$(LIBRETRO_COMM_DIR)/formats/libchdr/libchdr_flac_codec.c \
++		$(LZMA_DIR)/src/Alloc.c \
++		$(LZMA_DIR)/src/Bra.c \
++		$(LZMA_DIR)/src/Bra86.c \
++		$(LZMA_DIR)/src/BraIA64.c \
++		$(LZMA_DIR)/src/CpuArch.c \
++		$(LZMA_DIR)/src/Delta.c \
++		$(LZMA_DIR)/src/LzFind.c \
++		$(LZMA_DIR)/src/Lzma86Dec.c \
++		$(LZMA_DIR)/src/LzmaDec.c \
++		$(LZMA_DIR)/src/LzmaEnc.c \
++		$(LZMA_DIR)/src/Sort.c
++endif
++# Append-only extension point for the build script. Flags cannot be passed
++# as CFLAGS/CXXFLAGS on the make command line: a command-line assignment
++# overrides everything the Makefile does with +=, which silently discards
++# INCFLAGS, -std=gnu99/-std=gnu++11, -D__LIBRETRO__ and the HAVE_* defines
++# this build depends on. Assigning CORE_EXTRA_FLAGS instead lands here and
++# is carried into CFLAGS and CXXFLAGS by their own += below.
++FLAGS += $(CORE_EXTRA_FLAGS)
+ OBJECTS_C += $(SOURCES_C:.c=.c.o)
+ OBJECTS_CXX += $(SOURCES_CXX:.cpp=.cpp.o)
+ OBJECTS_S += $(SOURCES_S:.s=.s.o)
+ 
++
++# m68kmusashi.c includes musashi/m68kcpu.h, which does `#define uint
++# unsigned int`, and also reaches glibc/musl <sys/types.h> through
++# memory.h, which declares `typedef unsigned int uint;`. The expansion then
++# collides with the typedef. m68kmusashi.c only needs the m68k.h API, so
++# compile this one unit with m68kcpu.h's include guard pre-defined to keep
++# the macro out of it. Musashi itself stays byte-identical to upstream.
++$(SOURCE_DIR)/m68kmusashi.c.o: $(SOURCE_DIR)/m68kmusashi.c
++	$(CC) -c -o $@ $< $(CFLAGS) -DM68KCPU__HEADER
+diff --git a/yabause/src/libretro/playrecorder_stub.c b/yabause/src/libretro/playrecorder_stub.c
+new file mode 100644
+index 00000000..d7c63454
+--- /dev/null
++++ b/yabause/src/libretro/playrecorder_stub.c
+@@ -0,0 +1,31 @@
++/* playrecorder_stub.c: input recording is not available in this build.
++ *
++ * yabause.c calls two PlayRecorder entry points: setPlayMode when the init
++ * struct carries a playRecordPath, and proc once per frame. The real
++ * implementation (yabause/src/PlayRecorder.cpp) serialises to jsoncpp and
++ * drives the emulator through the YabauseThread_* API, which exists only in
++ * yabause/src/qt/YabauseThread.cpp -- a Qt translation unit that cannot be
++ * built here and would drag Qt into the core.
++ *
++ * Stubbing keeps the emulator's own code path unchanged: setPlayMode is only
++ * reached when a record path is configured, and no frontend configures one,
++ * so recording is simply unavailable rather than silently broken. proc runs
++ * per frame and does nothing.
++ *
++ * To enable it, port YabauseThread_* out of the Qt frontend first; dropping
++ * PlayRecorder.cpp back into SOURCES_CXX alone will not link.
++ */
++
++#include "core.h"
++#include "yabause.h"
++
++void PlayRecorder_proc(u32 framecount)
++{
++   (void)framecount;
++}
++
++void PlayRecorder_setPlayMode(const char *dir, yabauseinit_struct *init)
++{
++   (void)dir;
++   (void)init;
++}
+diff --git a/yabause/src/libretro/ra_stub.c b/yabause/src/libretro/ra_stub.c
+new file mode 100644
+index 00000000..6cbdd70d
+--- /dev/null
++++ b/yabause/src/libretro/ra_stub.c
+@@ -0,0 +1,38 @@
++/* ra_stub.c: no-op RetroAchievements entry points.
++ *
++ * memory.c calls these three from its savestate paths unconditionally, and
++ * their real implementation lives in yabause/src/retroachievements, which
++ * needs the rcheevos library. rcheevos is a git submodule and the published
++ * source tarball does not include it, so the real integration cannot be built
++ * from this tree at all.
++ *
++ * Reporting zero progress size makes the savestate write skip the RACH block
++ * and the load skip looking for one, which is the same shape a build without
++ * RetroAchievements produces. Nothing is silently discarded: there is never
++ * any achievement state to begin with.
++ *
++ * To enable achievements properly, vendor rcheevos and build
++ * yabause_ra_integration_cwrapper.c instead of this file.
++ */
++
++#include <stddef.h>
++#include <stdint.h>
++
++size_t YabauseRA_GetProgressSize(void)
++{
++   return 0;
++}
++
++int YabauseRA_SerializeProgress(uint8_t *buffer, size_t buffer_size)
++{
++   (void)buffer;
++   (void)buffer_size;
++   return 0;
++}
++
++int YabauseRA_DeserializeProgress(const uint8_t *buffer, size_t buffer_size)
++{
++   (void)buffer;
++   (void)buffer_size;
++   return 0;
++}
+-- 
+2.54.0 (Apple Git-157)
+

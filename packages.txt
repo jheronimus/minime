@@ -146,4 +146,5 @@ libretro-mgba
 libretro-pcsx-rearmed
 libretro-picodrive
 libretro-snes9x
+libretro-yabasanshiro
 

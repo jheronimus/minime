@@ -51,7 +51,7 @@ func (c Card) ConfigDir() string { return filepath.Join(c.Root, ".minime", "conf
 var Systems = []string{
 	"32x", "arcade", "dc", "fc", "gb", "gba", "gbc", "gg", "lynx",
 	"md", "mdcd", "ngp", "pce", "pcecd", "psx",
-	"sfc", "sgfx", "sms", "ws",
+	"sfc", "sgfx", "sms", "ss", "ws",
 }
 
 // CheckDirs creates the card's directory layout: one roms folder per system plus bios, saves and screenshots.

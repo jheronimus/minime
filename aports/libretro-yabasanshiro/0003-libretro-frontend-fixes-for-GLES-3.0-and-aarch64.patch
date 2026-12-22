@@ -1,0 +1,115 @@
+From ef4c392fc77299700776658ea2093f4514877fc5 Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:26:58 +0300
+Subject: [PATCH 3/5] libretro: frontend fixes for GLES 3.0 and aarch64
+
+Fill in yinit before asking the frontend for a hardware context, resolve
+the RBG compute entry points through get_proc_address and fall back to
+the fragment path when the driver lacks them (GLES 3.0 has no
+compute/barrier entry points; the RBG generator faulted at PC=0 on the
+first dispatch), and pass the aspect-rate mode Resize requires.
+---
+ yabause/src/libretro/libretro.c | 52 +++++++++++++++++++++++++++++++--
+ 1 file changed, 49 insertions(+), 3 deletions(-)
+
+diff --git a/yabause/src/libretro/libretro.c b/yabause/src/libretro/libretro.c
+index 57aac311..82b59f73 100644
+--- a/yabause/src/libretro/libretro.c
++++ b/yabause/src/libretro/libretro.c
+@@ -65,6 +65,9 @@ static int g_sh2coretype = SH2CORE_INTERPRETER;
+ static int g_frame_skip = 1;
+ static int g_rbg_resolution_mode = 0;
+ static int g_rbg_use_compute_shader = 1;
++// Set once the GL context proves it lacks the compute entry points; keeps a
++// later variable update from re-enabling a path that would fault.
++static int g_rbg_compute_unsupported = 0;
+ static int addon_cart_type = CART_DRAM32MBIT;
+ static int resolution_mode = 1;
+ static int initial_resolution_mode = 0;
+@@ -564,7 +567,12 @@ void retro_set_resolution()
+    }
+    current_width = game_width * resolution_mode;
+    current_height = game_height * resolution_mode;
+-   VIDCore->Resize(0, 0, current_width, current_height, 0);
++   // Resize took a sixth argument after this glue was written: the aspect
++   // rate mode. 0 is FULL, which leaves the aspect alone, matching what
++   // the Qt frontend passes when it does its own scaling (YabauseThread).
++   // A libretro frontend always owns presentation, so there is nothing for
++   // the core to constrain.
++   VIDCore->Resize(0, 0, current_width, current_height, 0, 0);
+    retro_reinit_av_info();
+    VIDCore->SetSettingValue(VDP_SETTING_RESOLUTION_MODE, g_resolution_mode);
+ }
+@@ -586,6 +594,35 @@ static void context_reset(void)
+ #if !defined(_USEGLEW_)
+    glsm_ctl(GLSM_CTL_STATE_CONTEXT_RESET, NULL);
+    glsm_ctl(GLSM_CTL_STATE_SETUP, NULL);
++#if defined(_OGLES3_)
++   // glsym_private declares and defines the compute entry points this
++   // renderer calls, but rglgen_symbol_map does not list them, so the
++   // GLSM_CTL_STATE_CONTEXT_RESET above never writes them and they stay
++   // NULL. The RBG compute generator calls glDispatchCompute as soon as it
++   // initialises, so the first frame that used it faulted at PC=0. Resolve
++   // them here, and fall back to the fragment path when the driver lacks
++   // any of them. glPatchParameteri is not included: ygles.c keeps its own
++   // guarded pointer for it.
++   if (hw_render.get_proc_address != NULL)
++   {
++      static const struct rglgen_sym_map compute_syms[] = {
++         { "glMemoryBarrier",    &__rglgen_glMemoryBarrier },
++         { "glBindImageTexture", &__rglgen_glBindImageTexture },
++         { "glDispatchCompute",  &__rglgen_glDispatchCompute },
++         { NULL, NULL }
++      };
++      rglgen_resolve_symbols_custom(hw_render.get_proc_address, compute_syms);
++   }
++   if (!__rglgen_glMemoryBarrier || !__rglgen_glBindImageTexture ||
++       !__rglgen_glDispatchCompute)
++   {
++      g_rbg_compute_unsupported = 1;
++      g_rbg_use_compute_shader = 0;
++      yinit.rbg_use_compute_shader = 0;
++      fprintf(stderr, "yabause: no compute entry points on this GLES "
++                      "context; the RGB generator uses the fragment path\n");
++   }
++#endif
+ #endif
+    if (first_ctx_reset == 1)
+    {
+@@ -725,6 +762,8 @@ void check_variables(void)
+       else if (strcmp(var.value, "disabled") == 0)
+          g_rbg_use_compute_shader = 0;
+    }
++   if (g_rbg_compute_unsupported)
++      g_rbg_use_compute_shader = 0;
+ 
+ #ifdef DYNAREC_DEVMIYAX
+    var.key = "yabasanshiro_sh2coretype";
+@@ -957,8 +996,6 @@ bool retro_load_game_common()
+    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
+    if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
+       return false;
+-   if (!retro_init_hw_context())
+-      return false;
+ 
+    yinit.vidcoretype               = VIDCORE_OGL;
+    yinit.percoretype               = PERCORE_LIBRETRO;
+@@ -986,6 +1023,15 @@ bool retro_load_game_common()
+    yinit.videoformattype           = VIDEOFORMATTYPE_NTSC;
+    yinit.video_filter_type         = 0;
+ 
++   // This must stay after the yinit assignments above. It calls
++   // environ_cb(SET_HW_RENDER), and a frontend that creates the context
++   // synchronously runs the core's context_reset inside this call, which
++   // reaches YabauseInit and reads yinit.vidcoretype. Requesting the
++   // context first left vidcoretype zeroed, which matches no entry in
++   // VIDCoreList, so VideoInit failed and VIDCore stayed NULL.
++   if (!retro_init_hw_context())
++      return false;
++
+    return true;
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

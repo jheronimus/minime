@@ -133,7 +133,7 @@ build_local_apks() {
     build_tinykernel
 
     # Keep in sync with the Local packages section of packages.txt.
-    ALPINE_PKGS="fatresize mdnsd libretro-beetle-ngp libretro-beetle-pce-fast libretro-beetle-supergrafx libretro-beetle-wswan libretro-fbneo libretro-fceumm libretro-flycast libretro-gambatte libretro-handy libretro-mgba libretro-pcsx-rearmed libretro-picodrive libretro-snes9x"
+    ALPINE_PKGS="fatresize mdnsd libretro-beetle-ngp libretro-beetle-pce-fast libretro-beetle-supergrafx libretro-beetle-wswan libretro-fbneo libretro-fceumm libretro-flycast libretro-gambatte libretro-handy libretro-mgba libretro-pcsx-rearmed libretro-picodrive libretro-snes9x libretro-yabasanshiro"
 
     for ALPINE_PKG in ${ALPINE_PKGS}; do
         pkg_dir="${MINIME_ROOT}/aports/${ALPINE_PKG}"
