@@ -72,32 +72,31 @@ func (c ClockConfig) ShowTime() bool { return c.Show == nil || *c.Show }
 // TwelveHour reports whether the clock reads 12-hour time.
 func (c ClockConfig) TwelveHour() bool { return c.Hour12 != nil && *c.Hour12 }
 
-// PowerConfig holds the Power page's idle timers in minutes; 0 turns a timer
-// off. AutoSleep suspends the device once that much time passes without input.
-// AutoShutdown powers it off: on its own it is an idle power-off, and with
-// AutoSleep set it is the window the device stays asleep before powering off.
+// PowerConfig holds the Power page. PowerSaving arms the idle timers, which
+// sleep the device after five minutes without input and power it off after
+// thirty (default off).
 //
-// IgnoreHDMI suppresses both while a TV is attached, because nothing over HDMI
-// can wake the handheld again (default on). PowerOffAnySleep extends the
+// IgnoreHDMI stands both timers down while a TV is attached, because nothing
+// over HDMI can wake the handheld again (default on). StrictMode extends the
 // shutdown window to a sleep the user started by hand, with the power key or
-// the lid (default off).
+// the lid (default off). Neither means anything while PowerSaving is off.
 type PowerConfig struct {
-	AutoSleep        int   `json:"auto_sleep,omitempty"`
-	AutoShutdown     int   `json:"auto_shutdown,omitempty"`
-	IgnoreHDMI       *bool `json:"ignore_on_hdmi,omitempty"`
-	PowerOffAnySleep *bool `json:"power_off_after_any_sleep,omitempty"`
+	PowerSaving *bool `json:"power_saving,omitempty"`
+	IgnoreHDMI  *bool `json:"ignore_on_hdmi,omitempty"`
+	StrictMode  *bool `json:"strict_mode,omitempty"`
 }
+
+// SavesPower reports whether the idle timers run at all (default false).
+func (p PowerConfig) SavesPower() bool { return p.PowerSaving != nil && *p.PowerSaving }
 
 // IgnoreOnHDMI reports whether the idle timers stand down while HDMI is active
 // (default true).
 func (p PowerConfig) IgnoreOnHDMI() bool { return p.IgnoreHDMI == nil || *p.IgnoreHDMI }
 
-// PowersOffAfterAnySleep reports whether a sleep the user chose is subject to
-// the shutdown window too (default false): the timers exist to save a device
-// the user forgot, not to overrule one they put down on purpose.
-func (p PowerConfig) PowersOffAfterAnySleep() bool {
-	return p.PowerOffAnySleep != nil && *p.PowerOffAnySleep
-}
+// Strict reports whether a sleep the user chose is subject to the shutdown
+// window too (default false): the timers exist to save a device the user
+// forgot, not to overrule one they put down on purpose.
+func (p PowerConfig) Strict() bool { return p.StrictMode != nil && *p.StrictMode }
 
 // ScalingMode selects how a core frame is sized on the panel. The values are
 // the persisted strings in EffectsConfig.Scaling; "" is aspect-correct.

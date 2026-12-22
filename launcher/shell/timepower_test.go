@@ -107,10 +107,26 @@ func TestMenuPowerPage(t *testing.T) {
 		t.Fatalf("expected the Power page, page=%v act=%v", m.page, act)
 	}
 
-	// Both timers start off, HDMI is ignored by default, and the power-off rule
-	// defaults off. That is the whole page.
+	// Power saving is the whole page while it is off: the rules it qualifies
+	// mean nothing yet, so they are not offered.
 	rows := m.powerItems()
-	want := []string{"Auto sleep", "Auto shutdown", "Ignore on HDMI", "Power off after any sleep"}
+	if len(rows) != 1 || rows[0].name != "Power saving" || rows[0].value != "Off" {
+		t.Fatalf("power rows = %+v, want only Power saving off", rows)
+	}
+	if hint := m.powerHelp()[0]; !strings.Contains(hint, "nothing sleeps or powers off") {
+		t.Fatalf("power saving off hint = %q", hint)
+	}
+
+	// Turning it on stores the flag and reveals the two rules with their
+	// defaults: HDMI ignored, strict mode off.
+	if act := selectRow(t, m, "Power saving"); act != signalNone {
+		t.Fatalf("Power saving acted with %v", act)
+	}
+	if !settings.Snapshot().Power.SavesPower() {
+		t.Fatal("Power saving did not turn on")
+	}
+	want := []string{"Power saving", "Ignore on HDMI", "Strict mode"}
+	rows = m.powerItems()
 	if len(rows) != len(want) {
 		t.Fatalf("power rows = %+v", rows)
 	}
@@ -119,116 +135,61 @@ func TestMenuPowerPage(t *testing.T) {
 			t.Fatalf("power row %d = %q, want %q", i, rows[i].name, name)
 		}
 	}
-	if rows[0].value != "Off" || rows[1].value != "Off" {
-		t.Fatalf("idle timers start at %q/%q", rows[0].value, rows[1].value)
-	}
-	if rows[2].value != "On" {
-		t.Fatalf("HDMI exemption starts at %q, want On", rows[2].value)
-	}
-	if rows[3].value != "Off" {
-		t.Fatalf("power-off rule starts at %q, want Off", rows[3].value)
+	if rows[0].value != "On" || rows[1].value != "On" || rows[2].value != "Off" {
+		t.Fatalf("rows read %q/%q/%q, want On/On/Off", rows[0].value, rows[1].value, rows[2].value)
 	}
 
-	// ◀▶ steps an idle timer and stores it in minutes.
-	m.Cur().sel = 0
-	m.Update(press(platform.DeviceIDJoypadRight))
-	if got := settings.Snapshot().Power.AutoSleep; got != 1 {
-		t.Fatalf("auto sleep = %d, want 1 minute", got)
+	// Every row owns a hint, so the band never appears or disappears.
+	help := m.powerHelp()
+	if len(help) != len(rows) {
+		t.Fatalf("%d hints for %d rows", len(help), len(rows))
 	}
-	m.Update(press(platform.DeviceIDJoypadRight))
-	if got := settings.Snapshot().Power.AutoSleep; got != 2 {
-		t.Fatalf("auto sleep = %d, want 2 minutes", got)
+	if !strings.Contains(help[0], "Sleeps after 5 min idle") || !strings.Contains(help[0], "30 more asleep") {
+		t.Fatalf("power saving hint = %q", help[0])
 	}
-	if got := m.powerItems()[0].value; got != "2 min" {
-		t.Fatalf("auto sleep row = %q", got)
+	if !strings.Contains(help[2], "left alone") {
+		t.Fatalf("default strict hint = %q", help[2])
 	}
 
-	// The HDMI row flips and persists.
+	// ◀ also flips a toggle, so the row works from either direction.
+	m.Cur().sel = 2
+	m.Update(press(platform.DeviceIDJoypadLeft))
+	if !settings.Snapshot().Power.Strict() {
+		t.Fatal("Strict mode did not turn on")
+	}
+	if hint := m.powerHelp()[2]; !strings.Contains(hint, "Also powers off") {
+		t.Fatalf("enabled strict hint = %q", hint)
+	}
+	if act := selectRow(t, m, "Strict mode"); act != signalNone {
+		t.Fatalf("Strict mode acted with %v", act)
+	}
+	if settings.Snapshot().Power.Strict() {
+		t.Fatal("Strict mode did not turn off")
+	}
+
+	// The HDMI exemption flips and persists too.
 	if act := selectRow(t, m, "Ignore on HDMI"); act != signalNone {
 		t.Fatalf("Ignore on HDMI acted with %v", act)
 	}
 	if settings.Snapshot().Power.IgnoreOnHDMI() {
 		t.Fatal("Ignore on HDMI did not turn off")
 	}
-	if got := m.powerItems()[2].value; got != "Off" {
+	if got := m.powerItems()[1].value; got != "Off" {
 		t.Fatalf("Ignore on HDMI row = %q, want Off", got)
 	}
 
-	// Every row owns a hint, so the band never appears or disappears.
-	help := m.powerHelp()
-	if len(help) != len(m.powerItems()) {
-		t.Fatalf("%d hints for %d rows", len(help), len(m.powerItems()))
-	}
-	if !strings.Contains(help[0], "2 min") {
-		t.Fatalf("sleep hint does not use the value: %q", help[0])
-	}
-
-	// With auto sleep and a shutdown window both set, the shutdown is a window
-	// after falling asleep, not an idle power-off, and the hint says so.
-	m.Cur().sel = 1
-	m.Update(press(platform.DeviceIDJoypadRight)) // Auto shutdown 5 min
-	if hint := m.powerHelp()[1]; !strings.Contains(hint, "After sleeping for 5 min") {
-		t.Fatalf("chained hint = %q", hint)
-	}
-
-	// The power-off rule extends the shutdown to sleeps the user starts, and
-	// its hint reflects the current value.
-	if hint := m.powerHelp()[3]; !strings.Contains(hint, "left alone") {
-		t.Fatalf("default any-sleep hint = %q", hint)
-	}
-	if act := selectRow(t, m, "Power off after any sleep"); act != signalNone {
-		t.Fatalf("Power off after any sleep acted with %v", act)
-	}
-	if !settings.Snapshot().Power.PowersOffAfterAnySleep() {
-		t.Fatal("Power off after any sleep did not turn on")
-	}
-	if hint := m.powerHelp()[3]; !strings.Contains(hint, "Also powers off") {
-		t.Fatalf("enabled any-sleep hint = %q", hint)
-	}
-
-	// With no auto sleep the shutdown is an idle power-off again.
+	// Turning power saving back off hides the rules again and keeps their
+	// stored values for the next time it is on.
 	m.Cur().sel = 0
-	for range len(sleepMinutes) {
-		m.Update(press(platform.DeviceIDJoypadLeft))
+	m.Update(press(platform.DeviceIDJoypadRight))
+	if settings.Snapshot().Power.SavesPower() {
+		t.Fatal("Power saving did not turn off")
 	}
-	if hint := m.powerHelp()[1]; !strings.Contains(hint, "Powers off after 5 min") {
-		t.Fatalf("idle shutdown hint = %q", hint)
-	}
-
-	// Equal limits power off before the sleep is ever due, and the hints say
-	// so instead of promising a sleep that cannot happen.
-	if err := settings.Update(func(s *platform.Settings) {
-		s.Power.AutoSleep, s.Power.AutoShutdown = 5, 5
-	}); err != nil {
-		t.Fatal(err)
-	}
-	equal := m.powerHelp()
-	if !strings.Contains(equal[1], "Powers off after 5 min") || strings.Contains(equal[1], "After sleeping") {
-		t.Fatalf("equal limits, shutdown hint = %q", equal[1])
-	}
-	if !strings.Contains(equal[0], "Never sleeps") {
-		t.Fatalf("equal limits, sleep hint = %q", equal[0])
+	if rows := m.powerItems(); len(rows) != 1 {
+		t.Fatalf("power rows with saving off = %+v", rows)
 	}
 
-	// A shutdown shorter than the sleep behaves the same way.
-	if err := settings.Update(func(s *platform.Settings) {
-		s.Power.AutoSleep, s.Power.AutoShutdown = 30, 5
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if hint := m.powerHelp()[0]; !strings.Contains(hint, "Never sleeps") {
-		t.Fatalf("inverted limits, sleep hint = %q", hint)
-	}
-
-	// With no shutdown window the any-sleep rule is inert, and says so.
-	if err := settings.Update(func(s *platform.Settings) { s.Power.AutoShutdown = 0 }); err != nil {
-		t.Fatal(err)
-	}
-	if hint := m.powerHelp()[3]; !strings.Contains(hint, "once Auto shutdown is set") {
-		t.Fatalf("inert any-sleep hint = %q", hint)
-	}
-
-	// Power off and restart are not on the page; the timers are the page.
+	// Power off and restart are not on the page; the switch is the page.
 	for _, name := range []string{"Sleep now", "Restart", "Power off"} {
 		if idxOf(m.powerItems(), name) >= 0 {
 			t.Fatalf("Power page must not offer %q", name)

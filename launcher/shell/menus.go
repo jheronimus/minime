@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1157,31 +1156,8 @@ func (m *Menu) updateTime(pressed uint32) Signal {
 
 // --- Power page ---
 
-// powerMinutes are the idle limits the Power page scrolls through. Zero is Off.
-var (
-	sleepMinutes    = []int{0, 1, 2, 5, 10, 15, 30}
-	shutdownMinutes = []int{0, 5, 10, 15, 30, 60, 120}
-)
-
-// minutesLabel spells an idle limit in minutes.
-func minutesLabel(minutes int) string {
-	if minutes == 0 {
-		return "Off"
-	}
-	return fmt.Sprintf("%d min", minutes)
-}
-
-// stepMinutes moves value one step through choices in dir, holding at the ends.
-func stepMinutes(choices []int, value, dir int) int {
-	i := slices.Index(choices, value)
-	if i < 0 {
-		i = 0
-	}
-	return choices[min(max(0, i+dir), len(choices)-1)]
-}
-
-// setPowerTimer stores one idle limit.
-func (m *Menu) setPowerTimer(change func(*platform.PowerConfig)) {
+// setPower stores one Power page change.
+func (m *Menu) setPower(change func(*platform.PowerConfig)) {
 	m.persistSetting(func(cfg *platform.Settings) { change(&cfg.Power) })
 	m.sfx.PlayNav()
 }
@@ -1194,101 +1170,54 @@ func (m *Menu) powerConfig() platform.PowerConfig {
 	return m.settings.Snapshot().Power
 }
 
-// toggleBool stores the flipped form of an on/off Power setting.
-func (m *Menu) toggleBool(current bool, set func(*platform.PowerConfig, *bool)) {
-	next := !current
-	m.setPowerTimer(func(c *platform.PowerConfig) { set(c, new(next)) })
+// powerToggle builds an on/off row for one Power flag.
+func (m *Menu) powerToggle(name string, on bool, set func(*platform.PowerConfig, *bool)) row {
+	flip := func() { m.setPower(func(c *platform.PowerConfig) { set(c, new(!on)) }) }
+	value := "Off"
+	if on {
+		value = "On"
+	}
+	return row{name: name, value: value,
+		open:  func() Signal { flip(); return signalNone },
+		cycle: func(int) { flip() }}
 }
 
-// powerItems builds the Power page rows: the two idle timers, then the two
-// rules that qualify them. Power off and restart are not here; the timers are
-// the page.
+// powerItems builds the Power page rows: the switch that arms the idle timers
+// and, once it is on, the two rules that qualify them. Power off and restart
+// are not here; the timers are the page.
 func (m *Menu) powerItems() []row {
 	power := m.powerConfig()
-	idle := func(current int, choices []int, store func(*platform.PowerConfig, int)) row {
-		cycle := func(dir int) {
-			next := stepMinutes(choices, current, dir)
-			if next == current {
-				return
-			}
-			m.setPowerTimer(func(c *platform.PowerConfig) { store(c, next) })
-		}
-		return row{name: "", value: minutesLabel(current), cycle: cycle,
-			open: func() Signal { cycle(1); return signalNone }}
+	rows := []row{m.powerToggle("Power saving", power.SavesPower(),
+		func(c *platform.PowerConfig, v *bool) { c.PowerSaving = v })}
+	if !power.SavesPower() {
+		return rows
 	}
-	sleep := idle(power.AutoSleep, sleepMinutes, func(c *platform.PowerConfig, v int) { c.AutoSleep = v })
-	sleep.name = "Auto sleep"
-	shutdown := idle(power.AutoShutdown, shutdownMinutes, func(c *platform.PowerConfig, v int) { c.AutoShutdown = v })
-	shutdown.name = "Auto shutdown"
-
-	onOff := func(on bool) string {
-		if on {
-			return "On"
-		}
-		return "Off"
-	}
-	toggle := func(current bool, set func(*platform.PowerConfig, *bool)) func(int) {
-		return func(int) { m.toggleBool(current, set) }
-	}
-	return []row{
-		sleep,
-		shutdown,
-		{name: "Ignore on HDMI", value: onOff(power.IgnoreOnHDMI()),
-			open: func() Signal {
-				m.toggleBool(power.IgnoreOnHDMI(), func(c *platform.PowerConfig, v *bool) { c.IgnoreHDMI = v })
-				return signalNone
-			},
-			cycle: toggle(power.IgnoreOnHDMI(), func(c *platform.PowerConfig, v *bool) { c.IgnoreHDMI = v })},
-		{name: "Power off after any sleep", value: onOff(power.PowersOffAfterAnySleep()),
-			open: func() Signal {
-				m.toggleBool(power.PowersOffAfterAnySleep(), func(c *platform.PowerConfig, v *bool) { c.PowerOffAnySleep = v })
-				return signalNone
-			},
-			cycle: toggle(power.PowersOffAfterAnySleep(), func(c *platform.PowerConfig, v *bool) { c.PowerOffAnySleep = v })},
-	}
+	return append(rows,
+		m.powerToggle("Ignore on HDMI", power.IgnoreOnHDMI(),
+			func(c *platform.PowerConfig, v *bool) { c.IgnoreHDMI = v }),
+		m.powerToggle("Strict mode", power.Strict(),
+			func(c *platform.PowerConfig, v *bool) { c.StrictMode = v }),
+	)
 }
 
-// powerHelp is the Power page footer for the focused row. Every row has one, so
-// the band stays reserved and the list does not shift as the cursor moves.
+// powerHelp is the Power page footer for the focused row. Every row on the
+// page has one, so the band stays reserved and the list does not shift as the
+// cursor moves.
 func (m *Menu) powerHelp() []string {
 	power := m.powerConfig()
-	sleepMin, shutdownMin := power.AutoSleep, power.AutoShutdown
-
-	// sleepsFirst mirrors IdleTimers.idleLimit: the sleep only happens when it
-	// is strictly shorter than the shutdown. Equal or longer limits mean the
-	// device powers off before it ever sleeps.
-	sleepsFirst := sleepMin > 0 && shutdownMin > sleepMin
-
-	sleep := "Never sleeps by itself."
-	switch {
-	case sleepMin > 0 && shutdownMin > 0 && shutdownMin <= sleepMin:
-		sleep = fmt.Sprintf("Never sleeps: the device powers off at %d min.", shutdownMin)
-	case sleepMin > 0:
-		sleep = fmt.Sprintf("Sleeps after %d min without input.", sleepMin)
+	if !power.SavesPower() {
+		return []string{"Off: nothing sleeps or powers off by itself."}
 	}
-
-	shutdown := "Never powers off by itself."
-	switch {
-	case shutdownMin == 0:
-	case sleepsFirst:
-		shutdown = fmt.Sprintf("After sleeping for %d min, powers off unless you wake it.", shutdownMin)
-	default:
-		shutdown = fmt.Sprintf("Powers off after %d min without input.", shutdownMin)
-	}
-
-	anySleep := "Takes effect once Auto shutdown is set."
-	switch {
-	case shutdownMin == 0:
-	case power.PowersOffAfterAnySleep():
-		anySleep = "Also powers off after a sleep you start yourself."
-	default:
-		anySleep = "A sleep you start yourself is left alone."
+	sleep := int(platform.SleepAfter / time.Minute)
+	shutdown := int(platform.ShutdownAfter / time.Minute)
+	strict := "A sleep you start yourself is left alone."
+	if power.Strict() {
+		strict = "Also powers off after a sleep you start yourself."
 	}
 	return []string{
-		sleep,
-		shutdown,
+		fmt.Sprintf("Sleeps after %d min idle, powers off after %d more asleep.", sleep, shutdown),
 		"Leaves the device awake while a TV is connected.",
-		anySleep,
+		strict,
 	}
 }
 

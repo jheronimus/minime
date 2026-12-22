@@ -192,23 +192,30 @@ func (p *Power) SetPanelOn(on bool) {
 	_ = os.WriteFile(path, []byte(strconv.Itoa(level)+"\n"), 0644)
 }
 
-// IdleTimers returns the idle limits stored in the settings, or none when no
-// store is bound.
+// The idle limits Power saving arms: a sleep, then a window asleep before the
+// device powers off.
+const (
+	SleepAfter    = 5 * time.Minute
+	ShutdownAfter = 30 * time.Minute
+)
+
+// IdleTimers returns the idle limits Power saving arms, or none when the
+// setting or the store is absent.
 func (p *Power) IdleTimers() IdleTimers {
 	if p.deps.Settings == nil {
 		return IdleTimers{}
 	}
 	cfg := p.deps.Settings.Snapshot().Power
+	if !cfg.SavesPower() {
+		return IdleTimers{}
+	}
 	// On a TV the timers are ignored by default. The handheld is across the
 	// room from the player, and nothing over HDMI wakes it or turns it back
 	// on: sleeping or powering off means getting up to press the button.
 	if cfg.IgnoreOnHDMI() && p.deps.HDMIActive != nil && p.deps.HDMIActive() {
 		return IdleTimers{}
 	}
-	return IdleTimers{
-		Sleep:    time.Duration(cfg.AutoSleep) * time.Minute,
-		Shutdown: time.Duration(cfg.AutoShutdown) * time.Minute,
-	}
+	return IdleTimers{Sleep: SleepAfter, Shutdown: ShutdownAfter}
 }
 
 // AdjustBrightness steps the display backlight by 10% and shows the brightness pill.
@@ -394,7 +401,7 @@ func (p *Power) Sleep() { p.sleep(true) }
 // therefore a wake alarm, and the power-off runs on resume.
 func (p *Power) sleep(auto bool) {
 	window := p.IdleTimers().Shutdown
-	if !auto && p.deps.Settings != nil && !p.deps.Settings.Snapshot().Power.PowersOffAfterAnySleep() {
+	if !auto && p.deps.Settings != nil && !p.deps.Settings.Snapshot().Power.Strict() {
 		// The user asked for this sleep, so there is nothing to rescue them
 		// from: leave the device asleep until they come back to it.
 		window = 0

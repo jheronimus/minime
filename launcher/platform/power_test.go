@@ -184,66 +184,35 @@ func installWake(t *testing.T) *fakeWake {
 	return f
 }
 
-// TestIdleTimers pins the Power page timers: the shorter of the two limits
-// fires first, and both count from the last input.
+// TestIdleTimers pins what Power saving arms: a five minute sleep, a thirty
+// minute shutdown window, and the HDMI exemption standing both down.
 func TestIdleTimers(t *testing.T) {
-	installWake(t)
 	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	slept, poweredOff := 0, 0
 	hdmi := false
 	p := NewPower(PowerDeps{
-		Settings:        settings,
-		HDMIActive:      func() bool { return hdmi },
-		FrozenPlayback:  func(fn func()) { slept++; fn() },
-		PowerOffRequest: func() { poweredOff++ },
+		Settings:   settings,
+		HDMIActive: func() bool { return hdmi },
 	})
 	defer p.Close()
 
-	// No timers stored: nothing arms, however stale the activity stamp.
-	p.lastActivity.Store(time.Now().Add(-time.Hour).UnixNano())
-	p.tickIdle()
-	if slept != 0 || poweredOff != 0 || p.idleAt.Load() != 0 {
-		t.Fatalf("idle without timers: slept=%d off=%d at=%d", slept, poweredOff, p.idleAt.Load())
+	// Power saving off: no timer is armed at all.
+	if timers := p.IdleTimers(); timers != (IdleTimers{}) {
+		t.Fatalf("timers without power saving: %+v", timers)
 	}
 
-	set := func(sleep, shutdown int) {
-		t.Helper()
-		if err := settings.Update(func(s *Settings) {
-			s.Power = PowerConfig{AutoSleep: sleep, AutoShutdown: shutdown}
-		}); err != nil {
-			t.Fatal(err)
-		}
+	if err := settings.Update(func(s *Settings) { s.Power.PowerSaving = new(true) }); err != nil {
+		t.Fatal(err)
 	}
-
-	// A sleep limit shorter than the shutdown limit sleeps first.
-	set(1, 5)
-	p.TouchActivity()
-	p.tickIdle()
-	if slept != 0 || poweredOff != 0 || p.idleAt.Load() == 0 {
-		t.Fatalf("recent input: slept=%d off=%d at=%d", slept, poweredOff, p.idleAt.Load())
+	if timers := p.IdleTimers(); timers.Sleep != 5*time.Minute || timers.Shutdown != 30*time.Minute {
+		t.Fatalf("timers = %+v, want 5m sleep and 30m shutdown", timers)
 	}
-	p.lastActivity.Store(time.Now().Add(-2 * time.Minute).UnixNano())
-	p.tickIdle()
-	if slept != 1 || poweredOff != 0 {
-		t.Fatalf("past the sleep limit: slept=%d off=%d", slept, poweredOff)
-	}
-
-	// With sleep off, the shutdown limit is the one that fires, and it banks
-	// the session first.
-	set(0, 1)
-	p.lastActivity.Store(time.Now().Add(-2 * time.Minute).UnixNano())
-	p.tickIdle()
-	if poweredOff != 1 || slept != 1 {
-		t.Fatalf("past the shutdown limit: slept=%d off=%d", slept, poweredOff)
-	}
-	// Firing resets the clock so the next input re-arms it.
-	if stamp := p.lastActivity.Load(); stamp != 0 {
-		t.Fatalf("activity stamp survived the fire: %d", stamp)
+	// The sleep is the shorter limit, so it is the one that fires first.
+	if limit, armed := p.IdleTimers().idleLimit(); !armed || limit != 5*time.Minute {
+		t.Fatalf("idle limit = %v armed=%v, want 5m", limit, armed)
 	}
 
 	// The HDMI exemption stands the timers down while a TV is attached, and
 	// only while the user wants it to.
-	p.TouchActivity()
 	hdmi = true
 	if _, armed := p.IdleTimers().idleLimit(); armed {
 		t.Fatal("idle timers must stand down on HDMI by default")
@@ -281,22 +250,16 @@ func TestSleepChainsShutdown(t *testing.T) {
 		defer mu.Unlock()
 		return poweredOff, notified
 	}
-	set := func(sleep, shutdown int) {
-		t.Helper()
-		if err := settings.Update(func(s *Settings) {
-			s.Power.AutoSleep, s.Power.AutoShutdown = sleep, shutdown
-		}); err != nil {
-			t.Fatal(err)
-		}
+	if err := settings.Update(func(s *Settings) { s.Power.PowerSaving = new(true) }); err != nil {
+		t.Fatal(err)
 	}
 
 	// Alarm armed, a button woke the device before it fired: the sleep is over
 	// and so is its window, so nothing powers off.
 	wake := installWake(t)
-	set(1, 5)
 	p.Sleep()
-	if wake.window != 5*time.Minute {
-		t.Fatalf("armed %v, want the 5 minute shutdown window", wake.window)
+	if wake.window != ShutdownAfter {
+		t.Fatalf("armed %v, want the %v shutdown window", wake.window, ShutdownAfter)
 	}
 	if off, _ := count(); off != 0 {
 		t.Fatalf("early wake powered off (%d)", off)
@@ -321,33 +284,38 @@ func TestSleepChainsShutdown(t *testing.T) {
 	if wake.window != 0 {
 		t.Fatalf("manual sleep armed a %v window with the exemption on", wake.window)
 	}
-	// With "Power off after any sleep" on, a manual sleep arms the same window.
-	if err := settings.Update(func(s *Settings) { s.Power.PowerOffAnySleep = new(true) }); err != nil {
+	// Strict mode makes a manual sleep carry the same window.
+	if err := settings.Update(func(s *Settings) { s.Power.StrictMode = new(true) }); err != nil {
 		t.Fatal(err)
 	}
 	p.Suspend()
-	if wake.window != 5*time.Minute {
-		t.Fatalf("manual sleep armed %v, want 5m", wake.window)
+	if wake.window != ShutdownAfter {
+		t.Fatalf("manual sleep armed %v, want %v", wake.window, ShutdownAfter)
 	}
 
-	// No auto sleep: the shutdown is an idle power-off and never arms the RTC.
+	// With Power saving off, no sleep arms the RTC and an idle device stays on.
 	wake = installWake(t)
-	set(0, 5)
+	if err := settings.Update(func(s *Settings) { s.Power.PowerSaving = new(false) }); err != nil {
+		t.Fatal(err)
+	}
 	p.TouchActivity()
-	p.lastActivity.Store(time.Now().Add(-6 * time.Minute).UnixNano())
+	p.lastActivity.Store(time.Now().Add(-time.Hour).UnixNano())
 	p.tickIdle()
-	if off, _ := count(); off != 2 {
-		t.Fatalf("idle shutdown: off=%d, want 2", off)
+	if off, _ := count(); off != 1 {
+		t.Fatalf("idle with power saving off: off=%d, want the earlier 1", off)
 	}
 	if wake.window != 0 {
-		t.Fatalf("idle shutdown armed a %v alarm", wake.window)
+		t.Fatalf("idle with power saving off armed a %v alarm", wake.window)
+	}
+	if err := settings.Update(func(s *Settings) { s.Power.PowerSaving = new(true) }); err != nil {
+		t.Fatal(err)
 	}
 
 	// A device that cannot arm its alarm still sleeps; it just cannot chain.
 	wake = installWake(t)
 	wake.err = errors.New("no rtc")
 	p.Sleep()
-	if off, _ := count(); off != 2 {
+	if off, _ := count(); off != 1 {
 		t.Fatalf("unarmed sleep powered off (%d)", off)
 	}
 }
