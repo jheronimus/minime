@@ -472,7 +472,7 @@ func (s *Shell) LaunchFromEnv() {
 		var err error
 		corePath, err = game.ResolveCorePath(os.Getenv("MINIME_LAUNCH_SYSTEM"))
 		if err != nil {
-			fatal(fmt.Errorf("launch: %w", err))
+			util.Fatal(fmt.Errorf("launch: %w", err))
 		}
 	}
 	slot := -1
@@ -539,11 +539,7 @@ func (s *Shell) closeSession() {
 	// Quitting the game banks the current state in the next empty slot, so
 	// leaving a game never loses progress that was not saved by hand.
 	if err := s.session.SaveOnQuit(); err != nil {
-		s.osd.Show(platform.Notice{
-			Title:     "Save failed",
-			Subtitle:  err.Error(),
-			Placement: platform.PlacementTopLeft,
-		})
+		s.flashErr("Save failed", err)
 	}
 	s.menu.BindRun(nil)
 	_ = s.session.Close()
@@ -905,15 +901,7 @@ func (s *Shell) draw(screen *ebiten.Image) {
 func (s *Shell) updateDialog(pressed uint32) {
 	d := s.dialog
 	ev := d.Classify(pressed)
-	switch ev {
-	case DialogMoved:
-		s.sfx.PlayNav()
-		return
-	case DialogConfirmed:
-		s.sfx.PlayEnter()
-	case DialogCancelled:
-		s.sfx.PlayBack()
-	default:
+	if !playDialogEvent(s.sfx, ev) {
 		return
 	}
 	s.dialog = nil
@@ -960,6 +948,16 @@ func (s *Shell) Layout(w, h int) (int, int) {
 	return w, h
 }
 
+// flash shows a top-left confirmation toast; flashErr shows the failure
+// variant with the error as its subtitle.
+func (s *Shell) flash(title, subtitle string) {
+	s.osd.Show(platform.Notice{Icon: platform.IconCheck, Title: title, Subtitle: subtitle, Placement: platform.PlacementTopLeft})
+}
+
+func (s *Shell) flashErr(title string, err error) {
+	s.osd.Show(platform.Notice{Title: title, Subtitle: err.Error(), Placement: platform.PlacementTopLeft})
+}
+
 // --- In-game shortcuts ---
 
 // pausedForTouch stops emulation around a call that touches core state
@@ -988,15 +986,10 @@ func (s *Shell) saveStateSlot() {
 		}
 	}
 	if err := s.pausedForTouch(func() error { return s.session.SaveStateSlot(slot) }); err != nil {
-		s.osd.Show(platform.Notice{Title: "Save failed", Subtitle: err.Error(), Placement: platform.PlacementTopLeft})
+		s.flashErr("Save failed", err)
 		return
 	}
-	s.osd.Show(platform.Notice{
-		Icon:      platform.IconCheck,
-		Title:     "State saved",
-		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
-		Placement: platform.PlacementTopLeft,
-	})
+	s.flash("State saved", fmt.Sprintf("Slot %d", slot+1))
 }
 
 // loadStateSlot restores the most recent savestate into the running game.
@@ -1015,15 +1008,10 @@ func (s *Shell) loadStateSlot() {
 		return
 	}
 	if err := s.pausedForTouch(func() error { return s.session.LoadState(slot) }); err != nil {
-		s.osd.Show(platform.Notice{Title: "Load failed", Subtitle: err.Error(), Placement: platform.PlacementTopLeft})
+		s.flashErr("Load failed", err)
 		return
 	}
-	s.osd.Show(platform.Notice{
-		Icon:      platform.IconCheck,
-		Title:     "State loaded",
-		Subtitle:  fmt.Sprintf("Slot %d", slot+1),
-		Placement: platform.PlacementTopLeft,
-	})
+	s.flash("State loaded", fmt.Sprintf("Slot %d", slot+1))
 }
 
 // cycleSaveSlot moves the shortcut save target by dir and shows the new slot.
@@ -1060,15 +1048,10 @@ func (s *Shell) togglePause() {
 func (s *Shell) takeScreenshot() {
 	path, err := s.session.Screenshot()
 	if err != nil {
-		s.osd.Show(platform.Notice{Title: "Screenshot failed", Subtitle: err.Error(), Placement: platform.PlacementTopLeft})
+		s.flashErr("Screenshot failed", err)
 		return
 	}
-	s.osd.Show(platform.Notice{
-		Icon:      platform.IconCheck,
-		Title:     "Screenshot saved",
-		Subtitle:  filepath.Base(filepath.Dir(path)) + "/" + filepath.Base(path),
-		Placement: platform.PlacementTopLeft,
-	})
+	s.flash("Screenshot saved", filepath.Base(filepath.Dir(path))+"/"+filepath.Base(path))
 }
 
 // captureSystemScreenshot runs in Draw, after every overlay has been
@@ -1085,15 +1068,10 @@ func (s *Shell) captureSystemScreenshot(screen *ebiten.Image) {
 		err = game.WriteScreenshotPNG(path, game.Frame{Width: w, Height: h, RGBA: pixels})
 	}
 	if err != nil {
-		s.osd.Show(platform.Notice{Title: "Screenshot failed", Subtitle: err.Error(), Placement: platform.PlacementTopLeft})
+		s.flashErr("Screenshot failed", err)
 		return
 	}
-	s.osd.Show(platform.Notice{
-		Icon:      platform.IconCheck,
-		Title:     "Screenshot saved",
-		Subtitle:  filepath.Base(path),
-		Placement: platform.PlacementTopLeft,
-	})
+	s.flash("Screenshot saved", filepath.Base(path))
 }
 
 // --- platform.Card dialogs ---
@@ -1161,10 +1139,4 @@ func (s *Shell) applyCardChange() {
 	}
 	s.cardPrompted = false
 	s.replica.Reset()
-}
-
-// fatal reports a startup failure and exits.
-func fatal(err error) {
-	fmt.Fprintln(os.Stderr, err)
-	os.Exit(1)
 }

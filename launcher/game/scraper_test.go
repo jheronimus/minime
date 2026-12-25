@@ -271,15 +271,15 @@ func TestSSPickMedia(t *testing.T) {
 		{Type: "ss", Parent: "system", URL: "ss-system", Region: "us"},
 	}
 
-	if u, _, ok := ssPickMedia(medias, "wheel"); !ok || u != "wheel-wor" {
+	if u, _, ok := ssPickMediaTypes(medias, "wheel"); !ok || u != "wheel-wor" {
 		t.Errorf("wheel pick = %q ok=%v, want wheel-wor", u, ok)
 	}
 	// No wor/us/eu screenshot exists: falls back to the first entry, and the
 	// wrong-parent system media is never picked.
-	if u, _, ok := ssPickMedia(medias, "ss"); !ok || u != "ss-jp" {
+	if u, _, ok := ssPickMediaTypes(medias, "ss"); !ok || u != "ss-jp" {
 		t.Errorf("ss pick = %q ok=%v, want ss-jp", u, ok)
 	}
-	if _, _, ok := ssPickMedia(medias, "box-2D"); ok {
+	if _, _, ok := ssPickMediaTypes(medias, "box-2D"); ok {
 		t.Errorf("unknown type should not match")
 	}
 

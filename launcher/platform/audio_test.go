@@ -184,7 +184,7 @@ func TestTVRouteOwnsItsVolume(t *testing.T) {
 
 	// The TV route takes the keys away and pins the sink at full scale.
 	a.fixedLevel.Store(true)
-	a.pinLevel(100)
+	a.queueLevel(100)
 	if a.AddVolume(-20) {
 		t.Fatal("a TV route must ignore volume moves")
 	}

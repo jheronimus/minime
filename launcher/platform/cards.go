@@ -228,6 +228,15 @@ func (m *CardManager) ProbeAsync() {
 	}()
 }
 
+// setSlot stores the slot's data card, state and device and re-merges the
+// data card's BIOS files into the boot card.
+func (m *CardManager) setSlot(data *Card, state DataCardState, device string) {
+	m.mu.Lock()
+	m.data, m.state, m.device = data, state, device
+	m.mergeBIOSLocked()
+	m.mu.Unlock()
+}
+
 // Probe re-reads the second slot and reports whether anything changed. It only stats block devices unless a card actually appeared or disappeared, so it is cheap enough for the update loop.
 func (m *CardManager) Probe() bool {
 	m.op.Lock()
@@ -248,10 +257,7 @@ func (m *CardManager) Probe() bool {
 		if dev := mountSource(m.root); dev != "" && devicePresent(dev) {
 			card := Card{Root: m.root, Device: dev, Data: true}
 			_ = CheckDirs(card.Root)
-			m.mu.Lock()
-			m.data, m.state, m.device = &card, DataCardMounted, dev
-			m.mergeBIOSLocked()
-			m.mu.Unlock()
+			m.setSlot(&card, DataCardMounted, dev)
 			return true
 		}
 	}
@@ -263,20 +269,14 @@ func (m *CardManager) Probe() bool {
 		// The card was pulled: drop the mount so nothing writes into a dead
 		// device, and let the next scan hide its games.
 		unmountDir(data.Root)
-		m.mu.Lock()
-		m.data, m.state, m.device = nil, DataCardAbsent, ""
-		m.mergeBIOSLocked()
-		m.mu.Unlock()
+		m.setSlot(nil, DataCardAbsent, "")
 		return true
 	}
 
 	dev := secondSlotDevice(m.system.Root)
 	if dev == "" {
 		changed := state != DataCardAbsent
-		m.mu.Lock()
-		m.state, m.device = DataCardAbsent, ""
-		m.mergeBIOSLocked()
-		m.mu.Unlock()
+		m.setSlot(nil, DataCardAbsent, "")
 		return changed
 	}
 	// Already asked about this card: wait for an answer instead of asking
@@ -287,16 +287,10 @@ func (m *CardManager) Probe() bool {
 
 	card, err := mountDataCard(dev, m.root)
 	if err != nil {
-		m.mu.Lock()
-		m.state, m.device = DataCardNeedsFormat, dev
-		m.mergeBIOSLocked()
-		m.mu.Unlock()
+		m.setSlot(nil, DataCardNeedsFormat, dev)
 		return true
 	}
-	m.mu.Lock()
-	m.data, m.state, m.device = &card, DataCardMounted, dev
-	m.mergeBIOSLocked()
-	m.mu.Unlock()
+	m.setSlot(&card, DataCardMounted, dev)
 	return true
 }
 
@@ -323,10 +317,7 @@ func (m *CardManager) FormatPending() error {
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	m.data, m.state, m.device = &card, DataCardMounted, dev
-	m.mergeBIOSLocked()
-	m.mu.Unlock()
+	m.setSlot(&card, DataCardMounted, dev)
 	return nil
 }
 

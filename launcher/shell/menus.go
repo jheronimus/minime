@@ -1,5 +1,5 @@
-// menus.go owns the system menu: the full-screen list of stack the launcher
-// and the paused game navigate. A menu page is a List plus the page's own
+// menus.go owns the system menu: the full-screen stack of pages the launcher
+// and the paused game navigate. A menu page is a Page plus the page's own
 // update and draw behaviour, so the Menu itself only routes between stack and
 // the one dialog that may be up. The menus map names every page in order.
 package shell
@@ -58,7 +58,7 @@ type menuPageDef struct {
 	// radio, a core exposing no options).
 	empty string
 	// update routes one input poll through the page and returns the signal
-	// that leaves the menu.
+	// that leaves the menu; nil pages poll through subpage over items.
 	update func(m *Menu, pressed uint32) Signal
 	// back reports whether this poll asked to leave the page (B, or the key
 	// tester's Start+Select). The menu pops to the parent page when it does.
@@ -69,7 +69,7 @@ type menuPageDef struct {
 	// draw paints anything the page adds around its rows.
 	draw func(m *Menu, dst *ebiten.Image, content image.Rectangle)
 	// hints is the footer while the page is focused; nil falls back to Select/Back.
-	hints func(m *Menu) []barItem
+	hints []barItem
 }
 
 // menus is every menu page, keyed by its id. The order is the page's position
@@ -79,78 +79,67 @@ var menus = [...]menuPageDef{
 		title:  "Settings",
 		update: (*Menu).updateMain,
 		items:  (*Menu).mainItems,
-		hints:  (*Menu).mainHints,
 	},
 	pageOptions: {
-		title:  "Options",
-		update: (*Menu).updateOptions,
-		items:  (*Menu).optionsItems,
+		title: "Options",
+		items: (*Menu).optionsItems,
 	},
 	pageWiFi: {
 		title:  "Wi-Fi",
 		empty:  "Wi-Fi unavailable",
 		update: (*Menu).updateWiFi,
 		items:  (*Menu).wifiPageItems,
-		hints: func(*Menu) []barItem {
-			return []barItem{{Badge: "A", Text: "Select"}, {Badge: "X", Text: "Forget"}, {Badge: "B", Text: "Back"}}
-		},
+		hints:  []barItem{{Badge: "A", Text: "Select"}, {Badge: "X", Text: "Forget"}, {Badge: "B", Text: "Back"}},
 	},
 	pageBT: {
 		title:  "Bluetooth",
 		empty:  "Bluetooth unavailable",
 		update: (*Menu).updateBT,
 		items:  (*Menu).btPageItems,
-		hints: func(*Menu) []barItem {
-			return []barItem{{Badge: "A", Text: "Select"}, {Badge: "X", Text: "Unpair"}, {Badge: "B", Text: "Back"}}
-		},
+		hints:  []barItem{{Badge: "A", Text: "Select"}, {Badge: "X", Text: "Unpair"}, {Badge: "B", Text: "Back"}},
 	},
 	pageGameSettings: {
 		title:  "Emulation",
 		empty:  "No core options",
 		update: (*Menu).updateGameSettings,
 		items:  func(m *Menu) []row { return coreOptionItems(m.opt) },
-		hints:  func(*Menu) []barItem { return []barItem{{Badge: "X", Text: "Default"}, {Badge: "B", Text: "Back"}} },
+		hints:  []barItem{{Badge: "X", Text: "Default"}, {Badge: "B", Text: "Back"}},
 	},
 	pageEffects: {
 		title:  "Effects",
 		empty:  "No effects available",
 		update: (*Menu).updateEffects,
 		items:  func(m *Menu) []row { return coreOptionItems(m.opt) },
-		hints:  func(*Menu) []barItem { return []barItem{{Badge: "B", Text: "Back"}} },
+		hints:  []barItem{{Badge: "B", Text: "Back"}},
 	},
 	pageScreenScraper: {
-		title:  "ScreenScraper",
-		empty:  "ScreenScraper unavailable",
-		update: (*Menu).updateScreenScraper,
-		items:  (*Menu).screenScraperItems,
-		hints:  func(*Menu) []barItem { return []barItem{{Badge: "A", Text: "Edit"}, {Badge: "B", Text: "Back"}} },
+		title: "ScreenScraper",
+		empty: "ScreenScraper unavailable",
+		items: (*Menu).screenScraperItems,
+		hints: []barItem{{Badge: "A", Text: "Edit"}, {Badge: "B", Text: "Back"}},
 	},
 	pageInterface: {
-		title:  "Interface",
-		update: (*Menu).updateInterface,
-		items:  (*Menu).interfaceItems,
-		hints:  func(*Menu) []barItem { return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}} },
+		title: "Interface",
+		items: (*Menu).interfaceItems,
+		hints: []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}},
 	},
 	pageTime: {
-		title:  "Time",
-		update: (*Menu).updateTime,
-		items:  (*Menu).timeItems,
-		hints:  func(*Menu) []barItem { return []barItem{{Badge: "A", Text: "Change"}, {Badge: "B", Text: "Back"}} },
+		title: "Time",
+		items: (*Menu).timeItems,
+		hints: []barItem{{Badge: "A", Text: "Change"}, {Badge: "B", Text: "Back"}},
 	},
 	pagePower: {
-		title:  "Power",
-		update: (*Menu).updatePower,
-		items:  (*Menu).powerItems,
-		hints:  func(*Menu) []barItem { return []barItem{{Badge: "A", Text: "Change"}, {Badge: "B", Text: "Back"}} },
+		title: "Power",
+		items: (*Menu).powerItems,
+		hints: []barItem{{Badge: "A", Text: "Change"}, {Badge: "B", Text: "Back"}},
 	},
 	pageKeyTest: {
 		title: "Key tester",
 		back: func(m *Menu, pressed uint32) bool {
 			return m.quitChordHeld(pressed)
 		},
-		items: func(*Menu) []row { return nil },
 		draw:  (*Menu).drawKeyTest,
-		hints: func(*Menu) []barItem { return []barItem{{Badge: "START+SELECT", Text: "Quit"}} },
+		hints: []barItem{{Badge: "START+SELECT", Text: "Quit"}},
 	},
 }
 
@@ -411,12 +400,16 @@ func (m *Menu) Update(pressed uint32) Signal {
 	if m.dlg != nil {
 		return m.updateDialog(pressed)
 	}
-	if def := menus[m.page]; def.back != nil && def.back(m, pressed) {
+	def := menus[m.page]
+	if def.back != nil && def.back(m, pressed) {
 		m.backToParent()
 		return signalNone
 	}
-	if def := menus[m.page]; def.update != nil {
+	if def.update != nil {
 		return def.update(m, pressed)
+	}
+	if def.items != nil {
+		return m.subpage(pressed, def.items(m))
 	}
 	return signalNone
 }
@@ -529,7 +522,7 @@ func (m *Menu) openBT() {
 
 // powerToggleItem builds the pinned first row of a radio page: the radio's name
 // with its power state, noting an active scan.
-func powerToggleItem(label string, powered, scanning bool) row {
+func powerToggleItem(label string, powered, scanning bool, toggle func()) row {
 	value := "Off"
 	if powered {
 		value = "On"
@@ -537,7 +530,9 @@ func powerToggleItem(label string, powered, scanning bool) row {
 			value = "On (scanning...)"
 		}
 	}
-	return row{name: label, value: value, fixed: true}
+	return row{name: label, value: value, fixed: true,
+		open:  func() Signal { toggle(); return signalNone },
+		cycle: func(int) { toggle() }}
 }
 
 // wifiValue summarizes the Wi-Fi radio state for a menu row.
@@ -564,7 +559,14 @@ func (m *Menu) wifiPageItems() []row {
 		return nil
 	}
 	st := m.wifi.State()
-	items := []row{powerToggleItem("Wi-Fi", st.Powered, st.Scanning)}
+	toggle := func() {
+		target := !st.Powered
+		m.wifiScan.Reset()
+		m.wifiScan.Kick()
+		m.persistSetting(func(cfg *platform.Settings) { cfg.WiFiEnabled = new(target) })
+		m.wifi.SetPoweredAsync(target)
+	}
+	items := []row{powerToggleItem("Wi-Fi", st.Powered, st.Scanning, toggle)}
 	if !st.Powered {
 		return items
 	}
@@ -583,60 +585,30 @@ func (m *Menu) wifiPageItems() []row {
 		case n.Known:
 			right = "Saved"
 		}
-		items = append(items, row{name: n.SSID, value: right, valueIcons: icons})
+		items = append(items, row{
+			name: n.SSID, value: right, valueIcons: icons,
+			open: func() Signal {
+				if st.ConnectingPath == "" && !n.Connected {
+					if n.Known || n.Type == "open" {
+						m.connectWiFi(n, "")
+					} else {
+						m.askPassword(n, "")
+					}
+				}
+				return signalNone
+			},
+			aux: func() {
+				if n.Known || n.Connected {
+					go func() { _ = m.wifi.ForgetNetwork(n.Path) }()
+				}
+			},
+		})
 	}
 	return items
 }
 
 func (m *Menu) updateWiFi(pressed uint32) Signal {
-	if pressed&(1<<platform.DeviceIDJoypadB) != 0 {
-		m.backToParent()
-		return signalNone
-	}
-	if m.wifi == nil {
-		return signalNone
-	}
-
-	st := m.wifi.State()
-	l := m.Cur()
-	l.SetItems(m.wifiPageItems())
-	ev, moved := l.Update(pressed)
-	if moved {
-		m.wifiScan.Reset() // moved off the idle window: rescan soon
-	}
-	cur := l.Cursor()
-
-	if cur == 0 {
-		if ev == listConfirm || ev == listLeft || ev == listRight {
-			target := !st.Powered
-			m.wifiScan.Reset()
-			m.wifiScan.Kick()
-			m.persistSetting(func(cfg *platform.Settings) { cfg.WiFiEnabled = new(target) })
-			m.wifi.SetPoweredAsync(target)
-		}
-		return signalNone
-	}
-
-	if ev == listAux && pressed&(1<<platform.DeviceIDJoypadX) != 0 && st.Powered {
-		net := st.Networks[cur-1]
-		if net.Known || net.Connected {
-			go func() { _ = m.wifi.ForgetNetwork(net.Path) }()
-		}
-		return signalNone
-	}
-
-	if ev == listConfirm && st.Powered && st.ConnectingPath == "" {
-		net := st.Networks[cur-1]
-		if net.Connected {
-			return signalNone
-		}
-		if net.Known || net.Type == "open" {
-			m.connectWiFi(net, "")
-		} else {
-			m.askPassword(net, "")
-		}
-	}
-	return signalNone
+	return m.updateRadio(pressed, m.wifiPageItems, func() { m.wifiScan.Reset() }, nil)
 }
 
 // askPassword raises the keyboard prompt for joining a Wi-Fi network.
@@ -690,7 +662,12 @@ func (m *Menu) btPageItems() []row {
 		return nil
 	}
 	st := m.bt.State()
-	items := []row{powerToggleItem("Bluetooth", st.Powered, st.Discovering)}
+	toggle := func() {
+		target := !st.Powered
+		m.persistSetting(func(cfg *platform.Settings) { cfg.BluetoothEnabled = new(target) })
+		m.bt.SetPoweredAsync(target)
+	}
+	items := []row{powerToggleItem("Bluetooth", st.Powered, st.Discovering, toggle)}
 	if !st.Powered {
 		return items
 	}
@@ -704,61 +681,68 @@ func (m *Menu) btPageItems() []row {
 		case d.Paired:
 			right = d.Kind.String() + " | Paired"
 		}
-		items = append(items, row{name: d.Name, value: right})
+		items = append(items, row{
+			name: d.Name, value: right,
+			open: func() Signal {
+				if d.Connecting {
+					return signalNone
+				}
+				go func() {
+					if d.Connected {
+						_ = m.bt.Disconnect(d.Path)
+						return
+					}
+					if err := m.bt.Connect(d.Path); err != nil && !d.Paired {
+						// Silently drop unpaired stale device.
+						m.bt.DropDevice(d.Path)
+					}
+				}()
+				return signalNone
+			},
+			aux: func() { go func() { _ = m.bt.Unpair(d.Path) }() },
+		})
 	}
 	return items
 }
 
 func (m *Menu) updateBT(pressed uint32) Signal {
-	if pressed&(1<<platform.DeviceIDJoypadB) != 0 {
+	return m.updateRadio(pressed, m.btPageItems, nil, func() {
 		if m.bt != nil {
 			m.bt.StopDiscoveryAsync()
+		}
+	})
+}
+
+// updateRadio drives the shared radio-page input: B exits, A/◀▶ run the focused
+// row's open/cycle closures, and X runs its aux closure. onMove and onExit are
+// the page's own hooks; a nil backend yields no rows and stays inert.
+func (m *Menu) updateRadio(pressed uint32, build func() []row, onMove, onExit func()) Signal {
+	if pressed&(1<<platform.DeviceIDJoypadB) != 0 {
+		if onExit != nil {
+			onExit()
 		}
 		m.backToParent()
 		return signalNone
 	}
-	if m.bt == nil {
+	items := build()
+	if items == nil {
 		return signalNone
 	}
-
-	st := m.bt.State()
 	l := m.Cur()
-	l.SetItems(m.btPageItems())
-	ev, _ := l.Update(pressed)
-	cur := l.Cursor()
-
-	if cur == 0 {
-		if ev == listConfirm || ev == listLeft || ev == listRight {
-			target := !st.Powered
-			m.persistSetting(func(cfg *platform.Settings) { cfg.BluetoothEnabled = new(target) })
-			m.bt.SetPoweredAsync(target)
+	l.SetItems(items)
+	ev, moved := l.Update(pressed)
+	if moved && onMove != nil {
+		onMove()
+	}
+	if ev == listAux {
+		if pressed&(1<<platform.DeviceIDJoypadX) != 0 {
+			if it := l.Selected(); it.aux != nil {
+				it.aux()
+			}
 		}
 		return signalNone
 	}
-
-	if ev == listAux && pressed&(1<<platform.DeviceIDJoypadX) != 0 && st.Powered {
-		dev := st.Devices[cur-1]
-		go func() { _ = m.bt.Unpair(dev.Path) }()
-		return signalNone
-	}
-
-	if ev == listConfirm && st.Powered {
-		dev := st.Devices[cur-1]
-		if dev.Connecting {
-			return signalNone
-		}
-		go func() {
-			if dev.Connected {
-				_ = m.bt.Disconnect(dev.Path)
-				return
-			}
-			if err := m.bt.Connect(dev.Path); err != nil && !dev.Paired {
-				// Silently drop unpaired stale device.
-				m.bt.DropDevice(dev.Path)
-			}
-		}()
-	}
-	return signalNone
+	return runRow(l.Selected(), ev)
 }
 
 // --- Save states ---
@@ -803,7 +787,7 @@ func (m *Menu) stepSlot(dir int, save bool) {
 // saveSlot writes into the previewed slot, asking before overwriting.
 func (m *Menu) saveSlot(slot int) {
 	if _, exists := m.ssGame.Save(slot); exists {
-		m.askOverwrite(slot)
+		m.PromptOverwriteSave(slot)
 		return
 	}
 	m.saveState(slot)
@@ -838,8 +822,9 @@ func (m *Menu) saveState(slot int) {
 	m.ssSlot = slot
 }
 
-// askOverwrite raises the savestate overwrite confirmation.
-func (m *Menu) askOverwrite(slot int) {
+// PromptOverwriteSave asks whether to overwrite an occupied slot, resuming the
+// game once the prompt is answered. Used by the shortcut save action.
+func (m *Menu) PromptOverwriteSave(slot int) {
 	m.ssSlot = slot
 	m.dlg = NewDialog("Overwrite save?", fmt.Sprintf("Slot %d already has a save state.", slot+1), "Overwrite", "Cancel")
 	m.dlg.onAnswer = func(choice int, ev DialogEvent) {
@@ -849,10 +834,6 @@ func (m *Menu) askOverwrite(slot int) {
 	}
 	m.sfx.PlayNav()
 }
-
-// PromptOverwriteSave asks whether to overwrite an occupied slot, resuming the
-// game once the prompt is answered. Used by the shortcut save action.
-func (m *Menu) PromptOverwriteSave(slot int) { m.askOverwrite(slot) }
 
 // PromptLoadState asks whether to restore a slot, warning that the current
 // progress is lost, and resumes the game once the prompt is answered.
@@ -1028,10 +1009,6 @@ func (m *Menu) optionsItems() []row {
 	}
 }
 
-func (m *Menu) updateOptions(pressed uint32) Signal {
-	return m.subpage(pressed, m.optionsItems())
-}
-
 // subpage polls a page that only lists rows: B backs out to the page that
 // opened it, anything else runs the focused row's behaviour.
 func (m *Menu) subpage(pressed uint32, items []row) Signal {
@@ -1048,6 +1025,25 @@ func (m *Menu) subpage(pressed uint32, items []row) Signal {
 	return runRow(l.Selected(), ev)
 }
 
+// rowChoice builds a row whose value cycles: A and ▶ step forward, ◀ steps
+// back. step ignores its direction for a plain toggle.
+func rowChoice(name, value string, step func(dir int)) row {
+	return row{
+		name: name, value: value,
+		open:  func() Signal { step(1); return signalNone },
+		cycle: step,
+	}
+}
+
+// toggleRow builds an On/Off row that flips through flip.
+func toggleRow(name string, on bool, flip func()) row {
+	value := "Off"
+	if on {
+		value = "On"
+	}
+	return rowChoice(name, value, func(int) { flip() })
+}
+
 // --- Interface page ---
 
 func (m *Menu) toggleInterfaceSounds() {
@@ -1061,24 +1057,12 @@ func (m *Menu) toggleInterfaceSounds() {
 
 // interfaceItems builds the Interface page rows.
 func (m *Menu) interfaceItems() []row {
-	soundsVal := "On"
-	if m.settings != nil && !m.settings.Snapshot().SoundsEnabled() {
-		soundsVal = "Off"
-	}
+	soundsOn := m.settings == nil || m.settings.Snapshot().SoundsEnabled()
 	return []row{
-		{
-			name:  "Interface sounds",
-			value: soundsVal,
-			open:  func() Signal { m.toggleInterfaceSounds(); return signalNone },
-			cycle: func(int) { m.toggleInterfaceSounds() },
-		},
+		toggleRow("Interface sounds", soundsOn, m.toggleInterfaceSounds),
 		{name: "ScreenScraper account", value: m.scraperUser(), open: func() Signal { m.enterScreenScraper(); return signalNone }},
 		{name: "Key tester", open: func() Signal { m.enterKeyTest(); return signalNone }},
 	}
-}
-
-func (m *Menu) updateInterface(pressed uint32) Signal {
-	return m.subpage(pressed, m.interfaceItems())
 }
 
 // --- Time page ---
@@ -1115,18 +1099,15 @@ func (m *Menu) timeItems() []row {
 	if m.settings != nil {
 		clock = m.settings.Snapshot().Clock
 	}
-	show, twelve := "On", "24-hour"
-	if !clock.ShowTime() {
-		show = "Off"
-	}
+	twelve := "24-hour"
 	if clock.TwelveHour() {
 		twelve = "12-hour"
 	}
-	toggleShow := func() {
+	flipShow := func() {
 		next := !clock.ShowTime()
 		m.setClock(func(c *platform.ClockConfig) { c.Show = new(next) })
 	}
-	toggleFormat := func() {
+	flipFormat := func() {
 		next := !clock.TwelveHour()
 		m.setClock(func(c *platform.ClockConfig) { c.Hour12 = new(next) })
 	}
@@ -1138,20 +1119,10 @@ func (m *Menu) timeItems() []row {
 		m.setClock(func(c *platform.ClockConfig) { c.Zone = zone })
 	}
 	return []row{
-		{name: "Show time", value: show,
-			open:  func() Signal { toggleShow(); return signalNone },
-			cycle: func(int) { toggleShow() }},
-		{name: "Format", value: twelve,
-			open:  func() Signal { toggleFormat(); return signalNone },
-			cycle: func(int) { toggleFormat() }},
-		{name: "Time zone", value: utcOffsetLabel(clock.Zone),
-			open:  func() Signal { stepZone(1); return signalNone },
-			cycle: stepZone},
+		toggleRow("Show time", clock.ShowTime(), flipShow),
+		rowChoice("Format", twelve, func(int) { flipFormat() }),
+		rowChoice("Time zone", utcOffsetLabel(clock.Zone), stepZone),
 	}
-}
-
-func (m *Menu) updateTime(pressed uint32) Signal {
-	return m.subpage(pressed, m.timeItems())
 }
 
 // --- Power page ---
@@ -1172,14 +1143,7 @@ func (m *Menu) powerConfig() platform.PowerConfig {
 
 // powerToggle builds an on/off row for one Power flag.
 func (m *Menu) powerToggle(name string, on bool, set func(*platform.PowerConfig, *bool)) row {
-	flip := func() { m.setPower(func(c *platform.PowerConfig) { set(c, new(!on)) }) }
-	value := "Off"
-	if on {
-		value = "On"
-	}
-	return row{name: name, value: value,
-		open:  func() Signal { flip(); return signalNone },
-		cycle: func(int) { flip() }}
+	return toggleRow(name, on, func() { m.setPower(func(c *platform.PowerConfig) { set(c, new(!on)) }) })
 }
 
 // powerItems builds the Power page rows: the switch that arms the idle timers
@@ -1221,10 +1185,6 @@ func (m *Menu) powerHelp() []string {
 	}
 }
 
-func (m *Menu) updatePower(pressed uint32) Signal {
-	return m.subpage(pressed, m.powerItems())
-}
-
 // --- ScreenScraper account page ---
 
 func (m *Menu) enterScreenScraper() {
@@ -1260,10 +1220,6 @@ func (m *Menu) screenScraperItems() []row {
 		{name: "Password", value: pass,
 			open: func() Signal { m.askScraperCredential(true); return signalNone }},
 	}
-}
-
-func (m *Menu) updateScreenScraper(pressed uint32) Signal {
-	return m.subpage(pressed, m.screenScraperItems())
 }
 
 // askScraperCredential opens the keyboard for one credential. The field starts
@@ -1532,15 +1488,7 @@ func (m *Menu) startUpdateCheck() {
 func (m *Menu) updateDialog(pressed uint32) Signal {
 	d := m.dlg
 	ev := d.Classify(pressed)
-	switch ev {
-	case DialogMoved:
-		m.sfx.PlayNav()
-		return signalNone
-	case DialogCancelled:
-		m.sfx.PlayBack()
-	case DialogConfirmed:
-		m.sfx.PlayEnter()
-	default:
+	if !playDialogEvent(m.sfx, ev) {
 		return signalNone
 	}
 	m.dlg = nil
@@ -1615,8 +1563,11 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 
 // footerHints returns the contextual key hints for the current page.
 func (m *Menu) footerHints() []barItem {
+	if m.page == int(pageMain) {
+		return m.mainHints()
+	}
 	if h := menus[m.page].hints; h != nil {
-		return h(m)
+		return h
 	}
 	return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
 }

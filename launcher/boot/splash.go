@@ -267,65 +267,49 @@ func (s *SplashState) status() (bool, string, float64) {
 	return s.hasStatus, s.statusMsg, s.statusPct
 }
 
-// drawPillE draws the boot-progress pill with Ebiten primitives.
-func (s *SplashState) drawPillE(dst *ebiten.Image, w, h int) {
+// drawPill renders the shared boot-progress pill layout through the two
+// backends: surface paints a rounded rectangle and text centers one line.
+func (s *SplashState) drawPill(w, h int, surface func(r image.Rectangle, radius float32, fill, border color.RGBA, borderW float32), text func(string, float64, float64)) {
 	hasStatus, msg, pct := s.status()
 	if !hasStatus {
 		return
 	}
 	const pw, ph = 256, 38
-	px0 := (w - pw) / 2
-	py0 := h - 72
-	shell.DrawSurface(dst, image.Rect(px0, py0, px0+pw, py0+ph), shell.SurfaceOptions{
-		Radius:  shell.RadiusPill,
-		Fill:    shell.Palette.Surface,
-		Border:  shell.Palette.Border,
-		BorderW: 1,
-	})
-	shell.DrawText(dst, msg, float64(w)/2, float64(py0+7), shell.TextOptions{
-		Size:   shell.TextSmall,
-		Weight: shell.WeightSemiBold,
-		Color:  shell.Palette.Text,
-		Align:  shell.AlignCenter,
-	})
-	if pct >= 0 {
-		bx0, by0, bx1, by1 := px0+24, py0+27, px0+pw-24, py0+32
-		shell.DrawSurface(dst, image.Rect(bx0, by0, bx1, by1), shell.SurfaceOptions{
-			Radius: 2,
-			Fill:   shell.Palette.SurfaceMuted,
-		})
-		fw := int(float64(bx1-bx0) * pct)
-		if fw > 4 {
-			shell.DrawSurface(dst, image.Rect(bx0, by0, bx0+fw, by1), shell.SurfaceOptions{
-				Radius: 2,
-				Fill:   shell.Palette.Accent,
-			})
-		}
+	x, y := (w-pw)/2, h-72
+	surface(image.Rect(x, y, x+pw, y+ph), ph/2, shell.Palette.Surface, shell.Palette.Border, 1)
+	text(msg, float64(x)+float64(pw)/2, float64(y+7))
+	if pct < 0 {
+		return
 	}
+	track := image.Rect(x+24, y+27, x+pw-24, y+32)
+	surface(track, 2, shell.Palette.SurfaceMuted, color.RGBA{}, 0)
+	if fw := int(float64(track.Dx()) * pct); fw > 4 {
+		surface(image.Rect(track.Min.X, track.Min.Y, track.Min.X+fw, track.Max.Y), 2, shell.Palette.Accent, color.RGBA{}, 0)
+	}
+}
+
+// drawPillE draws the boot-progress pill with Ebiten primitives.
+func (s *SplashState) drawPillE(dst *ebiten.Image, w, h int) {
+	s.drawPill(w, h,
+		func(r image.Rectangle, radius float32, fill, border color.RGBA, borderW float32) {
+			shell.DrawSurface(dst, r, shell.SurfaceOptions{Radius: radius, Fill: fill, Border: border, BorderW: borderW})
+		},
+		func(msg string, cx, y float64) {
+			shell.DrawText(dst, msg, cx, y, shell.TextOptions{Size: shell.TextSmall, Weight: shell.WeightSemiBold, Color: shell.Palette.Text, Align: shell.AlignCenter})
+		})
 }
 
 // drawPillC draws the boot-progress pill with the CPU rasterizer.
 func (s *SplashState) drawPillC(dst *image.RGBA, w, h int, fonts *cpuFonts) {
-	hasStatus, msg, pct := s.status()
-	if !hasStatus {
-		return
-	}
-	const pw, ph = 256, 38
-	px0 := (w - pw) / 2
-	py0 := h - 72
-	fillRoundedRectRGBA(dst, px0, py0, px0+pw, py0+ph, ph/2, shell.Palette.Surface)
-	if face := fonts.get(13, shell.WeightRegular); face != nil {
-		mw := face.width(msg)
-		face.draw(dst, msg, float64(px0)+(float64(pw)-mw)/2, float64(py0+7), shell.Palette.Text)
-	}
-	if pct >= 0 {
-		bx0, by0, bx1, by1 := px0+24, py0+27, px0+pw-24, py0+32
-		fillRoundedRectRGBA(dst, bx0, by0, bx1, by1, 2, shell.Palette.SurfaceMuted)
-		fw := int(float64(bx1-bx0) * pct)
-		if fw > 4 {
-			fillRoundedRectRGBA(dst, bx0, by0, bx0+fw, by1, 2, shell.Palette.Accent)
-		}
-	}
+	s.drawPill(w, h,
+		func(r image.Rectangle, radius float32, fill, _ color.RGBA, _ float32) {
+			fillRoundedRectRGBA(dst, r.Min.X, r.Min.Y, r.Max.X, r.Max.Y, int(radius), fill)
+		},
+		func(msg string, cx, y float64) {
+			if face := fonts.get(13, shell.WeightRegular); face != nil {
+				face.draw(dst, msg, cx-face.width(msg)/2, y, shell.Palette.Text)
+			}
+		})
 }
 
 // --- Drivers ---

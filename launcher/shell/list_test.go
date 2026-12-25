@@ -180,7 +180,8 @@ func TestListFocusesLastGame(t *testing.T) {
 // frame, so a stale canvas must be redrawn and blitted even when the frame
 // itself is not worth presenting. Only a current canvas may idle.
 func TestListDrawRepaintsStaleCanvas(t *testing.T) {
-	b := &Shelf{}
+	b := NewShelf(ListConfig{Root: t.TempDir()})
+	defer func() { _ = b.Close() }()
 	dst := ebiten.NewImage(640, 480)
 
 	b.Invalidate()
@@ -248,7 +249,8 @@ func gameEditFixture(t *testing.T) (*Shelf, *gameEdit, string) {
 		t.Fatalf("games = %+v", games)
 	}
 
-	b := &Shelf{roots: []string{root}, dispatch: NewDispatcher()}
+	b := NewShelf(ListConfig{Root: filepath.Join(root, "roms")})
+	t.Cleanup(func() { _ = b.Close() })
 	ge := newGameEdit(games[0], nil)
 	b.edit = ge
 	return b, ge, filepath.Join(root, "roms")
@@ -456,7 +458,8 @@ func TestGameOptionsDelete(t *testing.T) {
 		t.Fatalf("games = %+v", games)
 	}
 
-	b := &Shelf{roots: []string{root}, dispatch: NewDispatcher()}
+	b := NewShelf(ListConfig{Root: roms})
+	t.Cleanup(func() { _ = b.Close() })
 	ge := newGameEdit(games[0], nil)
 	b.edit = ge
 

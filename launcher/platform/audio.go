@@ -249,10 +249,8 @@ func (a *Audio) AddVolume(delta int) bool {
 	return a.setVolume(a.volume()+delta, true)
 }
 
-// pinLevel applies a level to the live route without touching the saved
-// setting. The TV's full-scale ceiling is a property of that route, not the
-// user's handheld volume, so unplugging the TV must not inherit it.
-func (a *Audio) pinLevel(v int) {
+// queueLevel coalesces a pending mixer write so only the newest level runs.
+func (a *Audio) queueLevel(v int) {
 	select {
 	case <-a.volCh:
 	default:
@@ -275,12 +273,7 @@ func (a *Audio) setVolume(val int, announce bool) bool {
 	ctrl := a.mixerControl
 	settings := a.settings
 	if ctrl != "" {
-		// Coalesce pending updates so rapid key presses apply only the latest level in order.
-		select {
-		case <-a.volCh:
-		default:
-		}
-		a.volCh <- val
+		a.queueLevel(val)
 	}
 	a.mu.Unlock()
 
@@ -554,7 +547,7 @@ func (a *Audio) applyRoute() {
 		// The TV owns the gain, so the sink is pinned at full scale and the
 		// remote is the only volume control left. pinLevel leaves the saved
 		// handheld level alone for when the TV comes off.
-		a.pinLevel(100)
+		a.queueLevel(100)
 	}
 
 	if err := a.pulse.route(route, btAddr); err != nil {

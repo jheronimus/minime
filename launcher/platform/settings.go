@@ -169,16 +169,7 @@ func NewSettingsStore(path string) *SettingsStore {
 
 // recreate writes a fresh settings file holding the store's current state.
 func (s *SettingsStore) recreate() {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "settings: create dir for %s: %v\n", s.path, err)
-		return
-	}
-	data, err := json.MarshalIndent(s.data, "", "  ")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "settings: marshal defaults: %v\n", err)
-		return
-	}
-	if err := util.WriteFileAtomic(s.path, append(data, '\n'), 0644); err != nil {
+	if err := s.Update(func(*Settings) {}); err != nil {
 		fmt.Fprintf(os.Stderr, "settings: create %s: %v\n", s.path, err)
 	}
 }

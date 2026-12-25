@@ -29,10 +29,9 @@ import (
 // and artwork decoding live in library.go; this file is presentation and
 // input only.
 type Shelf struct {
-	lib *game.GameLibrary // nil in tests; the view then uses games directly
+	lib *game.GameLibrary
 
 	mu       sync.RWMutex
-	roots    []string // mirrors lib roots; tests set it directly
 	games    []game.Game
 	gamesGen uint64 // bumped on every games assignment; itemsGen is the generation items was built from
 	itemsGen uint64
@@ -103,7 +102,6 @@ func NewShelf(cfg ListConfig) *Shelf {
 		cfg.Root = cfg.Roots[0]
 	}
 	b := &Shelf{
-		roots:    []string{cfg.Root},
 		dispatch: NewDispatcher(),
 		sfx:      cfg.Sounds,
 		scraper:  cfg.Scraper,
@@ -116,7 +114,6 @@ func NewShelf(cfg ListConfig) *Shelf {
 		b.Invalidate()
 	})
 	if len(cfg.Roots) > 1 {
-		b.roots = slices.Clone(cfg.Roots)
 		b.lib.SetRoots(cfg.Roots)
 	}
 	if cfg.Scraper != nil {
@@ -132,9 +129,6 @@ func NewShelf(cfg ListConfig) *Shelf {
 
 // refreshGames mirrors the library's scan into the view and keeps the cursor in range.
 func (b *Shelf) refreshGames() {
-	if b.lib == nil {
-		return
-	}
 	games := b.lib.Games()
 	b.mu.Lock()
 	b.games = games
@@ -147,12 +141,7 @@ func (b *Shelf) refreshGames() {
 // SetRoots replaces the scanned ROM roots, e.g. when a data card is inserted or
 // removed, and rescans immediately so the list reflects the new cards.
 func (b *Shelf) SetRoots(romsDirs []string) {
-	b.mu.Lock()
-	b.roots = slices.Clone(romsDirs)
-	b.mu.Unlock()
-	if b.lib != nil {
-		b.lib.SetRoots(romsDirs)
-	}
+	b.lib.SetRoots(romsDirs)
 }
 
 // SetSettings attaches the settings store: its persisted last game seeds the
@@ -168,9 +157,7 @@ func (b *Shelf) SetSettings(s *platform.SettingsStore) {
 		}
 	}
 	b.mu.Unlock()
-	if b.lib != nil {
-		b.lib.SetSettings(s)
-	}
+	b.lib.SetSettings(s)
 	b.focusPending()
 	b.Invalidate()
 }
@@ -199,9 +186,7 @@ func (b *Shelf) focusPendingLocked() {
 
 // Close stops the library's background goroutines and releases the canvas.
 func (b *Shelf) Close() error {
-	if b.lib != nil {
-		_ = b.lib.Close()
-	}
+	_ = b.lib.Close()
 	if b.canvas != nil {
 		b.canvas.Deallocate()
 	}
@@ -225,12 +210,10 @@ func (b *Shelf) SetHDMIMode(on bool) {
 	b.mu.Lock()
 	b.hdmi = on
 	b.mu.Unlock()
-	if b.lib != nil {
-		if on {
-			b.lib.SetArtLimit(3 * gridColumns * gridRows)
-		} else {
-			b.lib.SetArtLimit(8)
-		}
+	if on {
+		b.lib.SetArtLimit(3 * gridColumns * gridRows)
+	} else {
+		b.lib.SetArtLimit(8)
 	}
 	b.Invalidate()
 }
@@ -424,35 +407,10 @@ func (b *Shelf) coreFor(romsDir, system, title string) (string, error) {
 }
 
 // rescan refreshes the game list after on-card changes (the options flow's
-// delete path). With a library attached the domain owns the scan; tests
-// without one rescan straight into the view.
+// delete path). The library domain owns the scan and notifies the view.
 func (b *Shelf) rescan() {
-	if b.lib != nil {
-		b.lib.Rescan()
-		b.refreshGames()
-		return
-	}
-	b.mu.RLock()
-	roots := slices.Clone(b.roots)
-	b.mu.RUnlock()
-	games, err := game.ScanROMs(roots...)
-	b.mu.Lock()
-	if err == nil {
-		b.games = games
-		b.gamesGen++
-		b.sel = min(b.sel, max(0, len(games)-1))
-		b.focusPendingLocked()
-	}
-	b.mu.Unlock()
-	b.Invalidate()
-}
-
-// artFor returns the artwork slot for the options flow's header thumbnail.
-func (b *Shelf) artFor(g game.Game) *game.ArtSlot {
-	if b.lib == nil {
-		return nil
-	}
-	return b.lib.ArtFor(g, nil, 0, 0)
+	b.lib.Rescan()
+	b.refreshGames()
 }
 
 // Draw renders the browser into dst, which reports whether dst was written.
@@ -462,9 +420,7 @@ func (b *Shelf) artFor(g game.Game) *game.ArtSlot {
 // waits for present, so an idle launcher still writes nothing and Ebiten
 // skips the buffer swap.
 func (b *Shelf) Draw(dst *ebiten.Image, present bool) bool {
-	if b.lib != nil {
-		b.lib.DrainArt()
-	}
+	b.lib.DrainArt()
 
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -520,7 +476,7 @@ func (b *Shelf) render(dst *ebiten.Image, w, h int) {
 	dst.Fill(theme.bg)
 
 	if b.edit != nil {
-		b.edit.draw(dst, w, h, b.artFor(b.edit.game))
+		b.edit.draw(dst, w, h, b.lib.ArtFor(b.edit.game, nil, 0, 0))
 		return
 	}
 
@@ -662,7 +618,7 @@ func (b *Shelf) drawGames(dst *ebiten.Image, w, h int) {
 		b.near[game.ArtKey(b.games[i])] = true
 	}
 	for i := from; i < to; i++ {
-		b.items[i].media = artMedia(b.games[i], b.ensureArt(b.games[i], b.near, cardW, cardH))
+		b.items[i].media = artMedia(b.games[i], b.lib.ArtFor(b.games[i], b.near, cardW, cardH))
 	}
 
 	if b.hdmi {
@@ -681,23 +637,12 @@ func cardSize(hdmi bool, w, h int) (int, int) {
 	return w * 68 / 100, h * 70 / 100
 }
 
-// ensureArt returns the artwork slot for a game through the library's decode
-// cache; nil when no library is attached (tests).
-func (b *Shelf) ensureArt(g game.Game, near map[string]bool, thumbW, thumbH int) *game.ArtSlot {
-	if b.lib == nil {
-		return nil
-	}
-	return b.lib.ArtFor(g, near, thumbW, thumbH)
-}
-
 // Invalidate marks the retained canvas stale so the next Draw re-renders it.
 func (b *Shelf) Invalidate() { b.version.Add(1) }
 
 // InvalidateArt drops the cached artwork for a game so the next Draw reloads it from disk. Called by the scraper when new art has landed.
 func (b *Shelf) InvalidateArt(system, title string) {
-	if b.lib != nil {
-		b.lib.InvalidateArt(system, title)
-	}
+	b.lib.InvalidateArt(system, title)
 }
 
 // --- Navigation ---
@@ -721,6 +666,26 @@ const (
 	geScreenDelete
 	geScreenCount
 )
+
+// geScreenDef is one screen of the editor flow: its row builder, input
+// handler, optional subtitle, and static footer hints.
+type geScreenDef struct {
+	update   func(*gameEdit, *Shelf, uint32)
+	items    func(*gameEdit) []row
+	subtitle func(*gameEdit) string
+	hints    []barItem
+}
+
+// geScreens is every editor screen keyed by its id. The order matches the
+// screen constants so a page id is also a table index.
+var geScreens = [...]geScreenDef{
+	geScreenEdit:    {update: (*gameEdit).updateEdit, items: (*gameEdit).editItems},
+	geScreenVersion: {update: (*gameEdit).updateVersion, items: (*gameEdit).versionItems, subtitle: (*gameEdit).versionSubtitle},
+	geScreenCore:    {update: (*gameEdit).updateCore, items: (*gameEdit).coreItems, subtitle: (*gameEdit).coreSubtitle},
+	geScreenMatches: {update: (*gameEdit).updateMatches, items: (*gameEdit).matchItems, subtitle: (*gameEdit).matchSubtitle},
+	geScreenPreview: {update: (*gameEdit).updatePreview, hints: []barItem{{Badge: "X", Text: "Set"}, {Badge: "B", Text: "Back"}}},
+	geScreenDelete:  {update: (*gameEdit).updateDelete, hints: []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Cancel"}}},
+}
 
 // gameEdit owns the editor's state for one game. All of it lives on the
 // Ebiten loop goroutine; scraper calls run on goroutines that post results
@@ -747,7 +712,6 @@ type gameEdit struct {
 	chosen         game.SSMatch
 
 	confirm *Dialog // delete confirmation on geScreenDelete
-	deleted bool    // set once deleteGame succeeds
 }
 
 // newGameEdit opens the editor for g.
@@ -838,11 +802,27 @@ func (ge *gameEdit) coreItems() []row {
 }
 
 func (ge *gameEdit) matchItems() []row {
+	if ge.searching {
+		return []row{{name: "Searching ScreenScraper…"}}
+	}
 	items := make([]row, len(ge.matches))
 	for i, mt := range ge.matches {
 		items[i] = row{name: mt.Name, value: mt.Value()}
 	}
 	return items
+}
+
+func (ge *gameEdit) versionSubtitle() string {
+	return fmt.Sprintf("%s · %d versions", ge.game.System, len(ge.game.Versions))
+}
+
+func (ge *gameEdit) coreSubtitle() string { return ge.game.System + " · Core" }
+
+func (ge *gameEdit) matchSubtitle() string {
+	if ge.searching {
+		return ge.game.System + " · Searching…"
+	}
+	return fmt.Sprintf("%s · %d results", ge.game.System, len(ge.matches))
 }
 
 // currentVersionIndex returns the remembered version's position, 0 for the original version when nothing is remembered.
@@ -920,20 +900,8 @@ func (ge *gameEdit) update(b *Shelf, pressed uint32) {
 		}
 		return
 	}
-
-	switch ge.page {
-	case geScreenEdit:
-		ge.updateEdit(b, pressed)
-	case geScreenVersion:
-		ge.updateVersion(b, pressed)
-	case geScreenCore:
-		ge.updateCore(b, pressed)
-	case geScreenMatches:
-		ge.updateMatches(b, pressed)
-	case geScreenPreview:
-		ge.updatePreview(b, pressed)
-	case geScreenDelete:
-		ge.updateDelete(b, pressed)
+	if def := geScreens[ge.page]; def.update != nil {
+		def.update(ge, b, pressed)
 	}
 }
 
@@ -1036,7 +1004,6 @@ func (ge *gameEdit) updateDelete(b *Shelf, pressed uint32) {
 			ge.backToParent()
 			return
 		}
-		ge.deleted = true
 		b.sfx.PlayEnter()
 		b.edit = nil
 		// The game list changed under the flow: rescan on the next Update.
@@ -1184,7 +1151,7 @@ func (ge *gameEdit) draw(dst *ebiten.Image, w, h int, thumb *game.ArtSlot) {
 		if ge.status != "" {
 			l.footer = TextBlock{Text: ge.status}
 		}
-		l.SetItems(ge.pageItems())
+		l.SetItems(geScreens[ge.page].items(ge))
 		l.drawCard(dst)
 	}
 	drawBottomBar(dst, 16, h-32, "", ge.hints())
@@ -1192,34 +1159,10 @@ func (ge *gameEdit) draw(dst *ebiten.Image, w, h int, thumb *game.ArtSlot) {
 
 // subtitle is the card header's second line: what the screen is showing.
 func (ge *gameEdit) subtitle() string {
-	switch ge.page {
-	case geScreenVersion:
-		return fmt.Sprintf("%s · %d versions", ge.game.System, len(ge.game.Versions))
-	case geScreenCore:
-		return ge.game.System + " · Core"
-	case geScreenMatches:
-		if ge.searching {
-			return ge.game.System + " · Searching…"
-		}
-		return fmt.Sprintf("%s · %d results", ge.game.System, len(ge.matches))
+	if s := geScreens[ge.page].subtitle; s != nil {
+		return s(ge)
 	}
 	return ge.game.System
-}
-
-// pageItems is the row set the current screen shows.
-func (ge *gameEdit) pageItems() []row {
-	switch ge.page {
-	case geScreenVersion:
-		return ge.versionItems()
-	case geScreenCore:
-		return ge.coreItems()
-	case geScreenMatches:
-		if ge.searching {
-			return []row{{name: "Searching ScreenScraper…"}}
-		}
-		return ge.matchItems()
-	}
-	return ge.editItems()
 }
 
 // hints is the footer: the focused row's hints, else the screen's own keys.
@@ -1227,12 +1170,8 @@ func (ge *gameEdit) hints() []barItem {
 	if ge.kb != nil {
 		return []barItem{{Badge: "A", Text: "Type"}, {Badge: "B", Text: "Cancel"}}
 	}
-	switch ge.page {
-	case geScreenPreview:
-		// The preview has no list of its own: X sets the art, B backs out.
-		return []barItem{{Badge: "X", Text: "Set"}, {Badge: "B", Text: "Back"}}
-	case geScreenDelete:
-		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Cancel"}}
+	if h := geScreens[ge.page].hints; h != nil {
+		return h
 	}
 	if h := ge.Cur().FocusedHints(); h != nil {
 		return h
@@ -1245,7 +1184,5 @@ func (ge *gameEdit) hints() []barItem {
 // ListConfig field.
 func (b *Shelf) SetScraper(s *game.Scraper) {
 	b.scraper = s
-	if b.lib != nil {
-		b.lib.SetScraper(s)
-	}
+	b.lib.SetScraper(s)
 }

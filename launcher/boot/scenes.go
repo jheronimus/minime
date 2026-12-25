@@ -297,6 +297,7 @@ const (
 	jinglePulse = 0.35
 	jingleTri   = 0.45
 	jingleSine  = 0.20
+	logoSize    = 68.0
 )
 
 var (
@@ -319,7 +320,6 @@ func ShutdownJingle() shell.Sound { return shutdownScene(0, 0).Sound() }
 
 // bootScene lays out the "minimē" boot score for a w×h screen.
 func bootScene(w, h int) *scene {
-	const logoSize = 68.0
 	yLogo := float64(h)/2 - 54
 
 	wMi := shell.TextWidth("mi", logoSize, shell.WeightBold)
@@ -352,7 +352,6 @@ func bootScene(w, h int) *scene {
 
 // shutdownScene lays out the "goodbyē" score for a w×h screen.
 func shutdownScene(w, h int) *scene {
-	const logoSize = 68.0
 	yLogo := float64(h)/2 - 54
 
 	wGood := shell.TextWidth("good", logoSize, shell.WeightBold)

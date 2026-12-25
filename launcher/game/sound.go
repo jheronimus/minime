@@ -77,11 +77,8 @@ func (s *Sound) SetRates(rateIn, rateOut int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.rateIn = rateIn
-	s.rateOut = rateOut
-	s.phase = 0
-	s.histL = [4]float64{}
-	s.histR = [4]float64{}
+	s.rateIn, s.rateOut = rateIn, rateOut
+	s.phase, s.histL, s.histR = 0, [4]float64{}, [4]float64{}
 }
 
 // audioReadIdlePoll bounds how long Read parks on an empty ring. The oto
@@ -107,9 +104,7 @@ func (s *Sound) Reset() {
 	}()
 
 	s.head, s.tail, s.size = 0, 0, 0
-	s.phase = 0
-	s.histL = [4]float64{}
-	s.histR = [4]float64{}
+	s.phase, s.histL, s.histR = 0, [4]float64{}, [4]float64{}
 }
 
 // Pause halts playback without touching pacing; used around suspend and the

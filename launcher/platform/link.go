@@ -146,7 +146,6 @@ type iwdOrderedNetwork struct {
 
 type iwdClient struct {
 	mu          sync.RWMutex
-	conn        *dbus.Conn
 	devPath     dbus.ObjectPath
 	state       WiFiState
 	lastScan    time.Time
@@ -169,45 +168,16 @@ func newIWDClient(notify func(Notice)) *iwdClient {
 		notify:      notify,
 		dbusLoop:    newDBusLoop(),
 	}
-
-	conn, err := dbus.SystemBus()
-	if err != nil {
-		return c
-	}
-	c.conn = conn
-
-	_ = conn.Export(c, iwdAgentPath, iwdAgentIface)
-	_ = conn.Object(iwdService, iwdAgentMgrPath).Call(iwdAgentMgr+".RegisterAgent", 0, iwdAgentPath).Err
-
-	watchDBusSignals(conn, iwdService)
-
-	c.refreshObjects()
-
-	c.start(conn, c.refreshObjects)
-	// Signals are the fast path; the slow ticker guarantees the cached state
-	// can never freeze on a missed signal or a wedged scan.
-	c.wg.Go(c.refreshLoop)
-
+	c.connect(iwdService, c.refreshObjects, func(conn *dbus.Conn) {
+		_ = conn.Export(c, iwdAgentPath, iwdAgentIface)
+		_ = dbusCall(conn.Object(iwdService, iwdAgentMgrPath), iwdAgentMgr+".RegisterAgent", 0, iwdAgentPath).Err
+	})
 	return c
 }
 
-// dbusCallTimeout bounds every iwd round trip so a hung daemon can never
+// dbusCallTimeout bounds every D-Bus round trip so a hung daemon can never
 // stall the refresh loops.
 const dbusCallTimeout = 5 * time.Second
-
-// refreshLoop re-reads iwd state on a slow ticker.
-func (c *iwdClient) refreshLoop() {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-c.stopCh:
-			return
-		case <-ticker.C:
-			c.refreshObjects()
-		}
-	}
-}
 
 func (c *iwdClient) State() WiFiState {
 	c.mu.RLock()
@@ -227,7 +197,7 @@ func (c *iwdClient) SetPowered(on bool) error {
 		return nil
 	}
 
-	err := iwdCall(conn.Object(iwdService, devPath),
+	err := dbusCall(conn.Object(iwdService, devPath),
 		dbusPropsIface+".Set", 0, iwdDeviceIface, "Powered", dbus.MakeVariant(on)).Err
 	if err == nil {
 		c.mu.Lock()
@@ -245,8 +215,9 @@ func (c *iwdClient) SetPowered(on bool) error {
 	return err
 }
 
-// iwdCall issues a bounded D-Bus method call: godbus Call has no default timeout, and a hung call would freeze the refresh loops and freeze the cached Wi-Fi state forever.
-func iwdCall(obj dbus.BusObject, method string, flags dbus.Flags, args ...any) *dbus.Call {
+// dbusCall issues a bounded D-Bus method call: godbus Call has no default
+// timeout, and a hung call would freeze the refresh loops and the cached state.
+func dbusCall(obj dbus.BusObject, method string, flags dbus.Flags, args ...any) *dbus.Call {
 	ctx, cancel := context.WithTimeout(context.Background(), dbusCallTimeout)
 	defer cancel()
 	return obj.CallWithContext(ctx, method, flags, args...)
@@ -269,7 +240,7 @@ func (c *iwdClient) Scan() error {
 	c.lastScan = time.Now()
 	c.mu.Unlock()
 
-	err := iwdCall(conn.Object(iwdService, devPath), iwdStationIface+".Scan", 0).Err
+	err := dbusCall(conn.Object(iwdService, devPath), iwdStationIface+".Scan", 0).Err
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "wifi: scan request failed: %v\n", err)
 	}
@@ -370,10 +341,10 @@ func (c *iwdClient) ForgetNetwork(path dbus.ObjectPath) error {
 
 	obj := conn.Object(iwdService, path)
 	var known dbus.ObjectPath
-	if err := iwdCall(obj, dbusPropsIface+".Get", 0, iwdNetworkIface, "KnownNetwork").Store(&known); err != nil {
+	if err := dbusCall(obj, dbusPropsIface+".Get", 0, iwdNetworkIface, "KnownNetwork").Store(&known); err != nil {
 		return err
 	}
-	if err := iwdCall(conn.Object(iwdService, known), iwdKnownNetworkIface+".Forget", 0).Err; err != nil {
+	if err := dbusCall(conn.Object(iwdService, known), iwdKnownNetworkIface+".Forget", 0).Err; err != nil {
 		return err
 	}
 	c.DropNetwork(path)
@@ -382,13 +353,9 @@ func (c *iwdClient) ForgetNetwork(path dbus.ObjectPath) error {
 }
 
 func (c *iwdClient) Close() error {
-	c.closeOnce.Do(func() {
-		close(c.stopCh)
-		if c.conn != nil {
-			_ = c.conn.Object(iwdService, iwdAgentMgrPath).Call(iwdAgentMgr+".UnregisterAgent", 0, iwdAgentPath).Err
-		}
+	c.close(func(conn *dbus.Conn) {
+		_ = dbusCall(conn.Object(iwdService, iwdAgentMgrPath), iwdAgentMgr+".UnregisterAgent", 0, iwdAgentPath).Err
 	})
-	c.wg.Wait()
 	return nil
 }
 
@@ -416,7 +383,7 @@ func (c *iwdClient) refreshObjects() {
 	}
 
 	var objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant
-	if err := iwdCall(c.conn.Object(iwdService, "/"), dbusObjMgrIface+".GetManagedObjects", 0).Store(&objs); err != nil {
+	if err := dbusCall(c.conn.Object(iwdService, "/"), dbusObjMgrIface+".GetManagedObjects", 0).Store(&objs); err != nil {
 		fmt.Fprintf(os.Stderr, "wifi: GetManagedObjects failed: %v\n", err)
 		return
 	}
@@ -464,7 +431,7 @@ func (c *iwdClient) refreshObjects() {
 
 	if devPath != "" && powered {
 		var ordered []iwdOrderedNetwork
-		if err := iwdCall(c.conn.Object(iwdService, devPath), iwdStationIface+".GetOrderedNetworks", 0).Store(&ordered); err != nil {
+		if err := dbusCall(c.conn.Object(iwdService, devPath), iwdStationIface+".GetOrderedNetworks", 0).Store(&ordered); err != nil {
 			fmt.Fprintf(os.Stderr, "wifi: GetOrderedNetworks failed: %v\n", err)
 		} else {
 			for _, o := range ordered {
@@ -620,7 +587,6 @@ const (
 
 type bluezClient struct {
 	mu          sync.RWMutex
-	conn        *dbus.Conn
 	adapterPath dbus.ObjectPath
 	state       BluetoothState
 	connecting  map[dbus.ObjectPath]bool
@@ -638,27 +604,12 @@ func newBluezClient(notify func(Notice)) *bluezClient {
 		notify:     notify,
 		dbusLoop:   newDBusLoop(),
 	}
-
-	conn, err := dbus.SystemBus()
-	if err != nil {
-		return c
-	}
-	c.conn = conn
-
-	_ = conn.Export(c, bluezAgentPath, bluezAgentIface)
-	_ = conn.Object(bluezService, bluezAgentMgrPath).Call(
-		bluezAgentMgr+".RegisterAgent", 0, bluezAgentPath, "NoInputNoOutput",
-	).Err
-	_ = conn.Object(bluezService, bluezAgentMgrPath).Call(
-		bluezAgentMgr+".RequestDefaultAgent", 0, bluezAgentPath,
-	).Err
-
-	watchDBusSignals(conn, bluezService)
-
-	c.refreshObjects()
-
-	c.start(conn, c.refreshObjects)
-
+	c.connect(bluezService, c.refreshObjects, func(conn *dbus.Conn) {
+		_ = conn.Export(c, bluezAgentPath, bluezAgentIface)
+		manager := conn.Object(bluezService, bluezAgentMgrPath)
+		_ = dbusCall(manager, bluezAgentMgr+".RegisterAgent", 0, bluezAgentPath, "NoInputNoOutput").Err
+		_ = dbusCall(manager, bluezAgentMgr+".RequestDefaultAgent", 0, bluezAgentPath).Err
+	})
 	return c
 }
 
@@ -684,7 +635,7 @@ func (c *bluezClient) SetPowered(on bool) error {
 		_ = c.StopDiscovery()
 	}
 
-	err := conn.Object(bluezService, adapter).Call(
+	err := dbusCall(conn.Object(bluezService, adapter),
 		dbusPropsIface+".Set", 0, bluezAdapterIface, "Powered", dbus.MakeVariant(on),
 	).Err
 	if err == nil {
@@ -714,8 +665,8 @@ func (c *bluezClient) StartDiscovery() error {
 	filter := map[string]dbus.Variant{
 		"Transport": dbus.MakeVariant("auto"),
 	}
-	_ = conn.Object(bluezService, adapter).Call(bluezAdapterIface+".SetDiscoveryFilter", 0, filter).Err
-	err := conn.Object(bluezService, adapter).Call(bluezAdapterIface+".StartDiscovery", 0).Err
+	_ = dbusCall(conn.Object(bluezService, adapter), bluezAdapterIface+".SetDiscoveryFilter", 0, filter).Err
+	err := dbusCall(conn.Object(bluezService, adapter), bluezAdapterIface+".StartDiscovery", 0).Err
 	if err == nil {
 		c.mu.Lock()
 		c.state.Discovering = true
@@ -735,7 +686,7 @@ func (c *bluezClient) StopDiscovery() error {
 		return nil
 	}
 
-	err := conn.Object(bluezService, adapter).Call(bluezAdapterIface+".StopDiscovery", 0).Err
+	err := dbusCall(conn.Object(bluezService, adapter), bluezAdapterIface+".StopDiscovery", 0).Err
 	c.mu.Lock()
 	c.state.Discovering = false
 	c.mu.Unlock()
@@ -783,12 +734,12 @@ func (c *bluezClient) Connect(path dbus.ObjectPath) error {
 
 	obj := conn.Object(bluezService, path)
 	if !paired {
-		if err := obj.Call(bluezDeviceIface+".Pair", 0).Err; err != nil {
+		if err := dbusCall(obj, bluezDeviceIface+".Pair", 0).Err; err != nil {
 			return err
 		}
-		_ = obj.Call(dbusPropsIface+".Set", 0, bluezDeviceIface, "Trusted", dbus.MakeVariant(true)).Err
+		_ = dbusCall(obj, dbusPropsIface+".Set", 0, bluezDeviceIface, "Trusted", dbus.MakeVariant(true)).Err
 	}
-	return obj.Call(bluezDeviceIface+".Connect", 0).Err
+	return dbusCall(obj, bluezDeviceIface+".Connect", 0).Err
 }
 
 func (c *bluezClient) Disconnect(path dbus.ObjectPath) error {
@@ -798,7 +749,7 @@ func (c *bluezClient) Disconnect(path dbus.ObjectPath) error {
 	if conn == nil {
 		return errors.New("dbus unavailable")
 	}
-	err := conn.Object(bluezService, path).Call(bluezDeviceIface+".Disconnect", 0).Err
+	err := dbusCall(conn.Object(bluezService, path), bluezDeviceIface+".Disconnect", 0).Err
 	c.refreshObjects()
 	return err
 }
@@ -820,7 +771,7 @@ func (c *bluezClient) Unpair(path dbus.ObjectPath) error {
 	if conn == nil || adapter == "" {
 		return nil
 	}
-	if err := conn.Object(bluezService, adapter).Call(bluezAdapterIface+".RemoveDevice", 0, path).Err; err != nil {
+	if err := dbusCall(conn.Object(bluezService, adapter), bluezAdapterIface+".RemoveDevice", 0, path).Err; err != nil {
 		return err
 	}
 	c.DropDevice(path)
@@ -829,16 +780,10 @@ func (c *bluezClient) Unpair(path dbus.ObjectPath) error {
 }
 
 func (c *bluezClient) Close() error {
-	c.closeOnce.Do(func() {
+	c.close(func(conn *dbus.Conn) {
 		_ = c.StopDiscovery()
-		close(c.stopCh)
-		if c.conn != nil {
-			_ = c.conn.Object(bluezService, bluezAgentMgrPath).Call(
-				bluezAgentMgr+".UnregisterAgent", 0, bluezAgentPath,
-			).Err
-		}
+		_ = dbusCall(conn.Object(bluezService, bluezAgentMgrPath), bluezAgentMgr+".UnregisterAgent", 0, bluezAgentPath).Err
 	})
-	c.wg.Wait()
 	return nil
 }
 
@@ -859,7 +804,7 @@ func (c *bluezClient) refreshObjects() {
 	}
 
 	var objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant
-	if err := c.conn.Object(bluezService, "/").Call(dbusObjMgrIface+".GetManagedObjects", 0).Store(&objs); err != nil {
+	if err := dbusCall(c.conn.Object(bluezService, "/"), dbusObjMgrIface+".GetManagedObjects", 0).Store(&objs); err != nil {
 		return
 	}
 
@@ -1004,8 +949,11 @@ func watchDBusSignals(conn *dbus.Conn, service string) {
 	)
 }
 
-// dbusLoop carries the signal-loop lifecycle both backends share.
+// dbusLoop carries the connection lifecycle both backends embed: the system
+// bus, the agent registration hook, the signal loop and the slow refresh
+// ticker that recovers from a missed signal.
 type dbusLoop struct {
+	conn      *dbus.Conn
 	stopCh    chan struct{}
 	closeOnce sync.Once
 	sigCh     chan *dbus.Signal
@@ -1017,6 +965,46 @@ func newDBusLoop() dbusLoop {
 		stopCh: make(chan struct{}),
 		sigCh:  make(chan *dbus.Signal, 32),
 	}
+}
+
+// connect opens the system bus, runs register (agent export and manager
+// setup), wires the service's signals, refreshes once, and starts the signal
+// loop plus the slow refresh ticker. A nil bus leaves the client inert.
+func (d *dbusLoop) connect(service string, refresh func(), register func(*dbus.Conn)) {
+	conn, err := dbus.SystemBus()
+	if err != nil {
+		return
+	}
+	d.conn = conn
+	if register != nil {
+		register(conn)
+	}
+	watchDBusSignals(conn, service)
+	refresh()
+	d.start(conn, refresh)
+	d.wg.Go(func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-d.stopCh:
+				return
+			case <-ticker.C:
+				refresh()
+			}
+		}
+	})
+}
+
+// close stops the loops and unregisters the agent; unregister may be nil.
+func (d *dbusLoop) close(unregister func(*dbus.Conn)) {
+	d.closeOnce.Do(func() {
+		close(d.stopCh)
+		if d.conn != nil && unregister != nil {
+			unregister(d.conn)
+		}
+	})
+	d.wg.Wait()
 }
 
 // start wires the connection's signal stream into the loop and launches

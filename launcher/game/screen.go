@@ -582,83 +582,53 @@ func (s *Screen) lookupBezelAsset() string {
 	return path
 }
 
+// choiceOption builds one Effects row; pairs lists alternating value/label
+// choices.
+func choiceOption(key, label, value, def, desc string, pairs ...string) CoreOption {
+	opt := CoreOption{Key: key, Label: label, Value: value, Default: def, Description: desc}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		opt.Choices = append(opt.Choices, CoreOptionChoice{Value: pairs[i], Label: pairs[i+1]})
+	}
+	return opt
+}
+
 // Options snapshots the Effects page rows. It uses CoreOption so the menu
 // renders it with the same choice-list primitives as core options.
 func (s *Screen) Options() []CoreOption {
-	opts := []CoreOption{{
-		Key:         "scaling",
-		Label:       "Scaling",
-		Value:       string(s.cfg.Scaling),
-		Default:     "",
-		Description: "Native uses integer scaling.\nAspect preserves the core's aspect ratio.\nStretch fills the screen with non-square pixels.",
-		Choices: []CoreOptionChoice{
-			{Value: "", Label: "Aspect"},
-			{Value: "native", Label: "Native"},
-			{Value: "stretch", Label: "Stretch"},
-		},
-	}}
-
+	opts := []CoreOption{choiceOption(
+		"scaling", "Scaling", string(s.cfg.Scaling), "",
+		"Native uses integer scaling.\nAspect preserves the core's aspect ratio.\nStretch fills the screen with non-square pixels.",
+		"", "Aspect", "native", "Native", "stretch", "Stretch",
+	)}
 	if s.cfg.Scaling == platform.ScalingNative {
-		opts = append(opts, CoreOption{
-			Key:         "scale",
-			Label:       "Scale factor",
-			Value:       strconv.Itoa(s.cfg.Scale),
-			Default:     "0",
-			Description: "Force the integer multiple used by Native scaling.\nAuto picks the largest that fits the screen.",
-			Choices: []CoreOptionChoice{
-				{Value: "0", Label: "Auto"},
-				{Value: "1", Label: "1x"},
-				{Value: "2", Label: "2x"},
-				{Value: "3", Label: "3x"},
-				{Value: "4", Label: "4x"},
-			},
-		})
+		opts = append(opts, choiceOption(
+			"scale", "Scale factor", strconv.Itoa(s.cfg.Scale), "0",
+			"Force the integer multiple used by Native scaling.\nAuto picks the largest that fits the screen.",
+			"0", "Auto", "1", "1x", "2", "2x", "3", "3x", "4", "4x",
+		))
 	}
-
 	opts = append(opts,
-		CoreOption{
-			Key:         "effect",
-			Label:       "Screen effect",
-			Value:       string(s.cfg.Effect),
-			Default:     "",
-			Description: "Grid simulates an LCD pixel grid.\nScanlines simulate CRT lines.\nEffects look best with Native scaling.",
-			Choices: []CoreOptionChoice{
-				{Value: "", Label: "Off"},
-				{Value: "grid", Label: "Grid"},
-				{Value: "scanlines", Label: "Scanlines"},
-			},
-		},
-		CoreOption{
-			Key:         "sharpness",
-			Label:       "Filter",
-			Value:       s.cfg.Filter,
-			Default:     "",
-			Description: "Sharp keeps hard pixel edges. Pixels can look uneven and shimmer while the screen moves.\nCrisp uses whole-number pixels, then a light smooth. Even pixel sizes, slightly soft joins.\nSmooth keeps pixels sharp and smooths only their edges. No shimmer while the screen moves.\nSoft smooths the whole picture. Easiest on the eyes, least detail.",
-			Choices: []CoreOptionChoice{
-				{Value: "", Label: "Sharp"},
-				{Value: "crisp", Label: "Crisp"},
-				{Value: "smooth", Label: "Smooth"},
-				{Value: "soft", Label: "Soft"},
-			},
-		},
+		choiceOption(
+			"effect", "Screen effect", string(s.cfg.Effect), "",
+			"Grid simulates an LCD pixel grid.\nScanlines simulate CRT lines.\nEffects look best with Native scaling.",
+			"", "Off", "grid", "Grid", "scanlines", "Scanlines",
+		),
+		choiceOption(
+			"sharpness", "Filter", s.cfg.Filter, "",
+			"Sharp keeps hard pixel edges. Pixels can look uneven and shimmer while the screen moves.\nCrisp uses whole-number pixels, then a light smooth. Even pixel sizes, slightly soft joins.\nSmooth keeps pixels sharp and smooths only their edges. No shimmer while the screen moves.\nSoft smooths the whole picture. Easiest on the eyes, least detail.",
+			"", "Sharp", "crisp", "Crisp", "smooth", "Smooth", "soft", "Soft",
+		),
 	)
-
 	if s.HasBezel() {
 		bezel := "off"
 		if s.BezelOn() {
 			bezel = "on"
 		}
-		opts = append(opts, CoreOption{
-			Key:         "bezel",
-			Label:       "Bezel",
-			Value:       bezel,
-			Default:     "off",
-			Description: "Frame the game with the system's 640x480 bezel artwork.",
-			Choices: []CoreOptionChoice{
-				{Value: "off", Label: "Off"},
-				{Value: "on", Label: "On"},
-			},
-		})
+		opts = append(opts, choiceOption(
+			"bezel", "Bezel", bezel, "off",
+			"Frame the game with the system's 640x480 bezel artwork.",
+			"off", "Off", "on", "On",
+		))
 	}
 	return opts
 }
@@ -668,38 +638,23 @@ func (s *Screen) Options() []CoreOption {
 func (s *Screen) SetOption(key, value string) {
 	switch key {
 	case "scaling":
-		switch platform.ScalingMode(value) {
-		case platform.ScalingNative, platform.ScalingStretch:
-			s.cfg.Scaling = platform.ScalingMode(value)
-		default:
-			s.cfg.Scaling = platform.ScalingAspect
-		}
+		s.cfg.Scaling = platform.ScalingMode(value)
 	case "scale":
 		n, err := strconv.Atoi(value)
 		if err != nil {
 			return
 		}
-		s.cfg.Scale = max(0, min(4, n))
+		s.cfg.Scale = n
 	case "effect":
-		switch platform.ScreenEffect(value) {
-		case platform.EffectGrid, platform.EffectScanlines:
-			s.cfg.Effect = platform.ScreenEffect(value)
-		default:
-			s.cfg.Effect = platform.EffectNone
-		}
+		s.cfg.Effect = platform.ScreenEffect(value)
 	case "sharpness":
-		switch value {
-		case "soft", "smooth", "crisp":
-			s.cfg.Filter = value
-		default:
-			s.cfg.Filter = ""
-		}
+		s.cfg.Filter = value
 	case "bezel":
-		on := value == "on"
-		s.cfg.Bezel = &on
+		s.cfg.Bezel = new(value == "on")
 	default:
 		return
 	}
+	s.cfg = normalizeEffects(s.cfg)
 	s.save()
 }
 

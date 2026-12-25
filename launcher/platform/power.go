@@ -363,20 +363,27 @@ func (p *Power) tickIdle() {
 	p.powerOff("Idle")
 }
 
+// announcePowerOff shows the power-off notice on the main goroutine, banking
+// the running session first so the subtitle reports what happened to it.
+func (p *Power) announcePowerOff(title string, duration time.Duration) {
+	if p.deps.OnMain == nil {
+		return
+	}
+	p.deps.OnMain(func() {
+		subtitle := "Powering off..."
+		if p.deps.BankState != nil {
+			subtitle = p.deps.BankState()
+		}
+		if p.deps.Notify != nil {
+			p.deps.Notify(Notice{Title: title, Subtitle: subtitle, Placement: PlacementTopCenter, Duration: duration})
+		}
+	})
+}
+
 // powerOff banks the running session and raises the graceful shutdown, with an
 // OSD notice titled title explaining who asked for it.
 func (p *Power) powerOff(title string) {
-	if p.deps.OnMain != nil {
-		p.deps.OnMain(func() {
-			subtitle := "Powering off..."
-			if p.deps.BankState != nil {
-				subtitle = p.deps.BankState()
-			}
-			if p.deps.Notify != nil {
-				p.deps.Notify(Notice{Title: title, Subtitle: subtitle, Placement: PlacementTopCenter})
-			}
-		})
-	}
+	p.announcePowerOff(title, 0)
 	if p.deps.PowerOffRequest != nil {
 		p.deps.PowerOffRequest()
 	}
@@ -615,22 +622,7 @@ func (p *Power) checkLowBattery() {
 	if !p.lowBatteryAt.CompareAndSwap(0, armed) {
 		return
 	}
-	if p.deps.OnMain != nil {
-		p.deps.OnMain(func() {
-			subtitle := "Powering off..."
-			if p.deps.BankState != nil {
-				subtitle = p.deps.BankState()
-			}
-			if p.deps.Notify != nil {
-				p.deps.Notify(Notice{
-					Title:     "Battery low",
-					Subtitle:  subtitle,
-					Placement: PlacementTopCenter,
-					Duration:  lowBatteryDeadline,
-				})
-			}
-		})
-	}
+	p.announcePowerOff("Battery low", lowBatteryDeadline)
 	go p.fireLowBattery(armed)
 }
 

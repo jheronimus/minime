@@ -53,7 +53,7 @@ func main() {
 		// shutdown splash plays and the card is released before the power state
 		// changes.
 		if err := boot.PowerOff(audio.soundsNow, false); err != nil {
-			fatal(err)
+			util.Fatal(err)
 		}
 		return
 	}
@@ -88,20 +88,20 @@ func main() {
 			return
 		}
 		if err := boot.PowerOff(audio.soundsNow, req == shell.PowerRequestRestart); err != nil {
-			fatal(fmt.Errorf("power: %w", err))
+			util.Fatal(fmt.Errorf("power: %w", err))
 		}
 	}()
 	defer app.Close()
 
 	util.BootProfile("ebiten.run.begin")
 	if err := ebiten.RunGame(app); err != nil && !errors.Is(err, ebiten.Termination) {
-		fatal(fmt.Errorf("launcher: %w", err))
+		util.Fatal(fmt.Errorf("launcher: %w", err))
 	}
 	if app.RestartForDisplay() {
 		// The temporary state is saved before the exec; the next process
 		// resumes and removes it.
 		if err := boot.RestartUI(app.Session(), app.CurrentLaunch()); err != nil {
-			fatal(fmt.Errorf("restart for display: %w", err))
+			util.Fatal(fmt.Errorf("restart for display: %w", err))
 		}
 	}
 }
@@ -161,7 +161,7 @@ func initRuntime() {
 	}
 
 	if err := platform.CheckDirs("."); err != nil {
-		fatal(fmt.Errorf("create directories: %w", err))
+		util.Fatal(fmt.Errorf("create directories: %w", err))
 	}
 	// Reclaim ROM extractions from a run that was killed before it could clean
 	// up; without this a 32 MB /tmp fills after a handful of power losses.
@@ -266,12 +266,6 @@ func (b *audioBoot) wait() (*platform.Audio, *shell.SoundEffects, error) {
 		return nil, nil, fmt.Errorf("initialize audio: %w", b.err)
 	}
 	return b.audio, b.sfx, nil
-}
-
-// fatal reports a startup failure and exits.
-func fatal(err error) {
-	fmt.Fprintln(os.Stderr, err)
-	os.Exit(1)
 }
 
 // HandleCLI parses the command line and runs the one-shot commands (-update) before the GUI exists. shutdown asks main to show the shutdown splash and power off instead of starting the launcher; handled is true when the process must exit with code.

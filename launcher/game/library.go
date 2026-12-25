@@ -655,7 +655,7 @@ func (l *GameLibrary) ArtFor(g Game, near map[string]bool, thumbW, thumbH int) *
 
 	job := artJob{
 		key:       key,
-		bgPaths:   artBgPaths(g.RomsDir(), g.System, g.Title),
+		bgPaths:   artPaths(g.RomsDir(), g.System, g.Title),
 		logoPaths: artLogoPaths(g.RomsDir(), g.System, g.Title),
 		thumbW:    thumbW,
 		thumbH:    thumbH,

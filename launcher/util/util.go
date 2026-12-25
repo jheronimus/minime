@@ -105,6 +105,12 @@ func CopyFile(src, dst string) error {
 	return nil
 }
 
+// Fatal reports a startup failure and exits.
+func Fatal(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
+}
+
 // Kick delivers a wake token without blocking: a token already pending
 // guarantees the receiver re-checks its work.
 func Kick(ch chan struct{}) {

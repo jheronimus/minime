@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -527,11 +529,7 @@ func (is *InputService) ExternalControllers() []Controller {
 	for _, c := range byPort {
 		out = append(out, c)
 	}
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j-1].Port > out[j].Port; j-- {
-			out[j-1], out[j] = out[j], out[j-1]
-		}
-	}
+	slices.SortFunc(out, func(a, b Controller) int { return cmp.Compare(a.Port, b.Port) })
 	return out
 }
 
@@ -563,33 +561,15 @@ func hasKeyCode(path string, codes ...uint16) bool {
 	return false
 }
 
-// hasGamepadCapability reports whether the node exposes BTN_GAMEPAD (0x130) or BTN_JOYSTICK (0x120). The key capability bitset is a list of 64-bit words; the gamepad range lives in word 4 (bits 256-319).
+// hasGamepadCapability reports whether the node exposes BTN_JOYSTICK (0x120)
+// or any BTN_GAMEPAD code (0x130-0x13F).
 func hasGamepadCapability(path string) bool {
-	raw := readSysInput(path, filepath.Join("capabilities", "key"))
-	fields := strings.Fields(raw)
-	// sysfs prints high words first; find the word covering bits 288-319.
-	for i, f := range fields {
-		v, err := strconv.ParseUint(strings.TrimPrefix(f, "0x"), 16, 64)
-		if err != nil {
-			continue
-		}
-		// words printed high-to-low; the number of words tells the base.
-		base := (len(fields) - 1 - i) * 64
-		if base > 319 {
-			continue
-		}
-		if base <= 0x120 && 0x120 < base+64 && v&(1<<(0x120-base)) != 0 {
-			return true
-		}
-		if base <= 0x130 && 0x130 < base+64 {
-			// Any BTN_GAMEPAD bit marks the node as a pad.
-			gamepadMask := uint64(0xFFFF) << (0x130 - base)
-			if v&gamepadMask != 0 {
-				return true
-			}
-		}
+	codes := make([]uint16, 0, 17)
+	codes = append(codes, 0x120)
+	for code := uint16(0x130); code < 0x140; code++ {
+		codes = append(codes, code)
 	}
-	return false
+	return hasKeyCode(path, codes...)
 }
 
 // RawState returns the full button + virtual action bitmask (including ActionMenu) across every controller. UI navigation uses the union so any connected pad can drive the launcher.

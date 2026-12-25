@@ -76,6 +76,23 @@ func (d *Dialog) WithProgress(p func() UpdateProgress) *Dialog {
 // Cursor returns the focused action.
 func (d *Dialog) Cursor() int { return d.sel }
 
+// playDialogEvent plays the interface cue for ev and reports whether the
+// dialog finished; a moved cursor or an idle poll keeps it open.
+func playDialogEvent(sfx *SoundEffects, ev DialogEvent) bool {
+	switch ev {
+	case DialogMoved:
+		sfx.PlayNav()
+		return false
+	case DialogConfirmed:
+		sfx.PlayEnter()
+	case DialogCancelled:
+		sfx.PlayBack()
+	default:
+		return false
+	}
+	return true
+}
+
 // Classify turns one input poll into a dialog answer: A and Start confirm,
 // arrows move between actions and B dismisses. A dialog with a field routes the
 // poll to its keyboard instead.

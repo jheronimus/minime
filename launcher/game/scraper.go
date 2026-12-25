@@ -218,17 +218,21 @@ func (m SSMatch) Value() string {
 	return "Unknown platform"
 }
 
+// ssQuery sends one API GET against base with q encoded as its query string.
+func ssQuery(ctx context.Context, base string, q url.Values) ([]byte, error) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, fmt.Errorf("screenscraper: parsing %s: %w", base, err)
+	}
+	u.RawQuery = q.Encode()
+	return ssGet(ctx, u.String())
+}
+
 // ssSearch queries ScreenScraper's game search by name. No system filter: a rescrape is correcting a bad match, and the right game may sit on another platform.
 func ssSearch(ctx context.Context, user, pass, query string) ([]SSMatch, error) {
-	u, err := url.Parse(ssSearchURL)
-	if err != nil {
-		return nil, fmt.Errorf("screenscraper: parsing search url: %w", err)
-	}
 	q := ssAPIQuery(user, pass)
 	q.Set("recherche", query)
-	u.RawQuery = q.Encode()
-
-	body, err := ssGet(ctx, u.String())
+	body, err := ssQuery(ctx, ssSearchURL, q)
 	if err != nil {
 		return nil, err
 	}
@@ -280,13 +284,7 @@ func ssGameMedias(ctx context.Context, user, pass, id string) ([]ssMedia, error)
 // ssFetchMedias runs one jeuInfos query and decodes the game's media list.
 // ScreenScraper answers some lookup misses as plain text.
 func ssFetchMedias(ctx context.Context, q url.Values) ([]ssMedia, error) {
-	u, err := url.Parse(ssBaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("screenscraper: parsing base url: %w", err)
-	}
-	u.RawQuery = q.Encode()
-
-	body, err := ssGet(ctx, u.String())
+	body, err := ssQuery(ctx, ssBaseURL, q)
 	if err != nil {
 		return nil, err
 	}
@@ -353,12 +351,9 @@ func ssTrimBody(b []byte) string {
 	return s
 }
 
-// ssPickMedia returns the URL and format of the highest-priority media of the requested type, preferring regions wor → us → eu → jp over any region.
-func ssPickMedia(medias []ssMedia, mediaType string) (url, format string, ok bool) {
-	return ssPickMediaTypes(medias, mediaType)
-}
-
-// ssPickMediaTypes is ssPickMedia with synonyms: ScreenScraper files HD and alternate wheel art under wheel-hd, wheel-carbon and wheel-steel, so only asking for "wheel" silently misses games that carry just one of those.
+// ssPickMediaTypes returns the URL and format of the highest-priority media of
+// the requested types, preferring regions wor → us → eu → jp over any region.
+// Synonyms cover ScreenScraper's wheel-hd, wheel-carbon and wheel-steel art.
 func ssPickMediaTypes(medias []ssMedia, mediaTypes ...string) (url, format string, ok bool) {
 	for _, region := range ssRegions {
 		for _, mediaType := range mediaTypes {
@@ -396,18 +391,6 @@ func ssFetch(ctx context.Context, rawURL string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
 
-// ssDownload saves a media URL to dst atomically.
-func ssDownload(ctx context.Context, rawURL, dst string) error {
-	data, err := ssFetch(ctx, rawURL)
-	if err != nil {
-		return err
-	}
-	if err := util.WriteFileAtomic(dst, data, 0644); err != nil {
-		return fmt.Errorf("saving media to %s: %w", dst, err)
-	}
-	return nil
-}
-
 // SSMediaDir is where scraped art lives for a system. The dot-prefixed .info directory is ignored by the ROM scanner and file watcher.
 func SSMediaDir(romsDir, system string) string {
 	return filepath.Join(romsDir, system, ".info", "media")
@@ -422,11 +405,6 @@ func artPaths(romsDir, system, stem string) []string {
 		filepath.Join(dir, stem+".jpg"),
 		filepath.Join(dir, stem+".jpeg"),
 	}
-}
-
-// artBgPaths lists the screenshot candidates for a game: the dimmed background layer of the game card. This function owns the on-disk art naming contract for the whole package: the scraper writes to these paths and the browser reads from them, so neither side may guess a layout the other doesn't know.
-func artBgPaths(romsDir, system, title string) []string {
-	return artPaths(romsDir, system, title)
 }
 
 // artLogoPaths lists the wheel-logo candidates drawn over the screenshot.
@@ -648,7 +626,7 @@ func (s *Scraper) needsArt(g Game) bool {
 	romsDir := s.romsDirFor(g)
 	status := LibraryRecord(romsDir, g.System, g.Title).ScrapeStatus
 	if status == ScrapeStatusPending &&
-		slices.ContainsFunc(artBgPaths(romsDir, g.System, g.Title), fileExists) &&
+		slices.ContainsFunc(artPaths(romsDir, g.System, g.Title), fileExists) &&
 		slices.ContainsFunc(artLogoPaths(romsDir, g.System, g.Title), fileExists) {
 		if err := librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped); err != nil {
 			s.report(fmt.Sprintf("Saving scraper status for %s failed: %v", g.Title, err))
@@ -699,34 +677,35 @@ func (s *Scraper) scrapeOne(g Game) error {
 		return err
 	}
 
-	ssURL, ssFormat, hasSS := ssPickMedia(medias, "ss")
+	ssURL, ssFormat, hasSS := ssPickMediaTypes(medias, "ss")
 	wheelURL, wheelFormat, hasWheel := ssPickMediaTypes(medias,
 		"wheel", "wheel-hd", "wheel-carbon", "wheel-steel")
 	if !hasSS && !hasWheel {
 		return ErrNotFound
 	}
 
-	dir := SSMediaDir(s.romsDirFor(g), g.System)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("screenscraper: creating media dir: %w", err)
-	}
-
-	saved, failed := false, false
-	if hasSS {
+	fetch := func(u string) []byte {
 		s.pace()
-		if err := ssDownload(ctx, ssURL, filepath.Join(dir, ssArtName(g.Title, ssFormat))); err == nil {
-			saved = true
-		} else {
-			failed = true
+		data, err := ssFetch(ctx, u)
+		if err != nil {
+			return nil
 		}
+		return data
+	}
+	var bg, wheel []byte
+	var bgExt, wheelExt string
+	failed := false
+	if hasSS {
+		bg, bgExt = fetch(ssURL), ssFormat
+		failed = failed || bg == nil
 	}
 	if hasWheel {
-		s.pace()
-		if err := ssDownload(ctx, wheelURL, filepath.Join(dir, ssArtName(g.Title+"_wheel", wheelFormat))); err == nil {
-			saved = true
-		} else {
-			failed = true
-		}
+		wheel, wheelExt = fetch(wheelURL), wheelFormat
+		failed = failed || wheel == nil
+	}
+	saved, err := writeGameArt(s.romsDirFor(g), g.System, g.Title, bg, wheel, bgExt, wheelExt)
+	if err != nil {
+		return err
 	}
 	if saved && s.onArt != nil {
 		s.onArt(g.System, g.Title)
@@ -829,20 +808,18 @@ func (s *Scraper) MatchArt(ctx context.Context, match SSMatch) (SSMatchArt, erro
 	if err != nil {
 		return SSMatchArt{}, err
 	}
+	fetch := func(types ...string) (data []byte, format string) {
+		url, format, ok := ssPickMediaTypes(medias, types...)
+		if !ok {
+			return nil, ""
+		}
+		s.pace()
+		data, _ = ssFetch(ctx, url)
+		return data, format
+	}
 	var art SSMatchArt
-	if url, format, ok := ssPickMedia(medias, "ss"); ok {
-		s.pace()
-		if data, err := ssFetch(ctx, url); err == nil {
-			art.BG, art.BGExt = data, format
-		}
-	}
-	if url, format, ok := ssPickMediaTypes(medias,
-		"wheel", "wheel-hd", "wheel-carbon", "wheel-steel"); ok {
-		s.pace()
-		if data, err := ssFetch(ctx, url); err == nil {
-			art.Wheel, art.WheelExt = data, format
-		}
-	}
+	art.BG, art.BGExt = fetch("ss")
+	art.Wheel, art.WheelExt = fetch("wheel", "wheel-hd", "wheel-carbon", "wheel-steel")
 	if art.BG == nil && art.Wheel == nil {
 		return SSMatchArt{}, ErrNotFound
 	}
@@ -852,24 +829,9 @@ func (s *Scraper) MatchArt(ctx context.Context, match SSMatch) (SSMatchArt, erro
 // ApplyMatch writes a match's art under the game's title — the on-disk naming contract the browser reads — and marks the game scraped.
 func (s *Scraper) ApplyMatch(g Game, art SSMatchArt) error {
 	romsDir := s.romsDirFor(g)
-	dir := SSMediaDir(romsDir, g.System)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("screenscraper: creating media dir: %w", err)
-	}
-	wrote := false
-	if len(art.BG) > 0 {
-		if err := writeArtCandidates(dir, artBgPaths(romsDir, g.System, g.Title),
-			ssArtName(g.Title, art.BGExt), art.BG); err != nil {
-			return err
-		}
-		wrote = true
-	}
-	if len(art.Wheel) > 0 {
-		if err := writeArtCandidates(dir, artLogoPaths(romsDir, g.System, g.Title),
-			ssArtName(g.Title+"_wheel", art.WheelExt), art.Wheel); err != nil {
-			return err
-		}
-		wrote = true
+	wrote, err := writeGameArt(romsDir, g.System, g.Title, art.BG, art.Wheel, art.BGExt, art.WheelExt)
+	if err != nil {
+		return err
 	}
 	if !wrote {
 		return ErrNotFound
@@ -878,6 +840,30 @@ func (s *Scraper) ApplyMatch(g Game, art SSMatchArt) error {
 		s.onArt(g.System, g.Title)
 	}
 	return librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped)
+}
+
+// writeGameArt writes a game's screenshot and wheel under its media directory
+// and cleans stale extension candidates, so an old png cannot shadow new jpg
+// art. It reports whether anything was written.
+func writeGameArt(romsDir, system, title string, bg, wheel []byte, bgExt, wheelExt string) (bool, error) {
+	dir := SSMediaDir(romsDir, system)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return false, fmt.Errorf("screenscraper: creating media dir: %w", err)
+	}
+	wrote := false
+	for _, art := range []struct {
+		data      []byte
+		stem, ext string
+	}{{bg, title, bgExt}, {wheel, title + "_wheel", wheelExt}} {
+		if len(art.data) == 0 {
+			continue
+		}
+		if err := writeArtCandidates(dir, artPaths(romsDir, system, art.stem), ssArtName(art.stem, art.ext), art.data); err != nil {
+			return false, err
+		}
+		wrote = true
+	}
+	return wrote, nil
 }
 
 // writeArtCandidates saves one art file under its media name and removes the other extension candidates, so an old png cannot shadow a new jpg.
@@ -894,7 +880,7 @@ func writeArtCandidates(dir string, candidates []string, name string, data []byt
 // RemoveGameMedia deletes a game's scraped art from its card and empties the .info directory when nothing is left in it, and clears the persisted last-game focus when it pointed at the removed game. Called by the game removal flow and by library reconcile when the watcher finds a game's ROM gone.
 func RemoveGameMedia(settings *platform.SettingsStore, romsDir, system, title string) {
 	for _, p := range append(
-		artBgPaths(romsDir, system, title),
+		artPaths(romsDir, system, title),
 		artLogoPaths(romsDir, system, title)...,
 	) {
 		_ = os.Remove(p)
