@@ -22,14 +22,6 @@ type stageStats struct {
 	calls int
 }
 
-func (s *stageStats) add(d time.Duration) {
-	s.total += d
-	s.calls++
-	if d > s.max {
-		s.max = d
-	}
-}
-
 // avg returns the mean duration, or zero when the stage never ran.
 func (s *stageStats) avg() time.Duration {
 	if s.calls == 0 {
@@ -79,7 +71,12 @@ func (p *frameProfiler) record(s *stageStats, start time.Time) {
 	if p == nil || !p.enabled || start.IsZero() {
 		return
 	}
-	s.add(time.Since(start))
+	d := time.Since(start)
+	s.total += d
+	s.calls++
+	if d > s.max {
+		s.max = d
+	}
 }
 
 // frame accounts for one completed emulation frame and emits the report once a

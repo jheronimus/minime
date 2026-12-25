@@ -52,7 +52,7 @@ type Shell struct {
 	video    *platform.Video
 	input    *platform.InputService
 	audio    *platform.Audio
-	browser  *Shelf
+	browser  *GameList
 	menu     *Menu
 	scraper  *game.Scraper
 	wifi     platform.WiFiBackend
@@ -322,7 +322,13 @@ func (s *Shell) initServices() {
 	s.cards.SetNotify(s.notify)
 	s.cards.SetOnChange(func(state platform.DataCardState, device string) {
 		s.dispatch.Post(func() {
-			s.applyCardChange()
+			if s.cards != nil {
+				if s.browser != nil {
+					s.browser.SetRoots(s.cards.RomDirs())
+				}
+				s.cardPrompted = false
+				s.replica.Reset()
+			}
 			switch state {
 			case platform.DataCardMounted:
 				// A card can carry newer settings; reconcile once per insertion.
@@ -339,7 +345,7 @@ func (s *Shell) initServices() {
 	}
 	s.cards.Watch()
 
-	browser := NewShelf(ListConfig{
+	browser := NewGameList(GameListConfig{
 		Roots:    s.cards.RomDirs(),
 		Sounds:   sfx,
 		Settings: s.settings,
@@ -1127,16 +1133,4 @@ func (s *Shell) confirmSettingsAdoption() {
 			s.requestRestart()
 		}
 	}
-}
-
-// applyCardChange refreshes the browser library after the second slot changes.
-func (s *Shell) applyCardChange() {
-	if s.cards == nil {
-		return
-	}
-	if s.browser != nil {
-		s.browser.SetRoots(s.cards.RomDirs())
-	}
-	s.cardPrompted = false
-	s.replica.Reset()
 }

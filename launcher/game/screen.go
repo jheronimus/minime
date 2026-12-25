@@ -339,11 +339,6 @@ func (s *Screen) applyGeometry(geom GameGeometry) {
 	}
 }
 
-// aspectRatio is the geometry the core most recently published.
-func (s *Screen) aspectRatio() float64 {
-	return math.Float64frombits(s.aspect.Load())
-}
-
 // --- Presentation ---
 
 // draw uploads the newest completed frame, if one arrived, and presents it.
@@ -378,7 +373,7 @@ func (s *Screen) present(dst, frame *ebiten.Image) {
 		return
 	}
 
-	ar := s.aspectRatio()
+	ar := math.Float64frombits(s.aspect.Load())
 	if ar <= 0 {
 		ar = cw / ch
 	}

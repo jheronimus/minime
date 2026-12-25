@@ -204,7 +204,13 @@ func (l *Page) Draw(dst *ebiten.Image, r image.Rectangle) {
 	if l.footer.Text != "" {
 		band := r
 		band.Min.Y = band.Max.Y - 40
-		drawFooter(dst, l, band)
+		t := l.footer
+		if t.AutoScroll {
+			drawAutoScrollText(dst, band, t.Text, time.Since(t.Since))
+		} else {
+			drawWrappedText(dst, image.Rect(band.Min.X, band.Min.Y+2, band.Max.X, band.Max.Y), t.Text,
+				TextOptions{Size: textSmall, Color: theme.textMuted})
+		}
 		r.Max.Y -= 40
 	}
 
@@ -239,9 +245,6 @@ const (
 	listRight                 // ▶ on the focused row
 	listAux                   // X/Y/L/R/Select — the host inspects pressed
 )
-
-// rowLineH is the height of one line of a row's label.
-const rowLineH = int(textBody+2) * 5 / 4
 
 // rowStyle is how one row is painted. A centered row is a dialog action; a
 // filled row sits inside a card.
@@ -348,17 +351,6 @@ type TextBlock struct {
 	Text       string
 	AutoScroll bool      // scroll long text a line at a time
 	Since      time.Time // when the text appeared, for the scroll clock
-}
-
-// drawFooter paints a list's reserved band.
-func drawFooter(dst *ebiten.Image, l *Page, r image.Rectangle) {
-	t := l.footer
-	if t.AutoScroll {
-		drawAutoScrollText(dst, r, t.Text, time.Since(t.Since))
-		return
-	}
-	drawWrappedText(dst, image.Rect(r.Min.X, r.Min.Y+2, r.Max.X, r.Max.Y), t.Text,
-		TextOptions{Size: textSmall, Color: theme.textMuted})
 }
 
 // drawCard floats the page as a focused card over the frame behind it: header
@@ -529,7 +521,13 @@ func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption str
 		caption = title
 	}
 	if caption != "" {
-		drawScrimBadge(dst, r, caption)
+		const badgeH = 24
+		w := int(TextWidth(caption, textSmall, weightRegular)) + 20
+		x := r.Min.X + 12
+		y := r.Max.Y - badgeH - 12
+		DrawSurface(dst, image.Rect(x, y, x+w, y+badgeH), SurfaceOptions{Radius: RadiusPill, Fill: color.RGBA{20, 18, 16, 0xAA}})
+		DrawText(dst, caption, float64(x+10), float64(vcenterY(y, badgeH, textSmall, weightRegular)),
+			TextOptions{Size: textSmall, Color: theme.onAccent})
 	}
 	drawFocusRing(dst, r, radius, focused)
 }
@@ -544,17 +542,6 @@ func drawFocusRing(dst *ebiten.Image, r image.Rectangle, radius float32, focused
 	path := roundedPath(float32(r.Min.X)+1.5, float32(r.Min.Y)+1.5, float32(r.Dx())-3, float32(r.Dy())-3, radius-1.5)
 	vector.StrokePath(dst, path, &vector.StrokeOptions{Width: 3, LineJoin: vector.LineJoinRound},
 		&vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
-}
-
-// drawScrimBadge paints the bottom-left pill used on savestate previews.
-func drawScrimBadge(dst *ebiten.Image, r image.Rectangle, s string) {
-	const badgeH = 24
-	w := int(TextWidth(s, textSmall, weightRegular)) + 20
-	x := r.Min.X + 12
-	y := r.Max.Y - badgeH - 12
-	DrawSurface(dst, image.Rect(x, y, x+w, y+badgeH), SurfaceOptions{Radius: RadiusPill, Fill: color.RGBA{20, 18, 16, 0xAA}})
-	DrawText(dst, s, float64(x+10), float64(vcenterY(y, badgeH, textSmall, weightRegular)),
-		TextOptions{Size: textSmall, Color: theme.onAccent})
 }
 
 // drawRadio paints a small radio indicator centered at (x, y).
@@ -1575,11 +1562,6 @@ func (b uiBar) draw(dst *ebiten.Image, x, y int) {
 		}
 		x += b.drawItem(dst, x, y, it)
 	}
-}
-
-// drawRight renders the strip right-aligned, ending at right.
-func (b uiBar) drawRight(dst *ebiten.Image, right, y int) {
-	b.draw(dst, right-b.width(), y)
 }
 
 // drawItem renders one cell at x and returns its content width.

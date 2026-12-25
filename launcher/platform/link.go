@@ -981,7 +981,8 @@ func (d *dbusLoop) connect(service string, refresh func(), register func(*dbus.C
 	}
 	watchDBusSignals(conn, service)
 	refresh()
-	d.start(conn, refresh)
+	conn.Signal(d.sigCh)
+	d.wg.Go(func() { d.run(refresh) })
 	d.wg.Go(func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
@@ -1005,15 +1006,6 @@ func (d *dbusLoop) close(unregister func(*dbus.Conn)) {
 		}
 	})
 	d.wg.Wait()
-}
-
-// start wires the connection's signal stream into the loop and launches
-// dispatch; refresh re-reads the backend's state on every signal.
-func (d *dbusLoop) start(conn *dbus.Conn, refresh func()) {
-	conn.Signal(d.sigCh)
-	d.wg.Go(func() {
-		d.run(refresh)
-	})
 }
 
 // run dispatches each signal to refresh until the loop is stopped or the connection closes.

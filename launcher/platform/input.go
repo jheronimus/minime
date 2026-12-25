@@ -307,12 +307,6 @@ func (is *InputService) SetSwitchHandler(fn func(code uint16, value int32)) {
 	is.mu.Unlock()
 }
 
-func (is *InputService) switchHandler() func(uint16, int32) {
-	is.mu.Lock()
-	defer is.mu.Unlock()
-	return is.onSwitch
-}
-
 // Events returns the receive-only channel for shortcut notifications.
 func (is *InputService) Events() <-chan ShortcutAction {
 	return is.events
@@ -806,7 +800,10 @@ func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 	}
 	if ev.Type == evSw {
 		if ev.Code == SwitchLid || ev.Code == SwitchHeadphoneInsert {
-			if fn := is.switchHandler(); fn != nil {
+			is.mu.Lock()
+			fn := is.onSwitch
+			is.mu.Unlock()
+			if fn != nil {
 				fn(ev.Code, ev.Value)
 			} else if ev.Code == SwitchLid && ev.Value == 1 {
 				is.emit(ShortcutSuspend)

@@ -74,7 +74,8 @@ func DrawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
 	if s.Time != "" {
 		items = append(items, barItem{Text: s.Time, Primary: true})
 	}
-	uiBar{items: items, band: band, iconSize: 18, gap: igap}.drawRight(dst, w-margin, trayY)
+	bar := uiBar{items: items, band: band, iconSize: 18, gap: igap}
+	bar.draw(dst, w-margin-bar.width(), trayY)
 }
 
 // drawBottomBar paints one screen's bottom strip: the transient status message

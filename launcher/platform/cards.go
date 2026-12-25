@@ -233,7 +233,9 @@ func (m *CardManager) ProbeAsync() {
 func (m *CardManager) setSlot(data *Card, state DataCardState, device string) {
 	m.mu.Lock()
 	m.data, m.state, m.device = data, state, device
-	m.mergeBIOSLocked()
+	if m.data != nil {
+		mergeBIOSFiles(m.data.BiosDir(), m.system.BiosDir())
+	}
 	m.mu.Unlock()
 }
 
@@ -407,14 +409,6 @@ func mountDataCard(dev, root string) (Card, error) {
 		return Card{}, err
 	}
 	return card, nil
-}
-
-// mergeBIOSLocked copies any BIOS file from the data card that the boot card does not have yet. Cores get one system directory and may write into it, so the boot card's copy stays authoritative and real. Must hold m.mu for writing.
-func (m *CardManager) mergeBIOSLocked() {
-	if m.data == nil {
-		return
-	}
-	mergeBIOSFiles(m.data.BiosDir(), m.system.BiosDir())
 }
 
 // mergeBIOSFiles copies every file of src that dst is missing.

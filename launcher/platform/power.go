@@ -623,15 +623,14 @@ func (p *Power) checkLowBattery() {
 		return
 	}
 	p.announcePowerOff("Battery low", lowBatteryDeadline)
-	go p.fireLowBattery(armed)
-}
-
-// fireLowBattery waits out the countdown and requests the power-off, unless the countdown was rearmed in the meantime (then the new sleeper fires).
-func (p *Power) fireLowBattery(armed int64) {
-	time.Sleep(time.Until(time.Unix(0, armed)))
-	if p.lowBatteryAt.CompareAndSwap(armed, 0) && p.deps.PowerOffRequest != nil {
-		p.deps.PowerOffRequest()
-	}
+	// Wait out the countdown and request the power-off, unless the countdown was
+	// rearmed in the meantime (then the new sleeper fires).
+	go func() {
+		time.Sleep(time.Until(time.Unix(0, armed)))
+		if p.lowBatteryAt.CompareAndSwap(armed, 0) && p.deps.PowerOffRequest != nil {
+			p.deps.PowerOffRequest()
+		}
+	}()
 }
 
 func ReadTrimmed(path string) (string, error) {

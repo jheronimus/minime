@@ -116,7 +116,7 @@ func TestListFileWatch(t *testing.T) {
 	}
 	roms := filepath.Join(root, "roms")
 
-	b := NewShelf(ListConfig{Root: roms})
+	b := NewGameList(GameListConfig{Root: roms})
 	defer func() { _ = b.Close() }()
 
 	mustWriteFile(t, filepath.Join(roms, "gb", "Tetris (World).gb"), "")
@@ -148,7 +148,7 @@ func TestListFocusesLastGame(t *testing.T) {
 	setLast := func(g *platform.LastGame) {
 		_ = settings.Update(func(cfg *platform.Settings) { cfg.LastGame = g })
 	}
-	b := NewShelf(ListConfig{Root: roms})
+	b := NewGameList(GameListConfig{Root: roms})
 	defer func() { _ = b.Close() }()
 	focusedTitle := func() string {
 		b.mu.RLock()
@@ -180,7 +180,7 @@ func TestListFocusesLastGame(t *testing.T) {
 // frame, so a stale canvas must be redrawn and blitted even when the frame
 // itself is not worth presenting. Only a current canvas may idle.
 func TestListDrawRepaintsStaleCanvas(t *testing.T) {
-	b := NewShelf(ListConfig{Root: t.TempDir()})
+	b := NewGameList(GameListConfig{Root: t.TempDir()})
 	defer func() { _ = b.Close() }()
 	dst := ebiten.NewImage(640, 480)
 
@@ -210,7 +210,7 @@ func TestListUpdatePressedInput(t *testing.T) {
 	t.Cleanup(func() { game.CoreDir = oldCoreDir })
 	mustWriteFile(t, filepath.Join(core, "mgba_libretro.so"), "")
 
-	b := NewShelf(ListConfig{Root: filepath.Join(root, "roms")})
+	b := NewGameList(GameListConfig{Root: filepath.Join(root, "roms")})
 	b.refreshGames()
 	if len(b.games) != 1 {
 		t.Fatalf("games = %+v", b.games)
@@ -225,7 +225,7 @@ func TestListUpdatePressedInput(t *testing.T) {
 
 // gameEditFixture builds a list and an open editor over a two-version Game Boy
 // Advance game, with two cores installed.
-func gameEditFixture(t *testing.T) (*Shelf, *gameEdit, string) {
+func gameEditFixture(t *testing.T) (*GameList, *gameEdit, string) {
 	t.Helper()
 	root := t.TempDir()
 	roms := filepath.Join(root, "roms", "gba")
@@ -249,7 +249,7 @@ func gameEditFixture(t *testing.T) (*Shelf, *gameEdit, string) {
 		t.Fatalf("games = %+v", games)
 	}
 
-	b := NewShelf(ListConfig{Root: filepath.Join(root, "roms")})
+	b := NewGameList(GameListConfig{Root: filepath.Join(root, "roms")})
 	t.Cleanup(func() { _ = b.Close() })
 	ge := newGameEdit(games[0], nil)
 	b.edit = ge
@@ -258,7 +258,7 @@ func gameEditFixture(t *testing.T) (*Shelf, *gameEdit, string) {
 
 // drainDispatch drains the list's posted results; cond-style helpers call it
 // before checking their condition.
-func drainDispatch(b *Shelf) { b.dispatch.Drain() }
+func drainDispatch(b *GameList) { b.dispatch.Drain() }
 
 func TestGameEditVersionAndCore(t *testing.T) {
 	b, ge, roms := gameEditFixture(t)
@@ -458,7 +458,7 @@ func TestGameOptionsDelete(t *testing.T) {
 		t.Fatalf("games = %+v", games)
 	}
 
-	b := NewShelf(ListConfig{Root: roms})
+	b := NewGameList(GameListConfig{Root: roms})
 	t.Cleanup(func() { _ = b.Close() })
 	ge := newGameEdit(games[0], nil)
 	b.edit = ge

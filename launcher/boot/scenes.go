@@ -253,14 +253,6 @@ type scene struct {
 	fadeDur float64
 }
 
-// fade returns the scene's global fade-out factor at time t.
-func (s *scene) fade(t float64) float64 {
-	if s.fadeAt <= 0 || t < s.fadeAt {
-		return 1
-	}
-	return max(0, 1-util.EaseInCubic((t-s.fadeAt)/s.fadeDur))
-}
-
 // Sound renders the scene's notes into a playable sequence, timing each
 // note to its beat.
 func (s *scene) Sound() shell.Sound {
@@ -277,7 +269,10 @@ func (s *scene) Sound() shell.Sound {
 }
 
 func (s *scene) draw(c primCanvas, t float64) {
-	sf := s.fade(t)
+	sf := 1.0
+	if s.fadeAt > 0 && t >= s.fadeAt {
+		sf = max(0, 1-util.EaseInCubic((t-s.fadeAt)/s.fadeDur))
+	}
 	for _, st := range s.steps {
 		if t < st.at {
 			continue

@@ -136,7 +136,11 @@ var menus = [...]menuPageDef{
 	pageKeyTest: {
 		title: "Key tester",
 		back: func(m *Menu, pressed uint32) bool {
-			return m.quitChordHeld(pressed)
+			// The chord is tested against the held state rather than one frame's
+			// presses: the menu is handed only edges, and two thumbs never land
+			// on the same frame.
+			mask := m.held | pressed
+			return mask&(1<<platform.DeviceIDJoypadStart) != 0 && mask&(1<<platform.DeviceIDJoypadSelect) != 0
 		},
 		draw:  (*Menu).drawKeyTest,
 		hints: []barItem{{Badge: "START+SELECT", Text: "Quit"}},
@@ -409,7 +413,17 @@ func (m *Menu) Update(pressed uint32) Signal {
 		return def.update(m, pressed)
 	}
 	if def.items != nil {
-		return m.subpage(pressed, def.items(m))
+		if pressed&(1<<platform.DeviceIDJoypadB) != 0 {
+			m.backToParent()
+			return signalNone
+		}
+		l := m.Cur()
+		l.SetItems(def.items(m))
+		ev, moved := l.Update(pressed)
+		if moved {
+			m.sfx.PlayNav()
+		}
+		return runRow(l.Selected(), ev)
 	}
 	return signalNone
 }
@@ -466,17 +480,6 @@ func (m *Menu) mainItems() []row {
 		{name: "Check for updates", open: func() Signal { m.sfx.PlayEnter(); m.startUpdateCheck(); return signalNone }},
 	}
 	return items
-}
-
-// mainHints is the main page footer: the focused row's hints in-game, Select/Back otherwise.
-func (m *Menu) mainHints() []barItem {
-	if m.inGame {
-		if h := m.Cur().FocusedHints(); h != nil {
-			return h
-		}
-		return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Resume"}}
-	}
-	return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
 }
 
 func (m *Menu) updateMain(pressed uint32) Signal {
@@ -854,18 +857,6 @@ func (m *Menu) PromptLoadState(slot int) {
 	}
 }
 
-// afterDialog runs the behaviour a page's dialog implies once it closes: the
-// disc tray swaps on A, the save-scope prompt applies or discards the draft.
-func (m *Menu) afterDialog(d *Dialog, choice int, ev DialogEvent) Signal {
-	switch d.action {
-	case dialogTray:
-		return m.finishTray(choice, ev)
-	case dialogSaveScope:
-		m.finishScope(d, choice, ev)
-	}
-	return signalNone
-}
-
 // finishTray applies the tray dialog's answer: A inserts the focused disc and
 // resumes, anything else backs out without changing discs.
 func (m *Menu) finishTray(choice int, ev DialogEvent) Signal {
@@ -1009,22 +1000,6 @@ func (m *Menu) optionsItems() []row {
 	}
 }
 
-// subpage polls a page that only lists rows: B backs out to the page that
-// opened it, anything else runs the focused row's behaviour.
-func (m *Menu) subpage(pressed uint32, items []row) Signal {
-	if pressed&(1<<platform.DeviceIDJoypadB) != 0 {
-		m.backToParent()
-		return signalNone
-	}
-	l := m.Cur()
-	l.SetItems(items)
-	ev, moved := l.Update(pressed)
-	if moved {
-		m.sfx.PlayNav()
-	}
-	return runRow(l.Selected(), ev)
-}
-
 // rowChoice builds a row whose value cycles: A and ▶ step forward, ◀ steps
 // back. step ignores its direction for a plain toggle.
 func rowChoice(name, value string, step func(dir int)) row {
@@ -1078,14 +1053,6 @@ func clockText(cfg platform.ClockConfig, t time.Time) string {
 	return t.Format("15:04")
 }
 
-// utcOffsetLabel spells an hour offset the way the Time page shows it.
-func utcOffsetLabel(hours int) string {
-	if hours == 0 {
-		return "UTC"
-	}
-	return fmt.Sprintf("UTC%+d", hours)
-}
-
 // setClock persists one Time page preference.
 func (m *Menu) setClock(change func(*platform.ClockConfig)) {
 	m.persistSetting(func(cfg *platform.Settings) { change(&cfg.Clock) })
@@ -1118,20 +1085,18 @@ func (m *Menu) timeItems() []row {
 		}
 		m.setClock(func(c *platform.ClockConfig) { c.Zone = zone })
 	}
+	zoneLabel := "UTC"
+	if clock.Zone != 0 {
+		zoneLabel = fmt.Sprintf("UTC%+d", clock.Zone)
+	}
 	return []row{
 		toggleRow("Show time", clock.ShowTime(), flipShow),
 		rowChoice("Format", twelve, func(int) { flipFormat() }),
-		rowChoice("Time zone", utcOffsetLabel(clock.Zone), stepZone),
+		rowChoice("Time zone", zoneLabel, stepZone),
 	}
 }
 
 // --- Power page ---
-
-// setPower stores one Power page change.
-func (m *Menu) setPower(change func(*platform.PowerConfig)) {
-	m.persistSetting(func(cfg *platform.Settings) { change(&cfg.Power) })
-	m.sfx.PlayNav()
-}
 
 // powerConfig returns the stored Power page settings, defaults included.
 func (m *Menu) powerConfig() platform.PowerConfig {
@@ -1143,7 +1108,10 @@ func (m *Menu) powerConfig() platform.PowerConfig {
 
 // powerToggle builds an on/off row for one Power flag.
 func (m *Menu) powerToggle(name string, on bool, set func(*platform.PowerConfig, *bool)) row {
-	return toggleRow(name, on, func() { m.setPower(func(c *platform.PowerConfig) { set(c, new(!on)) }) })
+	return toggleRow(name, on, func() {
+		m.persistSetting(func(cfg *platform.Settings) { set(&cfg.Power, new(!on)) })
+		m.sfx.PlayNav()
+	})
 }
 
 // powerItems builds the Power page rows: the switch that arms the idle timers
@@ -1244,7 +1212,14 @@ func (m *Menu) askScraperCredential(password bool) {
 		hint:    field + " is " + state + " · type to replace it",
 		masked:  password,
 		submit: func(v string) {
-			m.saveScraperSecret(func(cfg *platform.Settings) { set(cfg, v) })
+			if err := m.settings.Update(func(cfg *platform.Settings) { set(cfg, v) }); err != nil {
+				m.setStatus("Save failed: " + err.Error())
+				return
+			}
+			m.setStatus("Saved")
+			if m.scraper != nil {
+				m.scraper.Nudge()
+			}
 		},
 	})
 	m.setStatus(m.dlg.field.status)
@@ -1256,18 +1231,6 @@ func stringPtr(v string) *string {
 		return nil
 	}
 	return new(v)
-}
-
-// saveScraperSecret stores one ScreenScraper credential and nudges the scraper.
-func (m *Menu) saveScraperSecret(set func(*platform.Settings)) {
-	if err := m.settings.Update(set); err != nil {
-		m.setStatus("Save failed: " + err.Error())
-		return
-	}
-	m.setStatus("Saved")
-	if m.scraper != nil {
-		m.scraper.Nudge()
-	}
 }
 
 // --- Game.CoreOption stack ---
@@ -1297,7 +1260,15 @@ func (m *Menu) enterGameSettings() {
 func coreOptionItems(items []game.CoreOption) []row {
 	out := make([]row, len(items))
 	for i, opt := range items {
-		value := choiceLabel(opt, opt.Value)
+		value := opt.Value
+		for _, c := range opt.Choices {
+			if c.Value == opt.Value {
+				if c.Label != "" {
+					value = c.Label
+				}
+				break
+			}
+		}
 		if opt.Value != opt.Default {
 			value += " *"
 		}
@@ -1422,13 +1393,7 @@ func (m *Menu) openTray() {
 		m.setStatus("No disc changes available")
 		return
 	}
-	m.dlg = NewDialog("Switch disc", "", diskLabels(m.diskCount(), m.currentDisk(n))...)
-	m.dlg.sel = m.currentDisk(n)
-	m.dlg.action = dialogTray
-}
-
-// diskLabels builds the disc-tray actions, the inserted disc marked.
-func diskLabels(n, current int) []string {
+	current := m.currentDisk(n)
 	labels := make([]string, n)
 	for i := range n {
 		labels[i] = fmt.Sprintf("Disc %d", i+1)
@@ -1436,7 +1401,9 @@ func diskLabels(n, current int) []string {
 			labels[i] += " · Inserted"
 		}
 	}
-	return labels
+	m.dlg = NewDialog("Switch disc", "", labels...)
+	m.dlg.sel = current
+	m.dlg.action = dialogTray
 }
 
 // SwappedDisc returns the 1-based disc inserted by the last tray change.
@@ -1493,26 +1460,27 @@ func (m *Menu) updateDialog(pressed uint32) Signal {
 	}
 	m.dlg = nil
 	if d.field != nil && ev == DialogConfirmed {
-		m.submitField(d)
+		text, ok := d.Typed()
+		if !ok {
+			m.setStatus("Value cannot be empty")
+			m.dlg = d
+			return signalNone
+		}
+		if d.field.submit != nil {
+			d.field.submit(text)
+		}
 		return signalNone
 	}
 	if d.onAnswer != nil {
 		d.onAnswer(d.Cursor(), ev)
 	}
-	return m.afterDialog(d, d.Cursor(), ev)
-}
-
-// submitField hands a confirmed text prompt its value.
-func (m *Menu) submitField(d *Dialog) {
-	text, ok := d.Typed()
-	if !ok {
-		m.setStatus("Value cannot be empty")
-		m.dlg = d
-		return
+	switch d.action {
+	case dialogTray:
+		return m.finishTray(d.Cursor(), ev)
+	case dialogSaveScope:
+		m.finishScope(d, d.Cursor(), ev)
 	}
-	if d.field.submit != nil {
-		d.field.submit(text)
-	}
+	return signalNone
 }
 
 // --- Drawing ---
@@ -1536,7 +1504,7 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 		l.empty = def.empty
 		l.SetItems(def.items(m))
 		switch {
-		case m.optionPageOpen():
+		case m.page == int(pageGameSettings) || m.page == int(pageEffects):
 			l.footer = m.optionHelp(l)
 		case m.page == int(pageScreenScraper):
 			l.footer = TextBlock{Text: "Game art is scraped automatically while online."}
@@ -1558,23 +1526,20 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 	if m.dlg != nil {
 		m.dlg.Draw(dst)
 	}
-	drawBottomBar(dst, 24, h-52, m.getStatus(), m.footerHints())
-}
-
-// footerHints returns the contextual key hints for the current page.
-func (m *Menu) footerHints() []barItem {
-	if m.page == int(pageMain) {
-		return m.mainHints()
+	hints := []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
+	switch {
+	case m.page == int(pageMain) && m.inGame:
+		if h := m.Cur().FocusedHints(); h != nil {
+			hints = h
+		} else {
+			hints = []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Resume"}}
+		}
+	case m.page == int(pageMain):
+		hints = []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
+	case menus[m.page].hints != nil:
+		hints = menus[m.page].hints
 	}
-	if h := menus[m.page].hints; h != nil {
-		return h
-	}
-	return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
-}
-
-// optionPageOpen reports whether an option page is on screen.
-func (m *Menu) optionPageOpen() bool {
-	return m.page == int(pageGameSettings) || m.page == int(pageEffects)
+	drawBottomBar(dst, 24, h-52, m.getStatus(), hints)
 }
 
 // runRow runs the focused row's behaviour for one list event: ◀/▶ cycle, A
@@ -1649,18 +1614,4 @@ func cycleChoice(choices []game.CoreOptionChoice, cur string, dir int) string {
 		return choices[0].Value
 	}
 	return choices[(curIdx+dir+len(choices))%len(choices)].Value
-}
-
-// choiceLabel returns the display label of the active value, falling back to
-// the raw value when the core did not declare it as a choice.
-func choiceLabel(opt game.CoreOption, value string) string {
-	for _, c := range opt.Choices {
-		if c.Value == value {
-			if c.Label != "" {
-				return c.Label
-			}
-			return c.Value
-		}
-	}
-	return value
 }

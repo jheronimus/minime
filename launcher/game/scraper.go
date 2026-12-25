@@ -274,13 +274,6 @@ func ssSearch(ctx context.Context, user, pass, query string) ([]SSMatch, error) 
 	return matches, nil
 }
 
-// ssGameMedias fetches the media list of one ScreenScraper game by its id.
-func ssGameMedias(ctx context.Context, user, pass, id string) ([]ssMedia, error) {
-	q := ssAPIQuery(user, pass)
-	q.Set("jeuid", id)
-	return ssFetchMedias(ctx, q)
-}
-
 // ssFetchMedias runs one jeuInfos query and decodes the game's media list.
 // ScreenScraper answers some lookup misses as plain text.
 func ssFetchMedias(ctx context.Context, q url.Values) ([]ssMedia, error) {
@@ -716,7 +709,7 @@ func (s *Scraper) scrapeOne(g Game) error {
 
 	// The API answered. Remember it even when it had no wheel, so a game
 	// without one is not looked up again on every rescan.
-	if err := s.markScraped(g); err != nil {
+	if err := librarySetScrapeStatus(s.romsDirFor(g), g.System, g.Title, ScrapeStatusScraped); err != nil {
 		return fmt.Errorf("screenscraper: saving library status: %w", err)
 	}
 	return nil
@@ -764,12 +757,6 @@ func (s *Scraper) markMissing(g Game) error {
 	return nil
 }
 
-// markScraped persists that the API provided artwork for this game.
-func (s *Scraper) markScraped(g Game) error {
-	romsDir := s.romsDirFor(g)
-	return librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped)
-}
-
 // report surfaces a rare scraping event in the browser status bar.
 func (s *Scraper) report(msg string) {
 	if s.onStatus != nil {
@@ -804,7 +791,9 @@ type SSMatchArt struct {
 func (s *Scraper) MatchArt(ctx context.Context, match SSMatch) (SSMatchArt, error) {
 	user, pass := s.creds()
 	s.pace()
-	medias, err := ssGameMedias(ctx, user, pass, match.ID)
+	q := ssAPIQuery(user, pass)
+	q.Set("jeuid", match.ID)
+	medias, err := ssFetchMedias(ctx, q)
 	if err != nil {
 		return SSMatchArt{}, err
 	}

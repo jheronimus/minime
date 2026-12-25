@@ -88,7 +88,7 @@ func TestMenuDrawsEveryPage(t *testing.T) {
 	m.Draw(dst)
 
 	// The game list paints an empty library and a populated one.
-	list := NewShelf(ListConfig{Root: t.TempDir()})
+	list := NewGameList(GameListConfig{Root: t.TempDir()})
 	defer func() { _ = list.Close() }()
 	list.Draw(dst, true)
 	list.games = []game.Game{{Title: "Sonic", System: "gba"}}

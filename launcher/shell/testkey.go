@@ -108,15 +108,6 @@ func (m *Menu) trackKeys() {
 	m.stampKeys(m.held)
 }
 
-// quitChordHeld reports whether Start and Select are down together, in either
-// order. The chord is tested against the held state rather than one frame's
-// presses: the menu is handed only edges, and two thumbs never land on the
-// same frame.
-func (m *Menu) quitChordHeld(pressed uint32) bool {
-	mask := m.held | pressed
-	return mask&(1<<platform.DeviceIDJoypadStart) != 0 && mask&(1<<platform.DeviceIDJoypadSelect) != 0
-}
-
 // stampKeys latches the buttons in held as lit as of now.
 func (m *Menu) stampKeys(held uint32) {
 	now := time.Now()

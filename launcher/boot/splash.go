@@ -261,16 +261,12 @@ func (s *SplashState) drawCPU(dst *image.RGBA, fonts *cpuFonts) {
 	s.drawPillC(dst, b.Dx(), b.Dy(), fonts)
 }
 
-func (s *SplashState) status() (bool, string, float64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.hasStatus, s.statusMsg, s.statusPct
-}
-
 // drawPill renders the shared boot-progress pill layout through the two
 // backends: surface paints a rounded rectangle and text centers one line.
 func (s *SplashState) drawPill(w, h int, surface func(r image.Rectangle, radius float32, fill, border color.RGBA, borderW float32), text func(string, float64, float64)) {
-	hasStatus, msg, pct := s.status()
+	s.mu.Lock()
+	hasStatus, msg, pct := s.hasStatus, s.statusMsg, s.statusPct
+	s.mu.Unlock()
 	if !hasStatus {
 		return
 	}

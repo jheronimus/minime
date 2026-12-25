@@ -495,13 +495,6 @@ func (a *Audio) probeJack() {
 	a.jackUnsupported.Store(true)
 }
 
-func (a *Audio) headphones() bool {
-	if v := a.hpSignal.Load(); v >= 0 {
-		return v == 1
-	}
-	return a.hpProbe.Load()
-}
-
 // applyRoute applies the audio output for the current peripherals: it picks the route from the jack state, the Bluetooth audio devices and HDMI, then switches the codec path and moves Minime's Pulse streams to the matching sink, toasting a completed change. The audio context never changes: PipeWire moves existing streams, so a running game keeps playing. A failed sink move clears hasApplied so the next tick retries instead of leaving the route unapplied until the device reconnects.
 func (a *Audio) applyRoute() {
 	a.mu.Lock()
@@ -518,7 +511,11 @@ func (a *Audio) applyRoute() {
 			}
 		}
 	}
-	route := chooseAudioRoute(a.headphones(), btAudio, hdmiFn != nil && hdmiFn())
+	hp := a.hpProbe.Load()
+	if v := a.hpSignal.Load(); v >= 0 {
+		hp = v == 1
+	}
+	route := chooseAudioRoute(hp, btAudio, hdmiFn != nil && hdmiFn())
 
 	a.mu.Lock()
 	if a.hasApplied && route == a.appliedRoute && btAddr == a.appliedBT {

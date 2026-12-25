@@ -24,13 +24,12 @@ const (
 )
 
 // dialogAction marks a dialog whose answer implies a shell or page behaviour;
-// afterDialog runs it. A plain confirmation leaves it zero.
+// the update handler runs it. A plain confirmation leaves it zero.
 type dialogAction uint8
 
 const (
-	dialogPlain     dialogAction = iota
-	dialogTray                   // the disc picker: A inserts, anything else backs out
-	dialogSaveScope              // the core-option save prompt: A applies, anything else drops
+	dialogTray      dialogAction = iota + 1 // the disc picker: A inserts, anything else backs out
+	dialogSaveScope                         // the core-option save prompt: A applies, anything else drops
 )
 
 // Dialog is a focused modal window: a title, a body, a list of actions and the

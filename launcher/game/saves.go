@@ -894,7 +894,12 @@ func (fc *FrameController) Rate() float64 {
 
 // Tick advances one emulation frame: it runs the core (or steps rewind back) according to the Menu+L1/R1 holds and captures rewind states at the cadence.
 func (fc *FrameController) Tick() {
-	rewindHeld, ffHeld := holdKeys(fc.rawMask())
+	// The published mask, not RawState: this runs on the emulation goroutine.
+	var mask uint32
+	if fc.input != nil {
+		mask = fc.input.Snapshot()
+	}
+	rewindHeld, ffHeld := holdKeys(mask)
 
 	if rewindHeld {
 		fc.enterRewind()
@@ -910,14 +915,6 @@ func (fc *FrameController) Tick() {
 	}
 	fc.exitFastForward()
 	fc.runFrame()
-}
-
-func (fc *FrameController) rawMask() uint32 {
-	if fc.input == nil {
-		return 0
-	}
-	// The published mask, not RawState: this runs on the emulation goroutine.
-	return fc.input.Snapshot()
 }
 
 // holdKeys reports the active hold-mode shortcuts from defaultShortcuts. The holds are mutually exclusive; rewind wins when both are held.
