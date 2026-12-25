@@ -1,4 +1,4 @@
-// Boot logging, the restart (`RestartUI`) / power-off (`PowerOff`) paths, and releasing the card for shutdown. Splash rendering lives in splash.go, synthesized sounds in beep.go.
+// Boot logging, the restart (`RestartUI`) / power-off (`PowerOff`) paths, and releasing the card for shutdown. The splash screens live in scenes.go, the splash runtime in splash.go.
 package boot
 
 import (

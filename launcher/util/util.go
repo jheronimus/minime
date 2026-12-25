@@ -1,14 +1,18 @@
 // Package util holds the genuinely cross-cutting helpers every domain shares:
 // the app root lookup, file existence, relative time formatting, a copy
-// primitive shared by the card and settings modules, and a non-blocking wake.
+// primitive shared by the card and settings modules, boot profiling, and a
+// non-blocking wake.
 package util
 
 import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
+
+var bootProfileStart = time.Now()
 
 // AppRoot returns the persistent app directory root: /mnt/sdcard on handhelds, "." elsewhere.
 func AppRoot() string {
@@ -145,4 +149,27 @@ func EaseOutBack(t float64) float64 {
 func EaseInCubic(t float64) float64 {
 	t = max(0, min(1, t))
 	return t * t * t
+}
+
+// BootProfile reports one boot stage's elapsed time and kernel uptime to
+// stderr, so the launcher's stages can be lined up with dmesg and the initramfs.
+func BootProfile(stage string) {
+	fmt.Fprintf(os.Stderr, "boot-profile elapsed=%s uptime=%s stage=%s\n",
+		BootElapsed().Round(time.Millisecond), KernelUptime(), stage)
+}
+
+// BootElapsed reports time since process start for boot diagnostics.
+func BootElapsed() time.Duration { return time.Since(bootProfileStart) }
+
+// KernelUptime reports seconds since the kernel started.
+func KernelUptime() string {
+	data, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return "?"
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) == 0 {
+		return "?"
+	}
+	return fields[0]
 }
