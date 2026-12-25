@@ -17,8 +17,6 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/jheronimus/minime/launcher/util"
-
 	"golang.org/x/sys/unix"
 )
 
@@ -33,14 +31,6 @@ const (
 	SchemeAnbernic InputScheme = iota
 	SchemeXbox
 )
-
-// String returns a short label for logs and the menu.
-func (s InputScheme) String() string {
-	if s == SchemeXbox {
-		return "Xbox"
-	}
-	return "Anbernic"
-}
 
 // Virtual action bits above RetroPad (DeviceIDJoypadR3 = 15). ActionMenu is
 // the Menu button; volume keys are not RetroPad buttons (the Linux listener
@@ -222,10 +212,8 @@ type inputNode struct {
 // player port: external pads fill ports from 0 upward and displace the built-in
 // handheld controls, which only supply port 0 when no pad is connected.
 type Controller struct {
-	Name     string
-	Port     int
-	Scheme   InputScheme
-	Wireless bool
+	Name string
+	Port int
 }
 
 // InputService manages input from Linux evdev devices. The handheld's own
@@ -512,7 +500,7 @@ func (is *InputService) ExternalControllers() []Controller {
 		}
 		c, ok := byPort[n.port]
 		if !ok {
-			c = Controller{Name: n.name, Port: n.port, Scheme: n.scheme, Wireless: n.uniq != ""}
+			c = Controller{Name: n.name, Port: n.port}
 		}
 		if c.Name == "" {
 			c.Name = n.name
@@ -618,9 +606,6 @@ func (is *InputService) Snapshot() uint32 { return is.published[0].Load() }
 
 // StateForPort returns the published 16-bit RetroPad bitmask for a player port. The handheld's own port suppresses game input while its Menu button is held so hotkey combos don't leak to the core.
 func (is *InputService) StateForPort(port int) uint16 {
-	if port < 0 || port >= len(is.published) {
-		return 0
-	}
 	if port == 0 && is.suppressPort0.Load() {
 		return 0
 	}
@@ -970,12 +955,7 @@ var evdevBinds = map[uint16]uint32{
 // menu; pads that expose neither keep Select+X and Select+Start as their path.
 var evdevBindsXbox = func() map[uint16]uint32 {
 	binds := maps.Clone(evdevBinds)
-	for _, code := range []uint16{307, 308} {
-		binds[code] = map[uint32]uint32{
-			DeviceIDJoypadX: DeviceIDJoypadY,
-			DeviceIDJoypadY: DeviceIDJoypadX,
-		}[binds[code]]
-	}
+	binds[307], binds[308] = binds[308], binds[307]
 	return binds
 }()
 
@@ -1016,7 +996,7 @@ func WaitForPowerKey(timeout time.Duration) bool {
 					return
 				}
 				if ev.Type == evKey && ev.Code == keyPower && ev.Value == 1 {
-					util.Kick(pressed)
+					kick(pressed)
 					return
 				}
 			}

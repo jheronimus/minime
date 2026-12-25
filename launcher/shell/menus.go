@@ -14,7 +14,6 @@ import (
 
 	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -318,14 +317,12 @@ func (m *Menu) Open(inGame bool, title string) {
 		// one after the newest state.
 		m.ssSlot = m.run.ActiveStateSlot()
 	}
-	if m.wifi != nil {
-		m.wifi.PrewarmScan()
-	}
+	m.wifi.PrewarmScan()
 }
 
 // Close deactivates the menu and stops any active Bluetooth discovery.
 func (m *Menu) Close() {
-	if m.page == int(pageBT) && m.bt != nil {
+	if m.page == int(pageBT) {
 		m.bt.StopDiscoveryAsync()
 	}
 	// Deleting a state leaves a hole while the menu is open, so the user sees
@@ -510,7 +507,7 @@ func (m *Menu) updateMain(pressed uint32) Signal {
 func (m *Menu) openWiFi() {
 	m.enterPage(pageWiFi)
 	m.wifiScan.Reset()
-	if m.wifi != nil && m.wifi.State().Powered {
+	if m.wifi.State().Powered {
 		m.wifiScan.Kick()
 		m.wifi.ScanAsync()
 	}
@@ -518,7 +515,7 @@ func (m *Menu) openWiFi() {
 
 func (m *Menu) openBT() {
 	m.enterPage(pageBT)
-	if m.bt != nil && m.bt.State().Powered {
+	if m.bt.State().Powered {
 		m.bt.StartDiscoveryAsync()
 	}
 }
@@ -540,9 +537,6 @@ func powerToggleItem(label string, powered, scanning bool, toggle func()) row {
 
 // wifiValue summarizes the Wi-Fi radio state for a menu row.
 func (m *Menu) wifiValue() string {
-	if m.wifi == nil {
-		return "Off"
-	}
 	st := m.wifi.State()
 	switch {
 	case !st.Available:
@@ -558,9 +552,6 @@ func (m *Menu) wifiValue() string {
 // wifiPageItems builds the Wi-Fi rows: the power toggle pinned on top, then one
 // row per discovered network while powered.
 func (m *Menu) wifiPageItems() []row {
-	if m.wifi == nil {
-		return nil
-	}
 	st := m.wifi.State()
 	toggle := func() {
 		target := !st.Powered
@@ -636,9 +627,6 @@ func (m *Menu) connectWiFi(net platform.WiFiNetwork, passphrase string) {
 
 // bluetoothValue summarizes the Bluetooth radio state for a menu row.
 func (m *Menu) bluetoothValue() string {
-	if m.bt == nil {
-		return "Off"
-	}
 	st := m.bt.State()
 	switch {
 	case !st.Available:
@@ -661,9 +649,6 @@ func (m *Menu) bluetoothValue() string {
 // btPageItems builds the Bluetooth rows: the power toggle pinned on top, then
 // one row per discovered device while powered.
 func (m *Menu) btPageItems() []row {
-	if m.bt == nil {
-		return nil
-	}
 	st := m.bt.State()
 	toggle := func() {
 		target := !st.Powered
@@ -709,11 +694,7 @@ func (m *Menu) btPageItems() []row {
 }
 
 func (m *Menu) updateBT(pressed uint32) Signal {
-	return m.updateRadio(pressed, m.btPageItems, nil, func() {
-		if m.bt != nil {
-			m.bt.StopDiscoveryAsync()
-		}
-	})
+	return m.updateRadio(pressed, m.btPageItems, nil, m.bt.StopDiscoveryAsync)
 }
 
 // updateRadio drives the shared radio-page input: B exits, A/◀▶ run the focused
@@ -953,7 +934,7 @@ func (m *Menu) stateThumb(slot int) *ebiten.Image {
 		return img
 	}
 	var img *ebiten.Image
-	if src, err := util.DecodeImageFile(save.Thumbnail); err == nil {
+	if src, err := game.DecodeImageFile(save.Thumbnail); err == nil {
 		img = ebiten.NewImageFromImage(src)
 	}
 	m.ssImgs[slot] = img
@@ -979,7 +960,7 @@ func (m *Menu) drawSlotPreview(dst *ebiten.Image, content image.Rectangle, save 
 
 	caption := fmt.Sprintf("Slot %d · Empty", m.ssSlot+1)
 	if info, exists := m.ssGame.Save(m.ssSlot); exists {
-		caption = fmt.Sprintf("Slot %d · %s ago", m.ssSlot+1, util.DescribeAge(time.Since(info.ModTime)))
+		caption = fmt.Sprintf("Slot %d · %s ago", m.ssSlot+1, platform.DescribeAge(time.Since(info.ModTime)))
 	}
 	// A slot with no thumbnail still occupies the card's box, so the preview
 	// keeps its geometry and the caption reads as the title.
@@ -1168,7 +1149,7 @@ func (m *Menu) scraperUser() string {
 	if m.settings == nil {
 		return "N/A"
 	}
-	return util.ValueOr(m.settings.Snapshot().ScreenscraperUser, "Not set")
+	return valueOr(m.settings.Snapshot().ScreenscraperUser, "Not set")
 }
 
 // screenScraperItems builds the credential rows: the login is shown, the
@@ -1179,11 +1160,11 @@ func (m *Menu) screenScraperItems() []row {
 	}
 	st := m.settings.Snapshot()
 	pass := "Not set"
-	if p := util.ValueOr(st.ScreenscraperPassword, ""); p != "" {
+	if p := valueOr(st.ScreenscraperPassword, ""); p != "" {
 		pass = strings.Repeat("*", min(len(p), 20))
 	}
 	return []row{
-		{name: "Login", value: util.ValueOr(st.ScreenscraperUser, "Not set"),
+		{name: "Login", value: valueOr(st.ScreenscraperUser, "Not set"),
 			open: func() Signal { m.askScraperCredential(false); return signalNone }},
 		{name: "Password", value: pass,
 			open: func() Signal { m.askScraperCredential(true); return signalNone }},
@@ -1223,6 +1204,13 @@ func (m *Menu) askScraperCredential(password bool) {
 		},
 	})
 	m.setStatus(m.dlg.field.status)
+}
+
+func valueOr(p *string, fallback string) string {
+	if p == nil || *p == "" {
+		return fallback
+	}
+	return *p
 }
 
 // stringPtr stores an empty entry as no value at all.
@@ -1306,7 +1294,7 @@ func (m *Menu) updateGameSettings(pressed uint32) Signal {
 	}
 
 	l, ok := m.pollOptionList(pressed)
-	if !ok || len(m.opt) == 0 {
+	if !ok {
 		return signalNone
 	}
 
@@ -1327,9 +1315,6 @@ func (m *Menu) updateGameSettings(pressed uint32) Signal {
 
 // setDraftOption stages one value without touching the running core.
 func (m *Menu) setDraftOption(index int, value string) {
-	if index < 0 || index >= len(m.opt) {
-		return
-	}
 	if m.draft == nil {
 		m.draft = make(map[string]string)
 	}
@@ -1343,7 +1328,7 @@ func (m *Menu) enterEffects() {
 
 func (m *Menu) updateEffects(pressed uint32) Signal {
 	l, ok := m.pollOptionList(pressed)
-	if !ok || len(m.opt) == 0 {
+	if !ok {
 		return signalNone
 	}
 

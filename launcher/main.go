@@ -17,7 +17,6 @@ import (
 	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/shell"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -53,7 +52,7 @@ func main() {
 		// shutdown splash plays and the card is released before the power state
 		// changes.
 		if err := boot.PowerOff(audio.soundsNow, false); err != nil {
-			util.Fatal(err)
+			fatal(err)
 		}
 		return
 	}
@@ -88,22 +87,27 @@ func main() {
 			return
 		}
 		if err := boot.PowerOff(audio.soundsNow, req == shell.PowerRequestRestart); err != nil {
-			util.Fatal(fmt.Errorf("power: %w", err))
+			fatal(fmt.Errorf("power: %w", err))
 		}
 	}()
 	defer app.Close()
 
-	util.BootProfile("ebiten.run.begin")
+	platform.BootProfile("ebiten.run.begin")
 	if err := ebiten.RunGame(app); err != nil && !errors.Is(err, ebiten.Termination) {
-		util.Fatal(fmt.Errorf("launcher: %w", err))
+		fatal(fmt.Errorf("launcher: %w", err))
 	}
 	if app.RestartForDisplay() {
 		// The temporary state is saved before the exec; the next process
 		// resumes and removes it.
 		if err := boot.RestartUI(app.Session(), app.CurrentLaunch()); err != nil {
-			util.Fatal(fmt.Errorf("restart for display: %w", err))
+			fatal(fmt.Errorf("restart for display: %w", err))
 		}
 	}
+}
+
+func fatal(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
 }
 
 // initRuntime prepares the process: logging, the runtime caches, the app-root
@@ -111,7 +115,7 @@ func main() {
 // the directory layout and a sweep of stale ROM extractions.
 func initRuntime() {
 	boot.InitLogging()
-	util.BootProfile("main.start")
+	platform.BootProfile("main.start")
 
 	// Regenerable caches stay off the FAT card: Mesa reads its shader cache
 	// during Ebiten/GL initialization, so tmpfs avoids card page-in on every
@@ -131,10 +135,10 @@ func initRuntime() {
 		}
 	}
 
-	if root := util.AppRoot(); root != "." {
+	if root := platform.AppRoot(); root != "." {
 		_ = os.Chdir(root)
 	}
-	util.BootProfile("runtime.ready")
+	platform.BootProfile("runtime.ready")
 
 	// initMusl fixes uninitialized process name pointers in musl libc.
 	// Purego/non-CGO Go binaries bypass musl's __libc_start_main, leaving
@@ -161,28 +165,28 @@ func initRuntime() {
 	}
 
 	if err := platform.CheckDirs("."); err != nil {
-		util.Fatal(fmt.Errorf("create directories: %w", err))
+		fatal(fmt.Errorf("create directories: %w", err))
 	}
 	// Reclaim ROM extractions from a run that was killed before it could clean
 	// up; without this a 32 MB /tmp fills after a handful of power losses.
 	game.SweepStaleTempROMs()
-	util.BootProfile("startup.cleanup.done")
+	platform.BootProfile("startup.cleanup.done")
 }
 
 // bootSettings loads the persisted settings. It runs before anything that needs the user's volume.
 func bootSettings() *platform.SettingsStore {
-	util.BootProfile("settings.load.begin")
+	platform.BootProfile("settings.load.begin")
 	settings := platform.NewSettingsStore(platform.DefaultSettingsPath())
-	util.BootProfile("settings.load.done")
+	platform.BootProfile("settings.load.done")
 	return settings
 }
 
 // bootCards probes the hardware and both SD slots. The boot card is mounted by the initramfs; cards inserted later are picked up by the cards loop.
 func bootCards() *platform.CardManager {
-	cards := platform.NewCardManager(util.AppRoot())
-	util.BootProfile("cards.probe.begin")
+	cards := platform.NewCardManager(platform.AppRoot())
+	platform.BootProfile("cards.probe.begin")
 	cards.Probe()
-	util.BootProfile("cards.probe.done")
+	platform.BootProfile("cards.probe.done")
 	return cards
 }
 
@@ -198,7 +202,7 @@ type audioBoot struct {
 }
 
 func bootAudio(settings *platform.SettingsStore, boot, shutdown shell.Sound) *audioBoot {
-	util.BootProfile("audio.init.begin")
+	platform.BootProfile("audio.init.begin")
 	b := &audioBoot{ready: make(chan struct{})}
 	go func() {
 		defer close(b.ready)
@@ -228,9 +232,9 @@ func bootAudio(settings *platform.SettingsStore, boot, shutdown shell.Sound) *au
 			case r := <-ch:
 				if r.err == nil {
 					b.audio = r.a
-					util.BootProfile("audio.init.done")
+					platform.BootProfile("audio.init.done")
 					b.sfx = shell.NewSoundEffects(r.a, settings, boot, shutdown)
-					util.BootProfile("sfx.init.done")
+					platform.BootProfile("sfx.init.done")
 					return
 				}
 				lastErr = r.err
@@ -296,7 +300,7 @@ func HandleCLI(args []string) (shutdown, handled bool, code int) {
 	}
 
 	ctx := context.Background()
-	rootDir := util.AppRoot()
+	rootDir := platform.AppRoot()
 
 	fmt.Println("[update] checking for testing release...")
 	update, err := boot.CheckUpdates(ctx, rootDir)

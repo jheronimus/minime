@@ -16,7 +16,6 @@ import (
 
 	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -478,7 +477,8 @@ func (s *Shell) LaunchFromEnv() {
 		var err error
 		corePath, err = game.ResolveCorePath(os.Getenv("MINIME_LAUNCH_SYSTEM"))
 		if err != nil {
-			util.Fatal(fmt.Errorf("launch: %w", err))
+			fmt.Fprintln(os.Stderr, fmt.Errorf("launch: %w", err))
+			os.Exit(1)
 		}
 	}
 	slot := -1
@@ -554,7 +554,7 @@ func (s *Shell) closeSession() {
 	if last := s.currentLaunch; last != nil && last.Title != "" {
 		root := last.Root
 		if root == "" {
-			root = util.AppRoot()
+			root = platform.AppRoot()
 		}
 		focus := platform.LastGame{Root: root, System: last.System, Title: last.Title}
 		if err := s.settings.Update(func(cfg *platform.Settings) { cfg.LastGame = &focus }); err == nil && s.browser != nil {
@@ -642,9 +642,6 @@ func (s *Shell) pollInput() uint32 {
 }
 
 func (s *Shell) pollGlobalHotkeys() {
-	if s.input == nil {
-		return
-	}
 	// While the key tester is open it owns the raw input state; drop pending
 	// global shortcuts so B, MENU and the other system chords cannot act on
 	// the launcher behind it.
@@ -785,7 +782,7 @@ func (s *Shell) Update() error {
 			default:
 				return nil
 			}
-			util.BootProfile("splash.done")
+			platform.BootProfile("splash.done")
 			s.stopFramebufferSplash()
 			s.splash.Close()
 			s.splash = nil
@@ -852,7 +849,7 @@ func (s *Shell) Draw(screen *ebiten.Image) {
 
 func (s *Shell) draw(screen *ebiten.Image) {
 	if !s.firstFrameLogged {
-		util.BootProfile("ebiten.first-draw")
+		platform.BootProfile("ebiten.first-draw")
 		s.firstFrameLogged = true
 	}
 
@@ -861,7 +858,7 @@ func (s *Shell) draw(screen *ebiten.Image) {
 		return
 	}
 	if !s.launcherFirstDrawLogged {
-		util.BootProfile("launcher.first-draw")
+		platform.BootProfile("launcher.first-draw")
 		s.launcherFirstDrawLogged = true
 	}
 
@@ -1069,7 +1066,7 @@ func (s *Shell) captureSystemScreenshot(screen *ebiten.Image) {
 	}
 	pixels := make([]byte, w*h*4)
 	screen.ReadPixels(pixels)
-	path, err := game.NextScreenshotPath(game.ScreenshotRoot(util.AppRoot()))
+	path, err := game.NextScreenshotPath(game.ScreenshotRoot(platform.AppRoot()))
 	if err == nil {
 		err = game.WriteScreenshotPNG(path, game.Frame{Width: w, Height: h, RGBA: pixels})
 	}

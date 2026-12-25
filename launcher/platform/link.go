@@ -59,7 +59,17 @@ type WiFiBackend interface {
 
 // NewWiFiService creates the iwd D-Bus client. notify receives the domain's worded connectivity toasts; it runs on the backend's refresh goroutine and must dispatch itself if it touches UI state.
 func NewWiFiService(notify func(Notice)) WiFiBackend {
-	return newIWDClient(notify)
+	c := &iwdClient{
+		passphrases: make(map[dbus.ObjectPath]string),
+		askedPass:   make(map[dbus.ObjectPath]bool),
+		notify:      notify,
+		dbusLoop:    newDBusLoop(),
+	}
+	c.connect(iwdService, c.refreshObjects, func(conn *dbus.Conn) {
+		_ = conn.Export(c, iwdAgentPath, iwdAgentIface)
+		_ = dbusCall(conn.Object(iwdService, iwdAgentMgrPath), iwdAgentMgr+".RegisterAgent", 0, iwdAgentPath).Err
+	})
+	return c
 }
 
 // --- Transition wording ---
@@ -159,20 +169,6 @@ type iwdClient struct {
 	prevSSID string
 
 	dbusLoop
-}
-
-func newIWDClient(notify func(Notice)) *iwdClient {
-	c := &iwdClient{
-		passphrases: make(map[dbus.ObjectPath]string),
-		askedPass:   make(map[dbus.ObjectPath]bool),
-		notify:      notify,
-		dbusLoop:    newDBusLoop(),
-	}
-	c.connect(iwdService, c.refreshObjects, func(conn *dbus.Conn) {
-		_ = conn.Export(c, iwdAgentPath, iwdAgentIface)
-		_ = dbusCall(conn.Object(iwdService, iwdAgentMgrPath), iwdAgentMgr+".RegisterAgent", 0, iwdAgentPath).Err
-	})
-	return c
 }
 
 // dbusCallTimeout bounds every D-Bus round trip so a hung daemon can never
@@ -535,7 +531,18 @@ type BluetoothBackend interface {
 
 // NewBluetoothService creates the BlueZ D-Bus client. notify receives the domain's worded device toasts; it runs on the backend's refresh goroutine and must dispatch itself if it touches UI state.
 func NewBluetoothService(notify func(Notice)) BluetoothBackend {
-	return newBluezClient(notify)
+	c := &bluezClient{
+		connecting: make(map[dbus.ObjectPath]bool),
+		notify:     notify,
+		dbusLoop:   newDBusLoop(),
+	}
+	c.connect(bluezService, c.refreshObjects, func(conn *dbus.Conn) {
+		_ = conn.Export(c, bluezAgentPath, bluezAgentIface)
+		manager := conn.Object(bluezService, bluezAgentMgrPath)
+		_ = dbusCall(manager, bluezAgentMgr+".RegisterAgent", 0, bluezAgentPath, "NoInputNoOutput").Err
+		_ = dbusCall(manager, bluezAgentMgr+".RequestDefaultAgent", 0, bluezAgentPath).Err
+	})
+	return c
 }
 
 // classifyBTDevice returns BTKindAudio, BTKindGamepad, or BTKindUnknown for unsupported devices.
@@ -596,21 +603,6 @@ type bluezClient struct {
 	prevConnected []BluetoothDevice
 
 	dbusLoop
-}
-
-func newBluezClient(notify func(Notice)) *bluezClient {
-	c := &bluezClient{
-		connecting: make(map[dbus.ObjectPath]bool),
-		notify:     notify,
-		dbusLoop:   newDBusLoop(),
-	}
-	c.connect(bluezService, c.refreshObjects, func(conn *dbus.Conn) {
-		_ = conn.Export(c, bluezAgentPath, bluezAgentIface)
-		manager := conn.Object(bluezService, bluezAgentMgrPath)
-		_ = dbusCall(manager, bluezAgentMgr+".RegisterAgent", 0, bluezAgentPath, "NoInputNoOutput").Err
-		_ = dbusCall(manager, bluezAgentMgr+".RequestDefaultAgent", 0, bluezAgentPath).Err
-	})
-	return c
 }
 
 func (c *bluezClient) State() BluetoothState {

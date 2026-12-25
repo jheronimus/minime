@@ -4,6 +4,7 @@
 package shell
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"image"
@@ -18,7 +19,6 @@ import (
 
 	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -264,12 +264,8 @@ func (b *GameList) update(pressed uint32) *game.Game {
 		b.sfx.PlayCard()
 	}
 	g := b.games[b.sel]
-	// Start launches immediately, A launches, and Select opens the game
-	// options menu.
-	if pressed&(1<<platform.DeviceIDJoypadStart) != 0 {
-		return b.beginLaunch(g)
-	}
-	if pressed&(1<<platform.DeviceIDJoypadA) != 0 {
+	// Start and A launch, and Select opens the game options menu.
+	if pressed&(1<<platform.DeviceIDJoypadStart|1<<platform.DeviceIDJoypadA) != 0 {
 		return b.beginLaunch(g)
 	}
 	if pressed&(1<<platform.DeviceIDJoypadSelect) != 0 {
@@ -335,7 +331,7 @@ func (b *GameList) withPrompt(g game.Game) *game.Game {
 		label = game.ParseBaseTitle(filepath.Base(g.ROM))
 	}
 	b.prompt = NewDialog(label,
-		fmt.Sprintf("Saved %s ago · Slot %d", util.DescribeAge(time.Since(newest.ModTime)), newest.Slot+1),
+		fmt.Sprintf("Saved %s ago · Slot %d", platform.DescribeAge(time.Since(newest.ModTime)), newest.Slot+1),
 		"Resume", "Start over")
 	b.pendingLaunch = g
 	b.promptSlot = newest.Slot
@@ -368,20 +364,19 @@ func (b *GameList) updatePrompt(pressed uint32) *game.Game {
 
 // launchOrPick resolves the version to launch: the one remembered in the game's library record, else the game's original (first detected) version.
 func (b *GameList) launchOrPick(g game.Game) *game.Game {
+	record := game.LibraryRecord(g.RomsDir(), g.System, g.Title)
 	rom := g.Versions[0].Path
-	if len(g.Versions) > 1 {
-		if saved := game.LibraryRecord(g.RomsDir(), g.System, g.Title).Version; saved != "" {
-			for _, v := range g.Versions {
-				if v.RelPath == saved {
-					rom = v.Path
-					break
-				}
+	if len(g.Versions) > 1 && record.Version != "" {
+		for _, v := range g.Versions {
+			if v.RelPath == record.Version {
+				rom = v.Path
+				break
 			}
 		}
 	}
 	corePath := ""
-	if core := game.LibraryRecord(g.RomsDir(), g.System, g.Title).Core; core != "" {
-		corePath = game.CorePath(core)
+	if record.Core != "" {
+		corePath = game.CorePath(record.Core)
 	}
 	if corePath == "" {
 		var err error
@@ -494,7 +489,7 @@ const (
 
 // artMedia builds the Media for one game card: the scraped art and logo once
 // decoded, empty until then.
-func artMedia(g game.Game, slot *game.ArtSlot) Media {
+func artMedia(slot *game.ArtSlot) Media {
 	if slot != nil && slot.Ready() {
 		return Media{Image: slot.Image(), Logo: slot.Logo()}
 	}
@@ -589,7 +584,7 @@ func (b *GameList) drawGames(dst *ebiten.Image, w, h int) {
 		b.near[game.ArtKey(b.games[i])] = true
 	}
 	for i := from; i < to; i++ {
-		b.items[i].media = artMedia(b.games[i], b.lib.ArtFor(b.games[i], b.near, cardW, cardH))
+		b.items[i].media = artMedia(b.lib.ArtFor(b.games[i], b.near, cardW, cardH))
 	}
 
 	if b.hdmi {
@@ -932,9 +927,6 @@ func (ge *gameEdit) updatePreview(b *GameList, pressed uint32) {
 
 // updateDelete routes the delete confirmation Dialog.
 func (ge *gameEdit) updateDelete(b *GameList, pressed uint32) {
-	if ge.confirm == nil {
-		return
-	}
 	switch ge.confirm.Classify(pressed) {
 	case DialogCancelled:
 		b.sfx.PlayBack()
@@ -962,10 +954,6 @@ func (ge *gameEdit) updateDelete(b *GameList, pressed uint32) {
 
 // startSearch runs the ScreenScraper name search for the keyboard's text.
 func (ge *gameEdit) startSearch(b *GameList, value string) {
-	if value == "" {
-		ge.status = "Enter a game name"
-		return
-	}
 	if ge.scraper == nil || !ge.scraper.Available() {
 		ge.status = "ScreenScraper is not configured"
 		return
@@ -1010,12 +998,8 @@ func (ge *gameEdit) startPreview(b *GameList, match game.SSMatch) {
 		art, err := ge.scraper.MatchArt(ctx, match)
 		var bg, wheel image.Image
 		if err == nil {
-			if len(art.BG) > 0 {
-				bg, _ = util.DecodeImageBytes(art.BG)
-			}
-			if len(art.Wheel) > 0 {
-				wheel, _ = util.DecodeImageBytes(art.Wheel)
-			}
+			bg = decodeImageBytes(art.BG)
+			wheel = decodeImageBytes(art.Wheel)
 		}
 		b.dispatch.Post(func() {
 			if b.edit != ge {
@@ -1091,7 +1075,7 @@ func (ge *gameEdit) draw(dst *ebiten.Image, w, h int, thumb *game.ArtSlot) {
 		// The editor is a dialog, not a page: it floats a card over the game
 		// list it was opened from.
 		l := ge.Cur()
-		l.media = artMedia(ge.game, thumb)
+		l.media = artMedia(thumb)
 		l.subtitle = ge.game.System
 		switch ge.page {
 		case geScreenVersion:
@@ -1128,6 +1112,14 @@ func (ge *gameEdit) hints() []barItem {
 		return h
 	}
 	return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
+}
+
+func decodeImageBytes(data []byte) image.Image {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	return img
 }
 
 // SetScraper attaches the scraper after construction: the scraper itself needs

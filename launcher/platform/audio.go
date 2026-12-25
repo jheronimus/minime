@@ -12,8 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jheronimus/minime/launcher/util"
-
 	"github.com/ebitengine/oto/v3"
 	"github.com/jfreymuth/pulse"
 	"github.com/jfreymuth/pulse/proto"
@@ -192,7 +190,7 @@ func (a *Audio) restoreVolume() {
 
 // openAudioContext creates the process's single oto context. The application name is how the PipeWire routing code finds this process's sink inputs.
 func openAudioContext() (*oto.Context, error) {
-	util.BootProfile("audio.context.begin")
+	BootProfile("audio.context.begin")
 	ctx, ready, err := oto.NewContext(&oto.NewContextOptions{
 		SampleRate:      OutputSampleRate,
 		ChannelCount:    2,
@@ -202,14 +200,14 @@ func openAudioContext() (*oto.Context, error) {
 	if err != nil {
 		return nil, err
 	}
-	util.BootProfile("audio.context.created")
+	BootProfile("audio.context.created")
 	// The device can accept the connection and then never finish opening (seen
 	// on a TV output when the sink is reconfigured). Waiting is unbounded policy
 	// the launcher cannot afford: a bounded wait keeps boot moving and leaves
 	// volume control usable.
 	select {
 	case <-ready:
-		util.BootProfile("audio.context.ready")
+		BootProfile("audio.context.ready")
 	case <-time.After(5 * time.Second):
 		return nil, errors.New("output device did not open")
 	}
@@ -247,6 +245,14 @@ func (a *Audio) AddVolume(delta int) bool {
 		return false
 	}
 	return a.setVolume(a.volume()+delta, true)
+}
+
+// kick delivers a wake token without blocking.
+func kick(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
 }
 
 // queueLevel coalesces a pending mixer write so only the newest level runs.
@@ -288,10 +294,6 @@ func (a *Audio) setVolume(val int, announce bool) bool {
 	return changed
 }
 
-// setCodecMuted keeps the codec path silent while Bluetooth or HDMI is the
-// active output, even if the volume rocker runs while they are connected.
-func (a *Audio) setCodecMuted(on bool) { a.codecMuted.Store(on) }
-
 // volumeWorker applies coalesced volume levels to the mixer. It reads a.mixerControl without the mutex: probeAudioMixer sets it once during initialization, before the worker starts, and it is never written again.
 func (a *Audio) volumeWorker() {
 	for {
@@ -326,7 +328,7 @@ func (a *Audio) applyMixerVolume(v int) {
 		return
 	}
 
-	codec, _ := soundCards()
+	codec := soundCards()
 	if v > 0 {
 		amixer(codec, "sset", a.mixerControl, strconv.Itoa(v)+"%", "unmute")
 		// DAC is a fixed upstream stage the probed level control does not
@@ -392,7 +394,7 @@ func parseAmixerPercent(out string) (int, bool) {
 
 // amixerQuery runs a read-only amixer command against the codec card.
 func amixerQuery(args ...string) ([]byte, error) {
-	if codec, _ := soundCards(); codec >= 0 {
+	if codec := soundCards(); codec >= 0 {
 		args = append([]string{"-c", strconv.Itoa(codec)}, args...)
 	}
 	return exec.Command("amixer", args...).Output()
@@ -400,7 +402,7 @@ func amixerQuery(args ...string) ([]byte, error) {
 
 // unmuteCodecOutputs switches the codec's output stages on after the audio server has configured the card. PipeWire's UCM route writes the Speaker DAPM switch off while it probes the device, which leaves the sink running with no audible output; the init script's earlier amixer call runs before that and is overwritten. The codec card is named explicitly because the default control device is PipeWire's ctl, which has no hardware switches.
 func unmuteCodecOutputs() {
-	codec, _ := soundCards()
+	codec := soundCards()
 	for _, s := range []string{"Speaker", "DAC", "Line Out"} {
 		amixer(codec, "sset", s, "on")
 	}
@@ -437,7 +439,7 @@ func (a *Audio) SetHeadphones(on bool) {
 	} else {
 		a.hpSignal.Store(0)
 	}
-	util.Kick(a.wake)
+	kick(a.wake)
 }
 
 // Watch applies the boot route immediately and then re-applies it once a second and on jack switches: the periodic re-run retries a failed sink move and follows the switchless boards' ALSA jack state.
@@ -467,7 +469,7 @@ func (a *Audio) probeJack() {
 	if a.hpSignal.Load() >= 0 || a.jackUnsupported.Load() {
 		return
 	}
-	card, _ := soundCards()
+	card := soundCards()
 	if card < 0 {
 		return
 	}
@@ -526,11 +528,11 @@ func (a *Audio) applyRoute() {
 	a.appliedRoute, a.appliedBT, a.hasApplied = route, btAddr, true
 	a.mu.Unlock()
 
-	codec, _ := soundCards()
+	codec := soundCards()
 	for _, s := range codecOutputs[route] {
 		amixer(codec, "sset", s[0], s[1])
 	}
-	a.setCodecMuted(route == AudioRouteBluetooth || route == AudioRouteHDMI)
+	a.codecMuted.Store(route == AudioRouteBluetooth || route == AudioRouteHDMI)
 	// The TV is the one route whose level the launcher does not own: its remote
 	// sets the gain, so the sink sits at full scale and the volume keys stand
 	// down. Any other route hands the level back to the saved value.
@@ -553,7 +555,7 @@ func (a *Audio) applyRoute() {
 			// audio device). Falling back to the speakers and leaving hasApplied
 			// set stops the per-tick retry and keeps the codec audible.
 			fmt.Fprintf(os.Stderr, "audio: %s unavailable, using speakers\n", route)
-			a.setCodecMuted(false)
+			a.codecMuted.Store(false)
 			a.setVolume(a.volume(), false)
 			return
 		}
@@ -572,12 +574,12 @@ func (a *Audio) applyRoute() {
 	}
 }
 
-// soundCards returns the codec card index and the HDMI card index, or -1.
-func soundCards() (codec, hdmi int) {
-	codec, hdmi = -1, -1
+// soundCards returns the codec card index, or -1.
+func soundCards() int {
+	codec := -1
 	data, err := os.ReadFile("/proc/asound/cards")
 	if err != nil {
-		return -1, -1
+		return -1
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
@@ -592,18 +594,11 @@ func soundCards() (codec, hdmi int) {
 		if err != nil {
 			continue
 		}
-		name := strings.ToLower(line)
-		if strings.Contains(name, "hdmi") {
-			if hdmi < 0 {
-				hdmi = n
-			}
-			continue
-		}
-		if codec < 0 {
+		if !strings.Contains(strings.ToLower(line), "hdmi") && codec < 0 {
 			codec = n
 		}
 	}
-	return codec, hdmi
+	return codec
 }
 
 // amixer runs one mixer command against the codec card. A negative card index falls back to ALSA's default control device.

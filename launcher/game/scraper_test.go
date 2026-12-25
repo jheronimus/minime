@@ -29,7 +29,6 @@ import (
 
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/platform/platformtest"
-	"github.com/jheronimus/minime/launcher/util"
 )
 
 // ssGameInfo queries ScreenScraper for the game matching a local ROM file by hash and returns its available media entries.
@@ -439,8 +438,8 @@ func TestScraperNameFallback(t *testing.T) {
 	s.Enqueue([]Game{{Title: "Super Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}})
 	mediaDir := filepath.Join(romsDir, "sfc", ".info", "media")
 	waitFor(t, 5*time.Second, func() bool {
-		return util.FileExists(filepath.Join(mediaDir, "Super Game.png")) &&
-			util.FileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
+		return platform.FileExists(filepath.Join(mediaDir, "Super Game.png")) &&
+			platform.FileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
 	})
 	if hashHits.Load() != 1 || nameHits.Load() != 1 {
 		t.Errorf("hash hits = %d, name hits = %d, want 1/1", hashHits.Load(), nameHits.Load())
@@ -470,7 +469,7 @@ func TestScraperBackfillsWheel(t *testing.T) {
 	s.Enqueue([]Game{game})
 
 	waitFor(t, 5*time.Second, func() bool {
-		return util.FileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
+		return platform.FileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
 	})
 	if n := infoHits.Load(); n != 1 {
 		t.Fatalf("info requests = %d, want 1", n)
@@ -713,7 +712,7 @@ func TestScraperInteractiveRescrape(t *testing.T) {
 			t.Fatalf("%s missing or wrong content: %v", name, err)
 		}
 	}
-	if util.FileExists(filepath.Join(mediaDir, "Sonic.jpg")) {
+	if platform.FileExists(filepath.Join(mediaDir, "Sonic.jpg")) {
 		t.Error("stale jpg art survived apply")
 	}
 	if got := LibraryRecord(romsDir, "md", "Sonic").ScrapeStatus; got != ScrapeStatusScraped {

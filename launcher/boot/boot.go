@@ -12,7 +12,6 @@ import (
 	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/shell"
-	"github.com/jheronimus/minime/launcher/util"
 )
 
 // launcherLog is the per-boot log file the launcher opens for itself. With the
@@ -98,7 +97,7 @@ func PowerOff(audioReady func() (*shell.SoundEffects, bool), restart bool) error
 
 // releaseCardForShutdown drops this process's references to the system card so the shutdown runlevel can actually unmount it: the launcher's working directory and its log file (stdout/stderr, opened by init.d/minime) both live on the card, and either one keeps the FAT volume busy.
 func releaseCardForShutdown() {
-	if root := util.AppRoot(); root != "." {
+	if root := platform.AppRoot(); root != "." {
 		if wd, err := os.Getwd(); err == nil && (wd == root || strings.HasPrefix(wd, root+"/")) {
 			_ = os.Chdir("/")
 		}

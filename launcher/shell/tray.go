@@ -85,7 +85,7 @@ func drawBottomBar(dst *ebiten.Image, x, y int, status string, hints []barItem) 
 		DrawText(dst, status, float64(x), float64(y+6), TextOptions{Size: textSmall, Color: theme.textMuted})
 		return
 	}
-	uiBar{items: hints, band: 24, gap: 18}.draw(dst, x, y)
+	uiBar{items: hints, band: 24, iconSize: 18, gap: 18}.draw(dst, x, y)
 }
 
 // keyCapArrows maps the d-pad labels to icons. The bundled font has no arrow

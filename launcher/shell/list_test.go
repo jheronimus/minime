@@ -16,7 +16,6 @@ import (
 	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/platform/platformtest"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -407,7 +406,7 @@ func TestGameEditRescrapeFlow(t *testing.T) {
 	})
 	mediaDir := game.SSMediaDir(roms, ge.game.System)
 	for _, name := range []string{"Sonic.png", "Sonic_wheel.png"} {
-		if !util.FileExists(filepath.Join(mediaDir, name)) {
+		if !platform.FileExists(filepath.Join(mediaDir, name)) {
 			t.Fatalf("%s was not applied", name)
 		}
 	}
@@ -474,7 +473,7 @@ func TestGameOptionsDelete(t *testing.T) {
 	if ge.page != geScreenEdit {
 		t.Fatalf("page = %v, want geScreenEdit after cancel", ge.page)
 	}
-	if !util.FileExists(filepath.Join(psx, "Game (Disc 1).cue")) {
+	if !platform.FileExists(filepath.Join(psx, "Game (Disc 1).cue")) {
 		t.Fatal("cancel deleted the game")
 	}
 
@@ -492,11 +491,11 @@ func TestGameOptionsDelete(t *testing.T) {
 		"Game (Disc 1).cue", "Game (Disc 1).bin", "Game (Disc 2).cue", "Game (Disc 2).bin",
 		filepath.Join(".info", "media", "Game.png"),
 	} {
-		if util.FileExists(filepath.Join(psx, name)) {
+		if platform.FileExists(filepath.Join(psx, name)) {
 			t.Errorf("%s survived deletion", name)
 		}
 	}
-	if !util.FileExists(filepath.Join(root, "saves", "Game", "Game.st0")) {
+	if !platform.FileExists(filepath.Join(root, "saves", "Game", "Game.st0")) {
 		t.Error("savestate was deleted")
 	}
 

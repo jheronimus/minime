@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/pierrec/lz4/v4"
 	xdraw "golang.org/x/image/draw"
@@ -520,9 +519,6 @@ func (rw *RewindBuffer) Drain() {
 // Close stops the worker after draining any queued captures. The queue is never closed, so a Capture racing Close parks on quit instead of panicking on a send to a closed channel.
 func (rw *RewindBuffer) Close() {
 	rw.EndWalk()
-	if rw.queue == nil {
-		return
-	}
 	rw.closeOnce.Do(func() { close(rw.quit) })
 	<-rw.stopped
 }
@@ -605,7 +601,7 @@ func FindSavestates(saveDir, title string) []Save {
 			continue
 		}
 		slot, err := strconv.Atoi(num)
-		if err != nil || slot < 0 {
+		if err != nil {
 			continue
 		}
 		info, err := e.Info()
@@ -717,7 +713,7 @@ func writeStateFile(path string, raw []byte) error {
 	payload[4] = stateVersion
 	binary.LittleEndian.PutUint32(payload[8:12], uint32(len(raw)))
 
-	if err := util.WriteFileAtomic(path, payload[:stateHeaderSize+n], 0644); err != nil {
+	if err := platform.WriteFileAtomic(path, payload[:stateHeaderSize+n], 0644); err != nil {
 		return fmt.Errorf("write state %s: %w", path, err)
 	}
 	return nil
@@ -760,7 +756,9 @@ func scaleThumbnail(f Frame) *image.RGBA {
 	}
 	img := image.NewRGBA(image.Rect(0, 0, thumbnailWidth, thumbnailHeight))
 	draw.Draw(img, img.Bounds(), image.NewUniform(color.Black), image.Point{}, draw.Src)
-	scale, x, y := util.FitRect(f.Width, f.Height, thumbnailWidth, thumbnailHeight, util.FitContain)
+	scale := min(float64(thumbnailWidth)/float64(f.Width), float64(thumbnailHeight)/float64(f.Height))
+	x := (thumbnailWidth - int(float64(f.Width)*scale)) / 2
+	y := (thumbnailHeight - int(float64(f.Height)*scale)) / 2
 	dst := image.Rect(x, y, x+max(1, int(float64(f.Width)*scale)), y+max(1, int(float64(f.Height)*scale)))
 	xdraw.CatmullRom.Scale(img, dst, src, src.Bounds(), xdraw.Src, nil)
 	// Core frames are RGBX, so a thumbnail is opaque whatever alpha the
@@ -781,7 +779,7 @@ func writeThumbnail(path string, f Frame) error {
 	if err := png.Encode(&buf, img); err != nil {
 		return fmt.Errorf("encode thumbnail: %w", err)
 	}
-	if err := util.WriteFileAtomic(path, buf.Bytes(), 0644); err != nil {
+	if err := platform.WriteFileAtomic(path, buf.Bytes(), 0644); err != nil {
 		return fmt.Errorf("write thumbnail %s: %w", path, err)
 	}
 	return nil
@@ -1072,13 +1070,8 @@ func (fc *FrameController) ActiveStateSlot() int {
 	return fc.activeSlot
 }
 
-// SetActiveStateSlot moves the shortcut save target, used by the save-slot cycle shortcuts. Slots are unlimited, so only a negative index is invalid.
-func (fc *FrameController) SetActiveStateSlot(slot int) {
-	if slot < 0 {
-		return
-	}
-	fc.activeSlot = slot
-}
+// SetActiveStateSlot moves the shortcut save target, used by the save-slot cycle shortcuts.
+func (fc *FrameController) SetActiveStateSlot(slot int) { fc.activeSlot = slot }
 
 // NewestStateSlot returns the most recently written existing slot, or -1 when the game has no savestates. platform.Shortcut load restores it.
 func (fc *FrameController) NewestStateSlot() int {
@@ -1096,9 +1089,6 @@ func (fc *FrameController) SaveState() (int, error) {
 
 // SaveStateSlot serializes the core into a specific slot, for menu saves where the user picked the slot. It never prompts for overwrite: the caller owns that decision.
 func (fc *FrameController) SaveStateSlot(slot int) error {
-	if slot < 0 {
-		return fmt.Errorf("savestate slot %d out of range", slot)
-	}
 	raw := make([]byte, fc.core.SerializeSize())
 	if err := fc.core.SerializeInto(raw); err != nil {
 		return fmt.Errorf("serialize state: %w", err)
@@ -1119,9 +1109,6 @@ func (fc *FrameController) SaveStateSlot(slot int) error {
 
 // LoadState restores a slot into the core and resets the rewind buffer.
 func (fc *FrameController) LoadState(slot int) error {
-	if slot < 0 {
-		return fmt.Errorf("savestate slot %d out of range", slot)
-	}
 	raw, err := readStateFile(stateFilePath(fc.saveDir, fc.title, slot))
 	if err != nil {
 		return err
@@ -1156,9 +1143,6 @@ func (fc *FrameController) LoadState(slot int) error {
 
 // DeleteState removes a slot's state and thumbnail.
 func (fc *FrameController) DeleteState(slot int) error {
-	if slot < 0 {
-		return fmt.Errorf("savestate slot %d out of range", slot)
-	}
 	for _, path := range []string{
 		stateFilePath(fc.saveDir, fc.title, slot),
 		thumbnailPath(fc.saveDir, fc.title, slot),
@@ -1226,16 +1210,4 @@ func newestSave(saves []Save) *Save {
 		}
 	}
 	return newest
-}
-
-// Thumbnail decodes a slot's thumbnail, if present.
-func (fc *FrameController) Thumbnail(slot int) (image.Image, bool) {
-	if slot < 0 {
-		return nil, false
-	}
-	img, err := util.DecodeImageFile(thumbnailPath(fc.saveDir, fc.title, slot))
-	if err != nil {
-		return nil, false
-	}
-	return img, true
 }

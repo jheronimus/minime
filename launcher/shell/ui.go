@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	textv2 "github.com/hajimehoshi/ebiten/v2/text/v2"
@@ -96,6 +95,26 @@ const (
 type Media struct {
 	Image *ebiten.Image // screenshot, box art or savestate thumbnail
 	Logo  *ebiten.Image // scraped title logo drawn over Image
+}
+
+// imageFit selects how an image fills its box.
+type imageFit uint8
+
+const (
+	fitCover imageFit = iota
+	fitContain
+	fitStretch
+)
+
+// fitRect returns the uniform scale and centered top-left offset that place a
+// srcW×srcH image in an availW×availH box.
+func fitRect(srcW, srcH, availW, availH int, fit imageFit) (scale float64, x, y int) {
+	w, h := float64(availW)/float64(srcW), float64(availH)/float64(srcH)
+	scale = min(w, h)
+	if fit == fitCover {
+		scale = max(w, h)
+	}
+	return scale, (availW - int(float64(srcW)*scale)) / 2, (availH - int(float64(srcH)*scale)) / 2
 }
 
 // --- Rows ---
@@ -295,10 +314,11 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it row, sel bool, st rowStyle
 			it.name, TextOptions{Size: size, Weight: weight, Color: nameColor, Align: AlignCenter})
 		return
 	}
+	valueW := 0
 	if it.value != "" {
-		vx -= int(TextWidth(it.value, textSmall, weightRegular)) + 4
+		valueW = int(TextWidth(it.value, textSmall, weightRegular)) + 4
 	}
-	vx -= len(it.valueIcons) * 22
+	vx -= valueW + len(it.valueIcons)*22
 	nameR := image.Rect(x, r.Min.Y, max(x, vx-8), r.Max.Y)
 	drawWrappedText(dst, nameR, it.name, TextOptions{Size: size, Weight: weight, Color: nameColor})
 
@@ -312,10 +332,7 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it row, sel bool, st rowStyle
 			float64(alignBaseline(r.Min.Y, h, textSmall, weightRegular, size, weight)),
 			TextOptions{Size: textSmall, Color: valueColor, Align: AlignRight})
 	}
-	ix := r.Max.X - padX
-	if it.value != "" {
-		ix -= int(TextWidth(it.value, textSmall, weightRegular)) + 4
-	}
+	ix := r.Max.X - padX - valueW
 	for _, icon := range slices.Backward(it.valueIcons) {
 		drawIcon(dst, icon, image.Rect(ix-18, rc-9, ix, rc+9), valueColor)
 		ix -= 22
@@ -365,10 +382,7 @@ func (l *Page) drawCard(dst *ebiten.Image) {
 		artSize = 52
 	)
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
-	note := ""
-	if l.footer.Text != "" {
-		note = l.footer.Text
-	}
+	note := l.footer.Text
 
 	// The header is measured before layout: a title that wraps pushes the rule
 	// and the rows down instead of overlapping them.
@@ -504,12 +518,12 @@ func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption str
 		return
 	}
 	if m.Image != nil {
-		drawArtwork(dst, m.Image, r, util.FitCover, ebiten.FilterLinear, radius, m.Logo == nil)
+		drawArtwork(dst, m.Image, r, fitCover, ebiten.FilterLinear, radius, m.Logo == nil)
 	}
 	if m.Logo != nil {
 		box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*logoTop/100, r.Max.X-16, r.Max.Y-16)
 		b := m.Logo.Bounds()
-		scale, ox, oy := util.FitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), util.FitContain)
+		scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), fitContain)
 		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
 		op.GeoM.Scale(scale, scale)
 		op.GeoM.Translate(float64(box.Min.X+ox), float64(box.Min.Y+oy))
@@ -783,7 +797,7 @@ type mediaKey struct {
 	src    *ebiten.Image
 	w, h   int
 	radius float32
-	fit    util.ImageFit
+	fit    imageFit
 	filter ebiten.Filter
 	scrim  bool
 }
@@ -805,7 +819,7 @@ func forgetArt(src *ebiten.Image) {
 
 // drawArtwork blits src into r, cropped to fill, rounded and optionally
 // scrimmed along the bottom. The composite is cached per card box.
-func drawArtwork(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit util.ImageFit, filter ebiten.Filter, radius float32, scrim bool) {
+func drawArtwork(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit imageFit, filter ebiten.Filter, radius float32, scrim bool) {
 	if r.Dx() <= 0 || r.Dy() <= 0 || src == nil {
 		return
 	}
@@ -815,10 +829,10 @@ func drawArtwork(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit ut
 		content = ebiten.NewImage(r.Dx(), r.Dy())
 		b := src.Bounds()
 		opts := &ebiten.DrawImageOptions{Filter: filter}
-		if fit == util.FitStretch {
+		if fit == fitStretch {
 			opts.GeoM.Scale(float64(r.Dx())/float64(b.Dx()), float64(r.Dy())/float64(b.Dy()))
 		} else {
-			scale, dx, dy := util.FitRect(b.Dx(), b.Dy(), r.Dx(), r.Dy(), fit)
+			scale, dx, dy := fitRect(b.Dx(), b.Dy(), r.Dx(), r.Dy(), fit)
 			opts.GeoM.Scale(scale, scale)
 			opts.GeoM.Translate(float64(dx), float64(dy))
 		}
@@ -1504,28 +1518,13 @@ type barItem struct {
 // tray share the shape. It is stateless: the host rebuilds items each frame.
 type uiBar struct {
 	items    []barItem
-	band     int // row height items center in; 0 → 24
-	iconSize int // default icon edge; 0 → 18
-	gap      int // gap between items; 0 → 10
-}
-
-func (b uiBar) metrics() (band, iconSize, gap int) {
-	band, iconSize, gap = b.band, b.iconSize, b.gap
-	if band == 0 {
-		band = 24
-	}
-	if iconSize == 0 {
-		iconSize = 18
-	}
-	if gap == 0 {
-		gap = 10
-	}
-	return band, iconSize, gap
+	band     int // row height items center in
+	iconSize int // icon edge
+	gap      int // gap between items
 }
 
 // contentWidth is the item's own width, excluding the inter-item gap.
 func (b uiBar) contentWidth(it barItem) int {
-	_, iconSize, _ := b.metrics()
 	switch {
 	case it.Badge != "":
 		w := keyBadgeWidth(it.Badge) + 8
@@ -1534,7 +1533,7 @@ func (b uiBar) contentWidth(it barItem) int {
 		}
 		return w
 	case it.Icon != "":
-		return iconSize
+		return b.iconSize
 	default:
 		return int(TextWidth(it.Text, textSmall, weightRegular))
 	}
@@ -1542,12 +1541,11 @@ func (b uiBar) contentWidth(it barItem) int {
 
 // width measures the strip including gaps between items.
 func (b uiBar) width() int {
-	_, _, gap := b.metrics()
 	w := 0
 	for i, it := range b.items {
 		w += b.contentWidth(it)
 		if i > 0 {
-			w += gap
+			w += b.gap
 		}
 	}
 	return w
@@ -1557,8 +1555,7 @@ func (b uiBar) width() int {
 func (b uiBar) draw(dst *ebiten.Image, x, y int) {
 	for i, it := range b.items {
 		if i > 0 {
-			_, _, gap := b.metrics()
-			x += gap
+			x += b.gap
 		}
 		x += b.drawItem(dst, x, y, it)
 	}
@@ -1566,8 +1563,6 @@ func (b uiBar) draw(dst *ebiten.Image, x, y int) {
 
 // drawItem renders one cell at x and returns its content width.
 func (b uiBar) drawItem(dst *ebiten.Image, x, y int, it barItem) int {
-	band, iconSize, _ := b.metrics()
-
 	textColor := theme.textMuted
 	if it.Primary {
 		textColor = theme.text
@@ -1575,20 +1570,20 @@ func (b uiBar) drawItem(dst *ebiten.Image, x, y int, it barItem) int {
 
 	switch {
 	case it.Badge != "":
-		bw := drawKeyBadge(dst, x, y+(band-24)/2, it.Badge)
+		bw := drawKeyBadge(dst, x, y+(b.band-24)/2, it.Badge)
 		x += bw + 8
 		w := bw + 8
 		if it.Text != "" {
-			DrawText(dst, it.Text, float64(x), float64(vcenterY(y, band, textSmall, weightRegular)),
+			DrawText(dst, it.Text, float64(x), float64(vcenterY(y, b.band, textSmall, weightRegular)),
 				TextOptions{Size: textSmall, Color: textColor})
 			w += int(TextWidth(it.Text, textSmall, weightRegular))
 		}
 		return w
 	case it.Icon != "":
-		drawIcon(dst, it.Icon, image.Rect(x, y, x+iconSize, y+band), theme.text)
-		return iconSize
+		drawIcon(dst, it.Icon, image.Rect(x, y, x+b.iconSize, y+b.band), theme.text)
+		return b.iconSize
 	default:
-		DrawText(dst, it.Text, float64(x), float64(vcenterY(y, band, textSmall, weightRegular)),
+		DrawText(dst, it.Text, float64(x), float64(vcenterY(y, b.band, textSmall, weightRegular)),
 			TextOptions{Size: textSmall, Color: textColor})
 		return int(TextWidth(it.Text, textSmall, weightRegular))
 	}

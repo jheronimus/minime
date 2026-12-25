@@ -173,12 +173,7 @@ func (v *Video) SetHDMIMode(on bool) {
 	if on {
 		ebiten.SetWindowSize(HDMIWidth, HDMIHeight)
 	} else {
-		v.mu.RLock()
-		w, h := v.panelW, v.panelH
-		v.mu.RUnlock()
-		if w <= 0 || h <= 0 {
-			w, h = DefaultWidth, DefaultHeight
-		}
+		w, h := v.PanelSize()
 		ebiten.SetWindowSize(w, h)
 	}
 	if v.deps.OnLayout != nil {

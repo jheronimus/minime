@@ -2,6 +2,7 @@ package game
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -21,7 +22,6 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/hajimehoshi/ebiten/v2"
@@ -101,15 +101,7 @@ func (g Game) Save(slot int) (Save, bool) {
 
 // NewestSave returns the most recently written save, nil when the game has
 // none.
-func (g Game) NewestSave() *Save {
-	var newest *Save
-	for i := range g.Saves {
-		if newest == nil || g.Saves[i].ModTime.After(newest.ModTime) {
-			newest = &g.Saves[i]
-		}
-	}
-	return newest
-}
+func (g Game) NewestSave() *Save { return newestSave(g.Saves) }
 
 // RomsDir is the ROM root of the card the game lives on, whose library.json
 // holds the game-scoped core settings.
@@ -223,7 +215,7 @@ func saveLibraryLocked(romsDir string, lib Library) error {
 		return fmt.Errorf("create ROM directory %s: %w", romsDir, err)
 	}
 	path := libraryPath(romsDir)
-	if err := util.WriteFileAtomic(path, data, 0644); err != nil {
+	if err := platform.WriteFileAtomic(path, data, 0644); err != nil {
 		return fmt.Errorf("write game library %s: %w", path, err)
 	}
 	return nil
@@ -289,11 +281,6 @@ func LibrarySetCore(romsDir, system, title, core string) error {
 
 // librarySetScrapeStatus persists the latest scraper result for a game.
 func librarySetScrapeStatus(romsDir, system, title string, status ScrapeStatus) error {
-	switch status {
-	case ScrapeStatusPending, ScrapeStatusScraped, ScrapeStatusUnmatched:
-	default:
-		return fmt.Errorf("invalid scrape status %q", status)
-	}
 	return libraryUpdate(romsDir, system, title, func(record *Game) {
 		record.ScrapeStatus = status
 	})
@@ -500,16 +487,6 @@ func (l *GameLibrary) Games() []Game {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return slices.Clone(l.games)
-}
-
-// Err returns the last library reconcile error, "" when healthy.
-func (l *GameLibrary) Err() string {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	if l.libraryErr != nil {
-		return l.libraryErr.Error()
-	}
-	return ""
 }
 
 func (l *GameLibrary) addWatchTree(root string) {
@@ -729,7 +706,7 @@ func (l *GameLibrary) artLoop() {
 			if bg == nil {
 				bg = decodeFirstCached(job.fallbackPaths, job.thumbW, job.thumbH, true)
 			}
-			logo := util.DecodeFirstImage(job.logoPaths)
+			logo := DecodeFirstImage(job.logoPaths)
 			select {
 			case l.artReady <- artResult{key: job.key, bg: bg, logo: logo}:
 			case <-l.stopCh:
@@ -894,7 +871,7 @@ func ScanROMs(romsDirs ...string) ([]Game, error) {
 	return all, nil
 }
 
-// scanROMsRoot walks roms/<system> folders, hides playlist-referenced images and dot-prefixed entries, collapses multi-disc/multi-version files, and sorts alphabetically.
+// scanROMsRoot walks roms/<system> folders, hides playlist-referenced images and dot-prefixed entries and collapses multi-disc/multi-version files.
 func scanROMsRoot(romsDir string) ([]Game, error) {
 	cardRoot := filepath.Dir(filepath.Clean(romsDir))
 	type groupKey struct {
@@ -994,13 +971,6 @@ func scanROMsRoot(romsDir string) ([]Game, error) {
 		})
 		entries = append(entries, *entry)
 	}
-
-	slices.SortFunc(entries, func(a, b Game) int {
-		if c := strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)); c != 0 {
-			return c
-		}
-		return strings.Compare(a.System, b.System)
-	})
 
 	return entries, nil
 }
@@ -1144,14 +1114,41 @@ func isBlackImage(img image.Image) bool {
 	return true
 }
 
+// DecodeImageFile reads and decodes the image at path.
+func DecodeImageFile(path string) (image.Image, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return decodeImage(data, path)
+}
+
+// DecodeFirstImage returns the first candidate path that reads and decodes, nil when none does.
+func DecodeFirstImage(paths []string) image.Image {
+	for _, p := range paths {
+		if img, err := DecodeImageFile(p); err == nil {
+			return img
+		}
+	}
+	return nil
+}
+
+func decodeImage(data []byte, name string) (image.Image, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("decode %s: %w", name, err)
+	}
+	return img, nil
+}
+
 func decodeFirstCached(paths []string, w, h int, skipBlack bool) image.Image {
 	for _, path := range paths {
 		cached := thumbCachePath(path, w, h)
 		if cached != "" {
-			if img, err := util.DecodeImageFile(cached); err == nil {
+			if img, err := DecodeImageFile(cached); err == nil {
 				return img
 			}
-			img, err := util.DecodeImageFile(path)
+			img, err := DecodeImageFile(path)
 			if err != nil {
 				continue
 			}
@@ -1164,7 +1161,7 @@ func decodeFirstCached(paths []string, w, h int, skipBlack bool) image.Image {
 			}
 			return img
 		}
-		img, err := util.DecodeImageFile(path)
+		img, err := DecodeImageFile(path)
 		if err != nil {
 			continue
 		}

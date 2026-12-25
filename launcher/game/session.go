@@ -473,9 +473,6 @@ func (s *GameSession) hwFrame(width, height int) {
 	s.screen.end(Frame{Width: width, Height: height, RGBA: buf, FlipY: true})
 }
 
-// Screen exposes the session's video path.
-func (s *GameSession) Screen() *Screen { return s.screen }
-
 // EffectOptions and SetEffect forward the menu's Effects page to the Screen,
 // which owns the video path. The names differ from Options and ApplyOptions
 // because those are the core's option dictionary, not the picture.

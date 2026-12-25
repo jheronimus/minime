@@ -13,8 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/jheronimus/minime/launcher/util"
 )
 
 // The secondary card (TF2) is data only: Minime never boots from it and never
@@ -37,9 +35,6 @@ type Card struct {
 
 // RomsDir is the scanned ROM root of the card.
 func (c Card) RomsDir() string { return filepath.Join(c.Root, "roms") }
-
-// SaveDir holds savestates and screenshots for the card's games.
-func (c Card) SaveDir() string { return filepath.Join(c.Root, "saves") }
 
 // BiosDir holds BIOS files. Cores take a single system directory, so files from the data card are merged into the boot card's copy.
 func (c Card) BiosDir() string { return filepath.Join(c.Root, "bios") }
@@ -93,7 +88,6 @@ type CardManager struct {
 	device string // device in the second slot, mounted or awaiting a format
 
 	lastProbe time.Time
-	probing   atomic.Bool
 
 	// Slot loop and its consumers, wired by main before Watch starts:
 	// notify words the mount/removal toasts, onChange runs main's reactions on
@@ -215,17 +209,6 @@ func (m *CardManager) DataCard() (Card, bool) {
 		return Card{}, false
 	}
 	return *m.data, true
-}
-
-// ProbeAsync schedules a slot probe off the caller's goroutine. Mounting a card or repairing its FAT can take seconds, and the monitor loop must keep servicing input and hotplug events meanwhile. A second request while a probe is already running is coalesced.
-func (m *CardManager) ProbeAsync() {
-	if !m.probing.CompareAndSwap(false, true) {
-		return
-	}
-	go func() {
-		defer m.probing.Store(false)
-		m.Probe()
-	}()
 }
 
 // setSlot stores the slot's data card, state and device and re-merges the
@@ -430,7 +413,7 @@ func mergeBIOSFiles(src, dst string) int {
 		if _, statErr := os.Stat(target); statErr == nil {
 			return nil
 		}
-		if util.CopyFile(path, target) == nil {
+		if copyFile(path, target) == nil {
 			copied++
 		}
 		return nil

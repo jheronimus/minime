@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/pierrec/lz4/v4"
 )
@@ -669,7 +668,7 @@ func TestThumbnailEncodeDecode(t *testing.T) {
 	if err := writeThumbnail(path, frame); err != nil {
 		t.Fatalf("writeThumbnail: %v", err)
 	}
-	img, err := util.DecodeImageFile(path)
+	img, err := DecodeImageFile(path)
 	if err != nil {
 		t.Fatalf("decodeImageFile: %v", err)
 	}

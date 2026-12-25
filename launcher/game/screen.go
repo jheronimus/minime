@@ -289,15 +289,7 @@ func (s *Screen) begin(width, height int) []byte {
 		}
 		return s.scratch[idx].RGBA[:need]
 	}
-	// Unreachable: three slots, at most two referenced. Fall back to the next
-	// candidate rather than stall the core.
-	idx := s.next
-	s.writeSlot = idx + 1
-	s.next = (idx + 1) % len(s.scratch)
-	if cap(s.scratch[idx].RGBA) < need {
-		s.scratch[idx].RGBA = make([]byte, need)
-	}
-	return s.scratch[idx].RGBA[:need]
+	panic("unreachable: three scratch slots, at most two referenced")
 }
 
 // end publishes the frame the producer just converted.

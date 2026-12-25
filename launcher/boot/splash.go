@@ -25,7 +25,6 @@ import (
 
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/shell"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/go-text/typesetting/di"
 	gtfont "github.com/go-text/typesetting/font"
@@ -320,12 +319,12 @@ func RunFramebufferSplash(s *SplashState, stop <-chan struct{}) {
 	}
 	fb, err := openFramebufferConsole()
 	if err != nil {
-		util.BootProfile("splash.fb.open.failed")
+		platform.BootProfile("splash.fb.open.failed")
 		return
 	}
 	defer fb.close()
 
-	util.BootProfile("splash.fb.open.done")
+	platform.BootProfile("splash.fb.open.done")
 	_ = os.WriteFile("/sys/class/graphics/fb0/blank", []byte("0\n"), 0644)
 	setConsoleGraphicsMode()
 
@@ -346,17 +345,17 @@ func RunFramebufferSplash(s *SplashState, stop <-chan struct{}) {
 // animation and its chime stay in sync; powering up the codec costs about a
 // second on these SoCs, and it used to run before the screen was lit.
 func RunPreEbitenSplash(shutdown bool, audioReady func() (*shell.SoundEffects, bool), fifoPath string, bgInit func()) bool {
-	util.BootProfile("drm.open.begin")
+	platform.BootProfile("drm.open.begin")
 	disp, err := openDRMDumbDisplay()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "boot-profile elapsed=%s stage=drm.open.failed error=%q\n",
-			util.BootElapsed().Round(time.Millisecond), err)
+			platform.BootElapsed().Round(time.Millisecond), err)
 		if bgInit != nil {
 			bgInit()
 		}
 		return false
 	}
-	util.BootProfile("drm.open.done")
+	platform.BootProfile("drm.open.done")
 	defer disp.close()
 
 	var bgDone chan struct{}
@@ -404,15 +403,15 @@ const chargingScreenTimeout = 5 * time.Second
 // would boot its whole OS just to charge — and would stay powered (and warm)
 // all night on the charger.
 func RunChargingScreen() int {
-	util.BootProfile("charging.drm.begin")
+	platform.BootProfile("charging.drm.begin")
 	disp, err := openInitramfsDisplay()
 	if err != nil {
 		// No display to draw on; fall back to a normal boot rather than
 		// powering off a device the user cannot see.
-		util.BootProfile("charging.drm.failed")
+		platform.BootProfile("charging.drm.failed")
 		return 0
 	}
-	util.BootProfile("charging.drm.done")
+	platform.BootProfile("charging.drm.done")
 	defer disp.close()
 
 	fonts := newCPUFonts(shell.UIFontData())
@@ -433,7 +432,7 @@ func RunChargingScreen() int {
 		draw.Draw(frame, frame.Bounds(), image.NewUniform(shell.Palette.BG), image.Point{}, draw.Src)
 		splash.drawCPU(frame, fonts)
 		if firstFrame {
-			util.BootProfile("charging.first-frame")
+			platform.BootProfile("charging.first-frame")
 			firstFrame = false
 		}
 		return false
@@ -505,12 +504,12 @@ func scenePainter(s *SplashState, fonts *cpuFonts, frame *image.RGBA) func() boo
 		_, started := s.Elapsed()
 		if started && !wasStarted {
 			wasStarted = true
-			util.BootProfile("splash.animation-started")
+			platform.BootProfile("splash.animation-started")
 		}
 		draw.Draw(frame, frame.Bounds(), image.NewUniform(shell.Palette.BG), image.Point{}, draw.Src)
 		s.drawCPU(frame, fonts)
 		if firstFrame {
-			util.BootProfile("splash.first-frame")
+			platform.BootProfile("splash.first-frame")
 			firstFrame = false
 		}
 		return done
@@ -1188,9 +1187,6 @@ func (d *drmDumbDisplay) present(src *image.RGBA) {
 }
 
 func (d *drmDumbDisplay) close() {
-	if d == nil {
-		return
-	}
 	_ = unix.Munmap(d.mmapBuf)
 	fbID := d.fbID
 	_ = drmIoctl(d.fd, drmIoctlModeRmFB, unsafe.Pointer(&fbID))
@@ -1267,9 +1263,6 @@ func readSysInt(path string) (int, error) {
 
 // present copies an RGBA frame into the mapped console buffer.
 func (c *framebufferConsole) present(src *image.RGBA) {
-	if c == nil {
-		return
-	}
 	blitRGBA(c.buf, c.w-c.xoff, c.h-c.yoff, c.stride, c.bpp, c.xoff, c.yoff, src)
 }
 
@@ -1300,9 +1293,6 @@ func blitRGBA(dst []byte, w, h, dstStride, bpp, xoff, yoff int, src *image.RGBA)
 }
 
 func (c *framebufferConsole) close() {
-	if c == nil {
-		return
-	}
 	_ = unix.Munmap(c.buf)
 	_ = c.f.Close()
 }

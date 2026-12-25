@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/ebitengine/oto/v3"
 )
@@ -200,6 +199,13 @@ func applyLowPass(buf []float64, alpha float64) {
 	}
 }
 
+// EaseOutCubic is the normalized [0,1]->[0,1] animation curve shared with the splash scenes.
+func EaseOutCubic(t float64) float64 {
+	t = max(0, min(1, t))
+	u := 1.0 - t
+	return 1.0 - u*u*u
+}
+
 // synth renders a Sound into interleaved stereo 16-bit PCM at platform.OutputSampleRate.
 func synth(s Sound) []byte {
 	var total float64
@@ -216,7 +222,7 @@ func synth(s Sound) []byte {
 		for i := i0; i < i1; i++ {
 			nt := float64(i-i0) / float64(max(1, i1-i0))
 			gp := min(1.0, nt/v.Glide)
-			freq := v.F0 + (v.F1-v.F0)*util.EaseOutCubic(gp)
+			freq := v.F0 + (v.F1-v.F0)*EaseOutCubic(gp)
 			phase += freq / platform.OutputSampleRate
 
 			atk := min(1.0, float64(i-i0)/(v.Attack*platform.OutputSampleRate))

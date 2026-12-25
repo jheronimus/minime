@@ -17,14 +17,10 @@ import (
 type Core struct {
 	handle uintptr
 
-	MemoryMap           []MemoryDescriptor
-	FrameTimeCallback   *FrameTimeCallback
-	AudioCallback       *AudioCallback
 	DiskControlCallback *DiskControlCallback
 
 	retroInit                    func()
 	retroDeinit                  func()
-	retroAPIVersion              func() uint32
 	retroGetSystemInfo           func(*cSystemInfo)
 	retroGetSystemAVInfo         func(*cSystemAVInfo)
 	retroSetEnvironment          func(uintptr)
@@ -35,14 +31,11 @@ type Core struct {
 	retroSetAudioSample          func(uintptr)
 	retroSetAudioSampleBatch     func(uintptr)
 	retroRun                     func()
-	retroReset                   func()
 	retroLoadGame                func(*cGameInfo) bool
 	retroUnloadGame              func()
 	retroSerializeSize           func() uintptr
 	retroSerialize               func(unsafe.Pointer, uintptr) bool
 	retroUnserialize             func(unsafe.Pointer, uintptr) bool
-	retroGetMemorySize           func(uint32) uintptr
-	retroGetMemoryData           func(uint32) unsafe.Pointer
 }
 
 // C ABI structs matching libretro.h on 64-bit LP64 platforms.
@@ -89,16 +82,6 @@ type (
 	cCoreOptionDisplay struct {
 		key     *byte
 		visible bool
-	}
-
-	cFrameTimeCallback struct {
-		callback  uintptr
-		reference int64
-	}
-
-	cAudioCallback struct {
-		callback uintptr
-		setState uintptr
 	}
 
 	cDiskControlCallback struct {
@@ -171,18 +154,6 @@ type SystemTiming struct {
 type SystemAVInfo struct {
 	Geometry GameGeometry
 	Timing   SystemTiming
-}
-
-// MemoryDescriptor stores information about the emulated memory regions.
-type MemoryDescriptor struct {
-	Flags      uint64
-	Ptr        unsafe.Pointer
-	Offset     uintptr
-	Start      uintptr
-	Select     uintptr
-	Disconnect uintptr
-	Len        uintptr
-	Addrspace  string
 }
 
 // Variable is a key value pair that represents a core option.
@@ -340,18 +311,6 @@ func coreOptionFromDefinition(d *CoreOptionDefinition) CoreOption {
 	return opt
 }
 
-// FrameTimeCallback stores the frame time callback itself and the reference time.
-type FrameTimeCallback struct {
-	Callback  func(int64)
-	Reference int64
-}
-
-// AudioCallback stores the audio callback itself and the SetState callback.
-type AudioCallback struct {
-	Callback func()
-	SetState func(bool)
-}
-
 // The pixel format the core must use to render into data.
 const (
 	PixelFormat0RGB1555 uint32 = 0
@@ -369,92 +328,31 @@ const (
 
 // Environment callback API. See libretro.h for details.
 const (
-	EnvironmentSetRotation                      uint32 = 1
-	EnvironmentGetOverscan                      uint32 = 2
-	EnvironmentGetCanDupe                       uint32 = 3
-	EnvironmentSetMessage                       uint32 = 6
-	EnvironmentShutdown                         uint32 = 7
-	EnvironmentSetPerformanceLevel              uint32 = 8
-	EnvironmentGetSystemDirectory               uint32 = 9
-	EnvironmentSetPixelFormat                   uint32 = 10
-	EnvironmentSetInputDescriptors              uint32 = 11
-	EnvironmentSetKeyboardCallback              uint32 = 12
-	EnvironmentSetDiskControlInterface          uint32 = 13
-	EnvironmentSetHWRender                      uint32 = 14
-	EnvironmentGetVariable                      uint32 = 15
-	EnvironmentSetVariables                     uint32 = 16
-	EnvironmentGetVariableUpdate                uint32 = 17
-	EnvironmentSetSupportNoGame                 uint32 = 18
-	EnvironmentGetLibretroPath                  uint32 = 19
-	EnvironmentSetFrameTimeCallback             uint32 = 21
-	EnvironmentSetAudioCallback                 uint32 = 22
-	EnvironmentGetRumbleInterface               uint32 = 23
-	EnvironmentGetInputDeviceCapabilities       uint32 = 24
-	EnvironmentGetSensorInterface               uint32 = 25 | environmentExperimental
-	EnvironmentGetCameraInterface               uint32 = 26 | environmentExperimental
-	EnvironmentGetLogInterface                  uint32 = 27
-	EnvironmentGetPerfInterface                 uint32 = 28
-	EnvironmentGetLocationInterface             uint32 = 29
-	EnvironmentGetCoreAssetDirectory            uint32 = 30
-	EnvironmentGetSaveDirectory                 uint32 = 31
-	EnvironmentSetSystemAVInfo                  uint32 = 32
-	EnvironmentSetProcAddressCallback           uint32 = 33
-	EnvironmentSetSubsystemInfo                 uint32 = 34
-	EnvironmentSetControllerInfo                uint32 = 35
-	EnvironmentSetMemoryMaps                    uint32 = 36 | environmentExperimental
-	EnvironmentSetGeometry                      uint32 = 37
-	EnvironmentGetUsername                      uint32 = 38
-	EnvironmentGetLanguage                      uint32 = 39
-	EnvironmentGetCurrentSoftwareFramebuffer    uint32 = 40 | environmentExperimental
-	EnvironmentGetHWRenderInterface             uint32 = 41 | environmentExperimental
-	EnvironmentSetSupportAchievements           uint32 = 42 | environmentExperimental
-	EnvironmentSetHWContextNegociationInterface uint32 = 43 | environmentExperimental
-	EnvironmentSetSerializationQuirks           uint32 = 44
-	EnvironmentSetHWSharedContext               uint32 = 44 | environmentExperimental
-	EnvironmentGetVFSInterface                  uint32 = 45 | environmentExperimental
-	EnvironmentGetLEDInterface                  uint32 = 46 | environmentExperimental
-	EnvironmentGetAudioVideoEnable              uint32 = 47 | environmentExperimental
-	EnvironmentGetMIDIInterface                 uint32 = 48 | environmentExperimental
-	EnvironmentGetFastforwarding                uint32 = 49 | environmentExperimental
-	EnvironmentGetTargetRefreshRate             uint32 = 50 | environmentExperimental
-	EnvironmentGetInputBitmasks                 uint32 = 51 | environmentExperimental
-	EnvironmentGetCoreOptionsVersion            uint32 = 52
-	EnvironmentSetCoreOptions                   uint32 = 53
-	EnvironmentSetCoreOptionsIntl               uint32 = 54
-	EnvironmentSetCoreOptionsDisplay            uint32 = 55
-	EnvironmentGetPrefferedHWRender             uint32 = 56
-	EnvironmentGetDiskControlInterfaceVersion   uint32 = 57
-	EnvironmentGetDiskControlExtInterface       uint32 = 58
-)
-
-// Debug levels.
-const (
-	LogLevelDebug uint32 = 0
-	LogLevelInfo  uint32 = 1
-	LogLevelWarn  uint32 = 2
-	LogLevelError uint32 = 3
-	LogLevelDummy uint32 = 0x7fffffff
-)
-
-// Memory constants.
-const (
-	MemoryMask      uint32 = 0xff
-	MemorySaveRAM   uint32 = 0
-	MemoryRTC       uint32 = 1
-	MemorySystemRAM uint32 = 2
-	MemoryVideoRAM  uint32 = 3
+	EnvironmentGetCanDupe              uint32 = 3
+	EnvironmentGetSystemDirectory      uint32 = 9
+	EnvironmentSetPixelFormat          uint32 = 10
+	EnvironmentSetDiskControlInterface uint32 = 13
+	EnvironmentSetHWRender             uint32 = 14
+	EnvironmentGetVariable             uint32 = 15
+	EnvironmentSetVariables            uint32 = 16
+	EnvironmentGetVariableUpdate       uint32 = 17
+	EnvironmentGetLogInterface         uint32 = 27
+	EnvironmentGetSaveDirectory        uint32 = 31
+	EnvironmentSetSystemAVInfo         uint32 = 32
+	EnvironmentSetGeometry             uint32 = 37
+	EnvironmentGetFastforwarding       uint32 = 49 | environmentExperimental
+	EnvironmentGetInputBitmasks        uint32 = 51 | environmentExperimental
+	EnvironmentGetCoreOptionsVersion   uint32 = 52
+	EnvironmentSetCoreOptions          uint32 = 53
+	EnvironmentSetCoreOptionsIntl      uint32 = 54
+	EnvironmentSetCoreOptionsDisplay   uint32 = 55
 )
 
 // Hardware contexts.
 const (
-	HWContextNone            uint32 = 0
-	HWContextOpenGL          uint32 = 1
 	HWContextOpenGLES2       uint32 = 2
-	HWContextOpenGLCore      uint32 = 3
 	HWContextOpenGLES3       uint32 = 4
 	HWContextOpenGLESVersion uint32 = 5
-	HWContextVulkan          uint32 = 6
-	HWContextDummy           uint32 = 0x7fffffff
 )
 
 type (
@@ -540,7 +438,6 @@ func Load(sofile string) (*Core, error) {
 	}{
 		{&core.retroInit, "retro_init"},
 		{&core.retroDeinit, "retro_deinit"},
-		{&core.retroAPIVersion, "retro_api_version"},
 		{&core.retroGetSystemInfo, "retro_get_system_info"},
 		{&core.retroGetSystemAVInfo, "retro_get_system_av_info"},
 		{&core.retroSetEnvironment, "retro_set_environment"},
@@ -551,14 +448,11 @@ func Load(sofile string) (*Core, error) {
 		{&core.retroSetAudioSample, "retro_set_audio_sample"},
 		{&core.retroSetAudioSampleBatch, "retro_set_audio_sample_batch"},
 		{&core.retroRun, "retro_run"},
-		{&core.retroReset, "retro_reset"},
 		{&core.retroLoadGame, "retro_load_game"},
 		{&core.retroUnloadGame, "retro_unload_game"},
 		{&core.retroSerializeSize, "retro_serialize_size"},
 		{&core.retroSerialize, "retro_serialize"},
 		{&core.retroUnserialize, "retro_unserialize"},
-		{&core.retroGetMemorySize, "retro_get_memory_size"},
-		{&core.retroGetMemoryData, "retro_get_memory_data"},
 	}
 
 	for _, s := range symbols {
@@ -578,11 +472,6 @@ func (core *Core) Init() {
 	core.retroInit()
 }
 
-// APIVersion returns the RETRO_API_VERSION.
-func (core *Core) APIVersion() uint {
-	return uint(core.retroAPIVersion())
-}
-
 // Deinit takes care of the library global deinitialization.
 func (core *Core) Deinit() {
 	if core.retroDeinit != nil {
@@ -597,7 +486,6 @@ func (core *Core) UnloadHandle() {
 		_ = purego.Dlclose(core.handle)
 		core.handle = 0
 	}
-	core.MemoryMap = nil
 	core.DiskControlCallback = nil
 	environment = nil
 	videoRefresh = nil
@@ -614,11 +502,6 @@ func (core *Core) UnloadHandle() {
 // Run runs the game for one video frame.
 func (core *Core) Run() {
 	core.retroRun()
-}
-
-// Reset resets the current game.
-func (core *Core) Reset() {
-	core.retroReset()
 }
 
 // GetSystemInfo returns statically known system info.
@@ -654,15 +537,6 @@ func (core *Core) LoadGame(gi GameInfo) bool {
 // SerializeSize returns the amount of data the implementation requires to serialize internal state.
 func (core *Core) SerializeSize() uint {
 	return uint(core.retroSerializeSize())
-}
-
-// Serialize serializes internal state and returns the state as a byte slice.
-func (core *Core) Serialize(size uint) ([]byte, error) {
-	buf := make([]byte, size)
-	if err := core.SerializeInto(buf); err != nil {
-		return nil, err
-	}
-	return buf, nil
 }
 
 // SerializeInto serializes internal state into buf. The buffer must be at least SerializeSize bytes long.
@@ -789,20 +663,6 @@ func coreAudioSampleBatch(buf unsafe.Pointer, frames uintptr) uintptr {
 // coreLogCallback is a no-op: retro_log_printf_t is variadic, which purego callbacks cannot express, so the fixed prefix (level, format string) is all a Go callee can receive. Cores like fceumm call log_cb unconditionally, so the pointer must still be valid.
 func coreLogCallback(level uint32, format *byte) {}
 
-// SetData is a setter for the data of a GameInfo type. Callers passing a Go slice should keep it alive for the duration of LoadGame.
-func (gi *GameInfo) SetData(bytes []byte) {
-	if len(bytes) == 0 {
-		gi.Data = nil
-		return
-	}
-	b := make([]byte, len(bytes))
-	copy(b, bytes)
-	cStringPoolMu.Lock()
-	cStringPool = append(cStringPool, b)
-	cStringPoolMu.Unlock()
-	gi.Data = unsafe.Pointer(&b[0])
-}
-
 // Environment helpers
 
 // GetPixelFormat returns the pixel format in EnvironmentSetPixelFormat.
@@ -855,47 +715,6 @@ func GetCoreOptionDisplay(data unsafe.Pointer) (string, bool) {
 	return goString(c.key), c.visible
 }
 
-// GetMemoryMap returns the list of memory regions in EnvironmentSetMemoryMaps.
-// Deferred: nothing consumes memory maps yet, and the launcher can save games
-// through retro_serialize. Kept commented out so dead-code checks stay quiet
-// without deleting the option of memory inspection later.
-//
-// type cMemoryDescriptor struct {
-//	flags      uint64
-//	ptr        unsafe.Pointer
-//	offset     uintptr
-//	start      uintptr
-//	_select    uintptr
-//	disconnect uintptr
-//	len        uintptr
-//	addrspace  *byte
-// }
-//
-// type cMemoryMap struct {
-//	descriptors    *cMemoryDescriptor
-//	numDescriptors uint32
-// }
-//
-// func GetMemoryMap(data unsafe.Pointer) []MemoryDescriptor {
-// 	cMemmap := (*cMemoryMap)(data)
-// 	descriptors := make([]MemoryDescriptor, int(cMemmap.numDescriptors))
-// 	for i := range descriptors {
-// 		cDescriptor := unsafe.Add(unsafe.Pointer(cMemmap.descriptors), uintptr(i)*unsafe.Sizeof(cMemoryDescriptor{}))
-// 		d := *(*cMemoryDescriptor)(cDescriptor)
-// 		descriptors[i] = MemoryDescriptor{
-// 			Flags:      d.flags,
-// 			Ptr:        d.ptr,
-// 			Offset:     d.offset,
-// 			Start:      d.start,
-// 			Select:     d._select,
-// 			Disconnect: d.disconnect,
-// 			Len:        d.len,
-// 			Addrspace:  goString(d.addrspace),
-// 		}
-// 	}
-// 	return descriptors
-// }
-
 // GetGeometry returns the game geometry in EnvironmentSetGeometry.
 func GetGeometry(data unsafe.Pointer) GameGeometry {
 	geometry := (*cGameGeometry)(data)
@@ -942,46 +761,6 @@ func SetString(data unsafe.Pointer, val string) {
 // SetUint sets an unsigned int in an environment callback.
 func SetUint(data unsafe.Pointer, val uint) {
 	*(*uint32)(data) = uint32(val)
-}
-
-// SetFrameTimeCallback sets the FrameTimeCallback.
-func (core *Core) SetFrameTimeCallback(data unsafe.Pointer) {
-	c := *(*cFrameTimeCallback)(data)
-	var fn func(int64)
-	if c.callback != 0 {
-		purego.RegisterFunc(&fn, c.callback)
-	}
-	core.FrameTimeCallback = &FrameTimeCallback{
-		Reference: c.reference,
-		Callback:  fn,
-	}
-}
-
-// SetAudioCallback sets the AudioCallback.
-func (core *Core) SetAudioCallback(data unsafe.Pointer) {
-	c := *(*cAudioCallback)(data)
-	var cbFn func()
-	var setStateFn func(bool)
-	if c.callback != 0 {
-		purego.RegisterFunc(&cbFn, c.callback)
-	}
-	if c.setState != 0 {
-		purego.RegisterFunc(&setStateFn, c.setState)
-	}
-	core.AudioCallback = &AudioCallback{
-		Callback: cbFn,
-		SetState: setStateFn,
-	}
-}
-
-// GetMemorySize returns the size of a region of memory.
-func (core *Core) GetMemorySize(id uint32) uint {
-	return uint(core.retroGetMemorySize(id))
-}
-
-// GetMemoryData returns a pointer to a region of memory.
-func (core *Core) GetMemoryData(id uint32) unsafe.Pointer {
-	return core.retroGetMemoryData(id)
 }
 
 // DiskControlCallback is an interface to eject and insert disk images.

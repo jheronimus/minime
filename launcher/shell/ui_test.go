@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -129,16 +129,16 @@ func TestAutoScrollLine(t *testing.T) {
 }
 
 func TestFitRect(t *testing.T) {
-	scale, x, y := util.FitRect(100, 50, 200, 200, util.FitContain)
+	scale, x, y := fitRect(100, 50, 200, 200, fitContain)
 	if scale != 2 || x != 0 || y != 50 {
 		t.Fatalf("fitRect contain = %v, %d, %d; want 2, 0, 50", scale, x, y)
 	}
-	scale, x, y = util.FitRect(40, 40, 100, 60, util.FitContain)
+	scale, x, y = fitRect(40, 40, 100, 60, fitContain)
 	if scale != 1.5 || x != 20 || y != 0 {
 		t.Fatalf("fitRect contain = %v, %d, %d; want 1.5, 20, 0", scale, x, y)
 	}
 	// Cover fills the box and crops the overflow instead of letterboxing.
-	scale, x, y = util.FitRect(100, 50, 200, 200, util.FitCover)
+	scale, x, y = fitRect(100, 50, 200, 200, fitCover)
 	if scale != 4 || x != -100 || y != 0 {
 		t.Fatalf("fitRect cover = %v, %d, %d; want 4, -100, 0", scale, x, y)
 	}
@@ -159,10 +159,10 @@ func TestDecodeFirstImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := util.DecodeFirstImage([]string{garbage, filepath.Join(dir, "missing.png"), valid}); got == nil {
+	if got := game.DecodeFirstImage([]string{garbage, filepath.Join(dir, "missing.png"), valid}); got == nil {
 		t.Fatal("valid PNG after failures not decoded")
 	}
-	if got := util.DecodeFirstImage([]string{filepath.Join(dir, "missing.png")}); got != nil {
+	if got := game.DecodeFirstImage([]string{filepath.Join(dir, "missing.png")}); got != nil {
 		t.Fatal("missing file returned an image")
 	}
 }

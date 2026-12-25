@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/shell"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -379,7 +379,7 @@ func (u *Updater) Check(navigate func()) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		update, err := CheckUpdates(ctx, util.AppRoot())
+		update, err := CheckUpdates(ctx, platform.AppRoot())
 		u.setBusy(false)
 		if err != nil {
 			u.setStatus("Update check failed: " + err.Error())
@@ -427,7 +427,7 @@ func (u *Updater) Apply(start func(), fail func(error), reboot func()) {
 		return
 	}
 	go func() {
-		err := ApplyUpdate(context.Background(), util.AppRoot(), *pending, func(p shell.UpdateProgress) {
+		err := ApplyUpdate(context.Background(), platform.AppRoot(), *pending, func(p shell.UpdateProgress) {
 			u.mu.Lock()
 			u.progress = p
 			u.mu.Unlock()

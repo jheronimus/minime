@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 )
 
 // ScreenScraper API credentials. Every API v2 call identifies the frontend
@@ -489,13 +488,13 @@ func (s *Scraper) Enqueue(games []Game) {
 	s.mu.Unlock()
 
 	if added {
-		util.Kick(s.queued)
+		kick(s.queued)
 	}
 }
 
 // Nudge re-kicks the worker, e.g. right after credentials were configured.
 func (s *Scraper) Nudge() {
-	util.Kick(s.queued)
+	kick(s.queued)
 }
 
 // ssJobKey identifies a game within the queue. The card is part of the key: the same title can exist on both cards.
@@ -530,7 +529,7 @@ func (s *Scraper) drain() {
 			return
 		default:
 		}
-		if !s.canScrape() {
+		if !s.Available() {
 			return
 		}
 		if !s.wifiConnected() {
@@ -574,8 +573,8 @@ func (s *Scraper) drain() {
 	}
 }
 
-// canScrape reports whether scraping can run at all: the build must carry developer credentials and the user must have configured an account.
-func (s *Scraper) canScrape() bool {
+// Available reports whether scraping can run at all: the build must carry developer credentials and the user must have configured an account.
+func (s *Scraper) Available() bool {
 	if ssDevID == "" || ssDevPassword == "" {
 		return false
 	}
@@ -611,16 +610,11 @@ func (s *Scraper) next() (ssJob, bool) {
 
 // needsArt reports whether the library still considers a game pending. A screenshot alone is not complete: it gets one lookup for the wheel.
 func (s *Scraper) needsArt(g Game) bool {
-	// fileExists reports whether path is a regular file or directory.
-	fileExists := func(path string) bool {
-		_, err := os.Stat(path)
-		return err == nil
-	}
 	romsDir := s.romsDirFor(g)
 	status := LibraryRecord(romsDir, g.System, g.Title).ScrapeStatus
 	if status == ScrapeStatusPending &&
-		slices.ContainsFunc(artPaths(romsDir, g.System, g.Title), fileExists) &&
-		slices.ContainsFunc(artLogoPaths(romsDir, g.System, g.Title), fileExists) {
+		slices.ContainsFunc(artPaths(romsDir, g.System, g.Title), platform.FileExists) &&
+		slices.ContainsFunc(artLogoPaths(romsDir, g.System, g.Title), platform.FileExists) {
 		if err := librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped); err != nil {
 			s.report(fmt.Sprintf("Saving scraper status for %s failed: %v", g.Title, err))
 		}
@@ -766,11 +760,6 @@ func (s *Scraper) report(msg string) {
 
 // --- Interactive rescrape flow ---
 
-// Available reports whether scraping can run at all: the build must carry developer credentials and the user must have configured an account.
-func (s *Scraper) Available() bool {
-	return s.canScrape()
-}
-
 // SearchGames runs one name search against ScreenScraper.
 func (s *Scraper) SearchGames(ctx context.Context, query string) ([]SSMatch, error) {
 	user, pass := s.creds()
@@ -863,7 +852,7 @@ func writeArtCandidates(dir string, candidates []string, name string, data []byt
 			_ = os.Remove(c)
 		}
 	}
-	return util.WriteFileAtomic(target, data, 0644)
+	return platform.WriteFileAtomic(target, data, 0644)
 }
 
 // RemoveGameMedia deletes a game's scraped art from its card and empties the .info directory when nothing is left in it, and clears the persisted last-game focus when it pointed at the removed game. Called by the game removal flow and by library reconcile when the watcher finds a game's ROM gone.

@@ -8,8 +8,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/jheronimus/minime/launcher/util"
 )
 
 func TestSettingsSnapshotIsDeepCopy(t *testing.T) {
@@ -269,15 +267,15 @@ func TestSyncSettingsTreeHygiene(t *testing.T) {
 	if raw, _ := os.ReadFile(filepath.Join(dataConfig, "settings.json")); string(raw) != "{}\n" {
 		t.Fatalf("replica settings = %q, want boot copy", raw)
 	}
-	if util.FileExists(filepath.Join(dataConfig, "stale.txt")) {
+	if FileExists(filepath.Join(dataConfig, "stale.txt")) {
 		t.Fatal("stale replica file survived the mirror")
 	}
 	for _, local := range []string{configSyncedMarker, bluetoothStateRel, bluetoothImportRel} {
-		if util.FileExists(filepath.Join(dataConfig, local)) {
+		if FileExists(filepath.Join(dataConfig, local)) {
 			t.Fatalf("card-local %s traveled to the replica", local)
 		}
 	}
-	if !util.FileExists(filepath.Join(dataConfig, bluetoothTarRel)) {
+	if !FileExists(filepath.Join(dataConfig, bluetoothTarRel)) {
 		t.Fatal("storage.tar did not reach the replica")
 	}
 	if !isReplica(dc) {
@@ -297,14 +295,14 @@ func TestSyncSettingsTreeHygiene(t *testing.T) {
 	if raw, _ := os.ReadFile(filepath.Join(bootConfig, "settings.json")); string(raw) != "{\"volume\":40}\n" {
 		t.Fatalf("adopted settings = %q, want TF2 copy", raw)
 	}
-	if util.FileExists(filepath.Join(bootConfig, "local-only.txt")) {
+	if FileExists(filepath.Join(bootConfig, "local-only.txt")) {
 		t.Fatal("TF1-only file survived the pull")
 	}
-	if util.FileExists(filepath.Join(bootConfig, bluetoothStateRel)) {
+	if FileExists(filepath.Join(bootConfig, bluetoothStateRel)) {
 		t.Fatal("live BlueZ image was copied by the pull")
 	}
 	for _, stage := range []string{".incoming", ".old"} {
-		if util.FileExists(filepath.Join(boot, ".minime", "config"+stage)) {
+		if FileExists(filepath.Join(boot, ".minime", "config"+stage)) {
 			t.Fatalf("staging dir %s left behind", stage)
 		}
 	}

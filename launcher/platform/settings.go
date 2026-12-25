@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -13,8 +14,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/jheronimus/minime/launcher/util"
 )
 
 // Settings holds persisted user preferences across reboots.
@@ -139,7 +138,7 @@ type SettingsStore struct {
 
 // DefaultSettingsPath returns the persistent config file path.
 func DefaultSettingsPath() string {
-	return filepath.Join(util.AppRoot(), ".minime", "config", "settings.json")
+	return filepath.Join(AppRoot(), ".minime", "config", "settings.json")
 }
 
 // NewSettingsStore loads settings from path, recreating the file with defaults when it is missing, empty, or corrupt: a dead settings file used to silently reset user state on every boot.
@@ -206,7 +205,7 @@ func (s *SettingsStore) Update(fn func(*Settings)) error {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return fmt.Errorf("create settings dir: %w", err)
 		}
-		if err := util.WriteFileAtomic(s.path, append(data, '\n'), 0644); err != nil {
+		if err := WriteFileAtomic(s.path, append(data, '\n'), 0644); err != nil {
 			return fmt.Errorf("write settings: %w", err)
 		}
 	}
@@ -283,8 +282,6 @@ type SyncDecision struct {
 	// Fresh reports that the TF1 card has never synced with a TF2 card: it
 	// was just flashed, and its settings are recreated defaults.
 	Fresh bool
-	// Age is the TF2 card's copy relative to the TF1 card's copy.
-	Age   time.Duration
 	Title string
 	Body  string
 }
@@ -299,7 +296,8 @@ func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 	settingsSyncMu.Lock()
 	defer settingsSyncMu.Unlock()
 
-	if _, files, has := newestFileTime(data.ConfigDir()); !has || files == 0 {
+	dataTime, files, has := newestFileTime(data.ConfigDir())
+	if !has || files == 0 {
 		// An empty TF2 card receives this card's settings regardless of
 		// replica state: there is nothing on it to lose.
 		return false, pushConfig(sys, data)
@@ -311,13 +309,12 @@ func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 		return false, nil
 	}
 
-	dataTime, _, _ := newestFileTime(data.ConfigDir())
 	sysTime, _, hasSys := newestFileTime(sys.ConfigDir())
 	var age time.Duration
 	if hasSys {
 		age = dataTime.Sub(sysTime)
 	}
-	fresh := !util.FileExists(filepath.Join(sys.ConfigDir(), configSyncedMarker))
+	fresh := !FileExists(filepath.Join(sys.ConfigDir(), configSyncedMarker))
 	if !fresh && (!hasSys || age <= time.Minute) {
 		return false, pushConfig(sys, data)
 	}
@@ -337,10 +334,9 @@ func SyncSettings(sys, data Card, prompt SyncPrompt) (adopted bool, err error) {
 	}
 	d := SyncDecision{
 		Fresh: fresh,
-		Age:   age,
 		Title: title,
 		Body: fmt.Sprintf("The TF2 card's copy is %s %s.\nApply it? This is not reversible.",
-			util.DescribeAge(delta), dir),
+			DescribeAge(delta), dir),
 	}
 	if !prompt(d) {
 		// "Keep TF1's": the replica exists to mirror this card, so a declined
@@ -405,7 +401,7 @@ func copyConfigTree(srcDir, dstDir string) error {
 			return os.MkdirAll(target, 0755)
 		}
 		srcFiles[rel] = true
-		return util.CopyFile(path, target)
+		return copyFile(path, target)
 	})
 	if err != nil {
 		return err
@@ -451,7 +447,7 @@ func pullConfig(sys, data Card) error {
 		return err
 	}
 	_ = os.RemoveAll(old)
-	if util.FileExists(configDir) {
+	if FileExists(configDir) {
 		if err := os.Rename(configDir, old); err != nil {
 			return err
 		}
@@ -541,7 +537,7 @@ func bluetoothTreeDirty(tree, tarPath string) bool {
 
 // isReplica reports whether the TF2 card's config is this device's mirror.
 func isReplica(card Card) bool {
-	return util.FileExists(filepath.Join(card.ConfigDir(), replicaMarker))
+	return FileExists(filepath.Join(card.ConfigDir(), replicaMarker))
 }
 
 // writeMarker stamps a marker file in the card's config directory.
@@ -656,3 +652,94 @@ func (r *SettingsReplica) Rebuild() error {
 
 // Reset lets the next insertion reconcile again.
 func (r *SettingsReplica) Reset() { r.checked = false }
+
+// AppRoot returns the persistent app directory root: /mnt/sdcard on handhelds, "." elsewhere.
+func AppRoot() string {
+	if _, err := os.Stat("/mnt/sdcard"); err == nil {
+		return "/mnt/sdcard"
+	}
+	return "."
+}
+
+// FileExists reports whether path is a regular file or directory.
+func FileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// DescribeAge buckets a duration into words, shared by the age captions and the settings sync wording.
+func DescribeAge(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return plural(max(1, int(d.Seconds())), "second")
+	case d < time.Hour:
+		return plural(int(d.Minutes()), "minute")
+	case d < 24*time.Hour:
+		return plural(int(d.Hours()), "hour")
+	case d < 7*24*time.Hour:
+		return plural(int(d.Hours()/24), "day")
+	case d < 30*24*time.Hour:
+		return plural(int(d.Hours()/(7*24)), "week")
+	case d < 365*24*time.Hour:
+		return plural(int(d.Hours()/(30*24)), "month")
+	default:
+		return plural(int(d.Hours()/(365*24)), "year")
+	}
+}
+
+func plural(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit
+	}
+	return fmt.Sprintf("%d %ss", n, unit)
+}
+
+// copyFile replaces dst with the contents of src, restoring the source timestamp and mode.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	tmp := dst + ".tmp"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Chtimes(tmp, info.ModTime(), info.ModTime())
+	if err := os.Chmod(tmp, info.Mode().Perm()); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// WriteFileAtomic replaces path with data via a sibling temp file and rename.
+func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}

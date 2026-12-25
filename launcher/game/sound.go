@@ -8,7 +8,6 @@ import (
 
 	"github.com/ebitengine/oto/v3"
 	"github.com/jheronimus/minime/launcher/platform"
-	"github.com/jheronimus/minime/launcher/util"
 )
 
 const (
@@ -88,10 +87,12 @@ func (s *Sound) SetRates(rateIn, rateOut int) {
 // still replacing the old once-a-millisecond empty-read polling.
 const audioReadIdlePoll = 10 * time.Millisecond
 
-// signal wakes a parked Read. It never blocks: a pending token already
-// guarantees the next Read re-checks the ring.
-func (s *Sound) signal() {
-	util.Kick(s.ready)
+// kick delivers a wake token without blocking.
+func kick(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
 }
 
 // Reset discards all buffered samples and resets interpolation history, so
@@ -100,7 +101,7 @@ func (s *Sound) Reset() {
 	s.mu.Lock()
 	defer func() {
 		s.mu.Unlock()
-		s.signal()
+		kick(s.ready)
 	}()
 
 	s.head, s.tail, s.size = 0, 0, 0
@@ -143,7 +144,7 @@ func (s *Sound) Close() {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
-	s.signal()
+	kick(s.ready)
 
 	if s.player != nil {
 		// PauseAndStopReading waits for an in-flight Read to finish, and that
@@ -168,7 +169,7 @@ func (s *Sound) WriteSamples(samples []int16) {
 	s.mu.Lock()
 	defer func() {
 		s.mu.Unlock()
-		s.signal()
+		kick(s.ready)
 	}()
 
 	// Direct pass-through if rates match or rates are unconfigured

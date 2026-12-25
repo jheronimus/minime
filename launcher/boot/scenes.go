@@ -9,7 +9,6 @@ import (
 	"math"
 
 	"github.com/jheronimus/minime/launcher/shell"
-	"github.com/jheronimus/minime/launcher/util"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
@@ -21,6 +20,20 @@ func withAlpha(c color.RGBA, a float64) color.RGBA {
 }
 
 // --- Scene model ---
+
+// easeOutBack and easeInCubic are the splash-only animation curves.
+func easeOutBack(t float64) float64 {
+	t = max(0, min(1, t))
+	const c1 = 1.70158
+	const c3 = c1 + 1.0
+	u := t - 1.0
+	return 1.0 + c3*u*u*u + c1*u*u
+}
+
+func easeInCubic(t float64) float64 {
+	t = max(0, min(1, t))
+	return t * t * t
+}
 
 // easeFunc is a normalized [0,1]->[0,1] animation curve.
 type easeFunc func(float64) float64
@@ -50,7 +63,7 @@ type prim struct {
 	// Animation, all relative to the beat's `at`.
 	dur          float64  // progress duration; 0 = instant
 	delay        float64  // extra offset before dur starts (the bar grows after its word lands)
-	ease         easeFunc // progress curve; nil = util.EaseOutCubic
+	ease         easeFunc // progress curve; nil = shell.EaseOutCubic
 	fade         float64  // alpha ramp-in seconds
 	rise         float64  // px the element offsets while animating (signed)
 	until        float64  // hard visibility end; 0 = hold
@@ -81,7 +94,7 @@ func (p *prim) prog(t, at float64) float64 {
 	}
 	e := p.ease
 	if e == nil {
-		e = util.EaseOutCubic
+		e = shell.EaseOutCubic
 	}
 	return e((t - at - p.delay) / p.dur)
 }
@@ -98,7 +111,7 @@ func (p *prim) state(t, at float64) (alpha, off float64, ok bool) {
 	if p.dur > 0 {
 		e := p.ease
 		if e == nil {
-			e = util.EaseOutCubic
+			e = shell.EaseOutCubic
 		}
 		off = (1 - e((t-at)/p.dur)) * p.rise
 	}
@@ -123,7 +136,7 @@ func (p *prim) hop(t float64) (x, hop, alpha float64, ok bool) {
 				x = from.x
 				break
 			}
-			pr := util.EaseOutCubic((t - (to.at - 0.20)) / 0.20)
+			pr := shell.EaseOutCubic((t - (to.at - 0.20)) / 0.20)
 			x = from.x + (to.x-from.x)*pr
 			hop = -6 * math.Sin(math.Pi*pr)
 			break
@@ -192,7 +205,7 @@ func (p *prim) draw(c primCanvas, t, at, sFade float64) {
 		if p.outAt > 0 && t >= p.outAt {
 			oe := p.outEase
 			if oe == nil {
-				oe = util.EaseInCubic
+				oe = easeInCubic
 			}
 			dp *= max(0, 1-oe((t-p.outAt)/p.outDur))
 		}
@@ -271,7 +284,7 @@ func (s *scene) Sound() shell.Sound {
 func (s *scene) draw(c primCanvas, t float64) {
 	sf := 1.0
 	if s.fadeAt > 0 && t >= s.fadeAt {
-		sf = max(0, 1-util.EaseInCubic((t-s.fadeAt)/s.fadeDur))
+		sf = max(0, 1-easeInCubic((t-s.fadeAt)/s.fadeDur))
 	}
 	for _, st := range s.steps {
 		if t < st.at {
@@ -327,13 +340,13 @@ func bootScene(w, h int) *scene {
 	xEEnd := xStart + totalW - 3
 
 	word := func(text string, x float64, dur, fade float64) *prim {
-		return &prim{kind: primWord, dur: dur, ease: util.EaseOutBack, fade: fade, rise: 14, text: text, x: x, y: yLogo, size: logoSize, weight: shell.WeightBold, color: shell.Palette.Text}
+		return &prim{kind: primWord, dur: dur, ease: easeOutBack, fade: fade, rise: 14, text: text, x: x, y: yLogo, size: logoSize, weight: shell.WeightBold, color: shell.Palette.Text}
 	}
 	me := word("me", xStart+wMi+wNi, 0.22, 0.10)
 
 	return &scene{steps: []step{
 		// The opening dot is also the idle frame shown while audio warms up.
-		{at: 0, prims: []*prim{{kind: primDot, dur: 0.25, ease: util.EaseOutBack, r: 5, cx: float64(w) / 2, cy: yLogo + 46, until: 0.30, color: shell.Palette.Accent}}},
+		{at: 0, prims: []*prim{{kind: primDot, dur: 0.25, ease: easeOutBack, r: 5, cx: float64(w) / 2, cy: yLogo + 46, until: 0.30, color: shell.Palette.Accent}}},
 		// mi-ni-mē, each note timed to the word it belongs to.
 		{at: 0.30, note: noteBootMi, prims: []*prim{word("mi", xStart, 0.16, 0.08)}},
 		{at: 0.48, note: noteBootNi, prims: []*prim{word("ni", xStart+wMi, 0.16, 0.08)}},
@@ -358,7 +371,7 @@ func shutdownScene(w, h int) *scene {
 	xEEnd := xStart + totalW - 3
 
 	word := func(text string, x float64, dur, fade float64) *prim {
-		return &prim{kind: primWord, dur: dur, ease: util.EaseOutCubic, fade: fade, rise: -8, text: text, x: x, y: yLogo, size: logoSize, weight: shell.WeightBold, color: shell.Palette.Text, sceneFade: true}
+		return &prim{kind: primWord, dur: dur, ease: shell.EaseOutCubic, fade: fade, rise: -8, text: text, x: x, y: yLogo, size: logoSize, weight: shell.WeightBold, color: shell.Palette.Text, sceneFade: true}
 	}
 	good := word("good", xStart, 0.22, 0.14)
 	bye := word("bye", xStart+wGood, 0.26, 0.16)
@@ -370,7 +383,7 @@ func shutdownScene(w, h int) *scene {
 			{kind: primBar, delay: 0.05, dur: 0.45, x: xEStart, x1: xEEnd, y: yLogo + 21, h: 7, rad: 3, color: shell.Palette.Accent, host: bye, sceneFade: true},
 		}},
 		// Closing dot bookend mirroring the opening dot of minimē.
-		{at: 2.40, prims: []*prim{{kind: primDot, dur: 0.20, outAt: 2.60, outDur: 0.30, outEase: util.EaseInCubic, alphaFollows: true, r: 5, cx: float64(w) / 2, cy: yLogo + 46, color: shell.Palette.Accent}}},
+		{at: 2.40, prims: []*prim{{kind: primDot, dur: 0.20, outAt: 2.60, outDur: 0.30, outEase: easeInCubic, alphaFollows: true, r: 5, cx: float64(w) / 2, cy: yLogo + 46, color: shell.Palette.Accent}}},
 	}}
 }
 
