@@ -42,20 +42,6 @@ const (
 // and keep the codec muted.
 var errSinkMissing = errors.New("sink missing")
 
-// String returns a short label for logs and notices.
-func (r AudioRoute) String() string {
-	switch r {
-	case AudioRouteHeadphones:
-		return "Headphones"
-	case AudioRouteBluetooth:
-		return "Bluetooth"
-	case AudioRouteHDMI:
-		return "HDMI"
-	default:
-		return "Speakers"
-	}
-}
-
 // chooseAudioRoute applies the fixed output priority.
 func chooseAudioRoute(headphones, bluetooth, hdmi bool) AudioRoute {
 	switch {
@@ -70,10 +56,94 @@ func chooseAudioRoute(headphones, bluetooth, hdmi bool) AudioRoute {
 	}
 }
 
+// audioRouteSpec is one output route's policy: its label, the codec mixer
+// settings that realize it, whether the codec path stays silent, the sink level
+// it owns, and how it recognizes its Pulse sink. Every route decision reads
+// this table, so adding a route is one entry plus its place in the priority
+// order.
+type audioRouteSpec struct {
+	label     string
+	codec     [][2]string
+	muteCodec bool
+	// level returns the sink percentage for a saved user level. nil follows the
+	// saved level; a set function means the route owns its volume (the TV is
+	// pinned at 100, leaving the saved handheld level untouched).
+	level func(user int) int
+	// sink ranks a lower-case Pulse sink name: 2 exact match, 1 fallback, 0 none.
+	sink func(name, btAddr string) int
+}
+
+var audioRouteSpecs = [...]audioRouteSpec{
+	AudioRouteSpeakers: {
+		label: "Speakers",
+		codec: speakerOutputs,
+		sink:  analogSink,
+	},
+	AudioRouteHeadphones: {
+		label: "Headphones",
+		codec: headphoneOutputs,
+		sink:  analogSink,
+	},
+	AudioRouteBluetooth: {
+		label:     "Bluetooth",
+		codec:     codecMutedOutputs,
+		muteCodec: true,
+		sink: func(name, btAddr string) int {
+			if btAddr != "" && strings.HasPrefix(name, "bluez_output."+strings.ReplaceAll(strings.ToLower(btAddr), ":", "_")) {
+				return 2
+			}
+			if strings.Contains(name, "bluez_output.") {
+				return 1
+			}
+			return 0
+		},
+	},
+	AudioRouteHDMI: {
+		label:     "HDMI",
+		codec:     codecMutedOutputs,
+		muteCodec: true,
+		level:     func(int) int { return 100 },
+		sink: func(name, _ string) int {
+			if strings.Contains(name, "hdmi") {
+				return 2
+			}
+			return 0
+		},
+	},
+}
+
+// analogSink recognizes the codec speaker/headphone sink: any sink that is not
+// a Bluetooth or HDMI output.
+func analogSink(name, _ string) int {
+	if strings.Contains(name, "bluez") || strings.Contains(name, "hdmi") {
+		return 0
+	}
+	return 2
+}
+
+// spec returns the route's policy record.
+func (r AudioRoute) spec() *audioRouteSpec { return &audioRouteSpecs[r] }
+
+// String returns a short label for logs and notices.
+func (r AudioRoute) String() string { return r.spec().label }
+
+// ownsVolume reports whether volume keys and the menu may change this route's
+// level. A route that pins its own level (the TV) stands them down.
+func (r AudioRoute) ownsVolume() bool { return r.spec().level == nil }
+
+// sinkLevel returns the sink percentage the route wants for a saved user level.
+func (r AudioRoute) sinkLevel(user int) int {
+	if l := r.spec().level; l != nil {
+		return l(user)
+	}
+	return user
+}
+
 // Audio owns the process's single oto context (48 kHz 16-bit stereo), the ALSA
 // mixer volume and the output route. On handhelds it runs through PipeWire's
 // Pulse compatibility layer, so the graph can move the stream between the
-// codec, HDMI and Bluetooth without recreating the context.
+// codec, HDMI and Bluetooth without recreating the context. WirePlumber's ALSA
+// ACP management is disabled, so Minime is the only writer of volume and mute.
 type Audio struct {
 	ctx *oto.Context
 
@@ -85,20 +155,18 @@ type Audio struct {
 	closeOnce    sync.Once
 	volCh        chan int
 	wg           sync.WaitGroup
-	// codecMuted keeps the codec path silent while Bluetooth or HDMI owns the
-	// output, so volume changes never unmute a route that is not audible.
-	codecMuted atomic.Bool
+	// route is the route actually audible right now (the speakers when the
+	// selected route has no sink). The volume worker and the volume keys read
+	// its policy without the mutex.
+	route atomic.Int32
 
 	// Route state. notify is wired once the app shell exists; route toasts
-	// then fire from the loop goroutine.
+	// then fire from the loop goroutine. appliedRoute is the selected target,
+	// kept even when the sink was missing so the loop does not retry forever.
 	notify       func(Notice)
 	appliedRoute AudioRoute
 	appliedBT    string
 	hasApplied   bool
-	// fixedLevel marks a route whose level the launcher does not own: a TV
-	// controls its own volume, so the sink is pinned at full scale and the
-	// volume keys and the menu row stand down for that route.
-	fixedLevel atomic.Bool
 
 	// Route inputs, wired by main before Watch starts: the Bluetooth audio
 	// devices from the link domain and HDMI presence from the video domain.
@@ -146,6 +214,7 @@ func NewAudio(settings *SettingsStore, notify func(Notice)) (*Audio, error) {
 	a.hpSignal.Store(-1)
 
 	a.probeAudioMixer()
+	a.loadSavedVolume()
 	// The worker is what applies levels to the sink, which is the only stage
 	// that exists on a Pulse route. Gating it on an amixer control would leave
 	// boards without one, and every HDMI route, unable to set a level at all.
@@ -156,12 +225,10 @@ func NewAudio(settings *SettingsStore, notify func(Notice)) (*Audio, error) {
 			fmt.Fprintln(os.Stderr, "audio: no mixer control found — volume keys will not change audio")
 		}
 	}
-	// PipeWire's UCM route leaves the Speaker DAPM switch off on this
-	// codec; re-enable it before the first interface sound, then make the
-	// launcher's saved level authoritative over PipeWire's own restore.
+	// Switch the codec's fixed output stages on before the first interface
+	// sound. Route application owns the per-route mixer settings and the sink
+	// level afterwards.
 	unmuteCodecOutputs()
-	a.applySavedSinkVolume()
-	a.restoreVolume()
 	return a, nil
 }
 
@@ -178,13 +245,16 @@ func (a *Audio) Close() error {
 // SetNotify wires the OSD hook for route-change toasts. It runs before the monitor starts, so Route never races it.
 func (a *Audio) SetNotify(f func(Notice)) { a.notify = f }
 
-// restoreVolume applies the persisted mixer level over the hardware default.
-func (a *Audio) restoreVolume() {
+// loadSavedVolume reads the persisted user level once at boot, leaving the
+// sink write to route application. With no saved level the default is 100%.
+func (a *Audio) loadSavedVolume() {
 	if a.settings == nil {
 		return
 	}
 	if v := a.settings.Snapshot().Volume; v != nil {
-		a.setVolume(*v, false)
+		a.mu.Lock()
+		a.volumeLevel = max(0, min(100, *v))
+		a.mu.Unlock()
 	}
 }
 
@@ -241,7 +311,7 @@ func (a *Audio) volume() int {
 // that owns its own level (a TV) ignores the request entirely, so the keys never
 // fight the remote.
 func (a *Audio) AddVolume(delta int) bool {
-	if a.fixedLevel.Load() {
+	if !AudioRoute(a.route.Load()).ownsVolume() {
 		return false
 	}
 	return a.setVolume(a.volume()+delta, true)
@@ -276,11 +346,8 @@ func (a *Audio) setVolume(val int, announce bool) bool {
 	a.mu.Lock()
 	changed := a.volumeLevel != val
 	a.volumeLevel = val
-	ctrl := a.mixerControl
 	settings := a.settings
-	if ctrl != "" {
-		a.queueLevel(val)
-	}
+	a.queueLevel(val)
 	a.mu.Unlock()
 
 	if settings != nil {
@@ -324,7 +391,7 @@ func (a *Audio) applyMixerVolume(v int) {
 	}
 	// Only the raw codec path is silenced while another route owns the
 	// output: the sink write above is the live route's volume, whatever it is.
-	if a.codecMuted.Load() {
+	if AudioRoute(a.route.Load()).spec().muteCodec {
 		return
 	}
 
@@ -350,7 +417,7 @@ func (a *Audio) applyMixerVolume(v int) {
 	amixer(codec, "sset", "Speaker Amp", "mute")
 }
 
-// probeAudioMixer discovers the mixer control via amixer on the codec card — the default control device is PipeWire's ctl and only knows its virtual Master. The card layout differs between the supported SoCs (Line Out on H700, Master on RK3566), so try the known controls in order rather than pinning one per board. The audible level comes from the Pulse sink when it is up; the raw control's percentage is the fallback.
+// probeAudioMixer discovers the mixer control via amixer on the codec card — the default control device is PipeWire's ctl and only knows its virtual Master. The card layout differs between the supported SoCs (Line Out on H700, Master on RK3566), so try the known controls in order rather than pinning one per board.
 func (a *Audio) probeAudioMixer() {
 	if out, err := amixerQuery("scontrols"); err == nil {
 		str := string(out)
@@ -361,35 +428,6 @@ func (a *Audio) probeAudioMixer() {
 			}
 		}
 	}
-	if v, ok := a.pulse.volume(); ok {
-		a.mu.Lock()
-		a.volumeLevel = v
-		a.mu.Unlock()
-		return
-	}
-	if a.mixerControl != "" {
-		if out, err := amixerQuery("sget", a.mixerControl); err == nil {
-			if v, ok := parseAmixerPercent(string(out)); ok {
-				a.mu.Lock()
-				a.volumeLevel = v
-				a.mu.Unlock()
-			}
-		}
-	}
-}
-
-// parseAmixerPercent reads the leading "[NN%]" of an amixer volume line.
-func parseAmixerPercent(out string) (int, bool) {
-	_, rest, ok := strings.Cut(out, "[")
-	pct, _, found := strings.Cut(rest, "%]")
-	if !ok || !found {
-		return 0, false
-	}
-	v, err := strconv.Atoi(strings.TrimSpace(pct))
-	if err != nil {
-		return 0, false
-	}
-	return v, true
 }
 
 // amixerQuery runs a read-only amixer command against the codec card.
@@ -400,27 +438,15 @@ func amixerQuery(args ...string) ([]byte, error) {
 	return exec.Command("amixer", args...).Output()
 }
 
-// unmuteCodecOutputs switches the codec's output stages on after the audio server has configured the card. PipeWire's UCM route writes the Speaker DAPM switch off while it probes the device, which leaves the sink running with no audible output; the init script's earlier amixer call runs before that and is overwritten. The codec card is named explicitly because the default control device is PipeWire's ctl, which has no hardware switches.
+// unmuteCodecOutputs switches the codec's fixed output stages on at boot.
+// Route application owns the per-route path controls (Speaker, Playback Path,
+// Headphone) after that. The codec card is named explicitly because the
+// default control device is PipeWire's ctl, which has no hardware switches.
 func unmuteCodecOutputs() {
 	codec := soundCards()
 	for _, s := range []string{"Speaker", "DAC", "Line Out"} {
 		amixer(codec, "sset", s, "on")
 	}
-}
-
-// applySavedSinkVolume makes the launcher's saved volume authoritative after PipeWire has restored its own sink level. PipeWire owns the hardware volume control, so writing amixer before it starts is overwritten.
-func (a *Audio) applySavedSinkVolume() {
-	vol := 100
-	if a.settings != nil {
-		if v := a.settings.Snapshot().Volume; v != nil {
-			vol = max(0, min(100, *v))
-		}
-	}
-	if vol == 0 {
-		_ = a.pulse.setMuted(true)
-		return
-	}
-	_ = a.pulse.setVolume(vol)
 }
 
 // --- Output route ---
@@ -528,50 +554,35 @@ func (a *Audio) applyRoute() {
 	a.appliedRoute, a.appliedBT, a.hasApplied = route, btAddr, true
 	a.mu.Unlock()
 
-	codec := soundCards()
-	for _, s := range codecOutputs[route] {
-		amixer(codec, "sset", s[0], s[1])
-	}
-	a.codecMuted.Store(route == AudioRouteBluetooth || route == AudioRouteHDMI)
-	// The TV is the one route whose level the launcher does not own: its remote
-	// sets the gain, so the sink sits at full scale and the volume keys stand
-	// down. Any other route hands the level back to the saved value.
-	a.fixedLevel.Store(route == AudioRouteHDMI)
-
-	if err := a.pulse.route(route, btAddr); err != nil {
-		if errors.Is(err, errSinkMissing) {
-			// The board has no sink for this route (some SoCs expose no HDMI
-			// audio device). Falling back to the speakers and leaving hasApplied
-			// set stops the per-tick retry and keeps the codec audible.
-			fmt.Fprintf(os.Stderr, "audio: %s unavailable, using speakers\n", route)
-			a.codecMuted.Store(false)
-			a.fixedLevel.Store(false)
-			a.applyRouteVolume(AudioRouteSpeakers)
-			return
-		}
+	// Route the Pulse streams first: the route is only audible once the sink
+	// move succeeds. A board with no sink for the requested route falls back to
+	// the speakers without retrying every tick.
+	effective := route
+	switch err := a.pulse.route(route, btAddr); {
+	case errors.Is(err, errSinkMissing):
+		fmt.Fprintf(os.Stderr, "audio: %s unavailable, using speakers\n", route)
+		effective = AudioRouteSpeakers
+	case err != nil:
 		fmt.Fprintf(os.Stderr, "audio: route to %s: %v\n", route, err)
 		a.mu.Lock()
 		a.hasApplied = false
 		a.mu.Unlock()
-	} else {
-		a.applyRouteVolume(route)
-	}
-	if toast && a.notify != nil {
-		a.notify(Notice{Icon: IconVolume, Title: "Audio output", Subtitle: route.String(), Placement: PlacementTopLeft})
-	}
-}
-
-// applyRouteVolume sets the level a route owns on the sink that is default now
-// that the move is done. A sink the server has not routed to before arrives at
-// its own default level, so this has to run after the move. The TV owns its gain
-// and is pinned at full scale, leaving the saved handheld level alone for when
-// the TV comes off; every other route gets the saved level back.
-func (a *Audio) applyRouteVolume(route AudioRoute) {
-	if route == AudioRouteHDMI {
-		a.queueLevel(100)
 		return
 	}
-	a.setVolume(a.volume(), false)
+
+	a.route.Store(int32(effective))
+	spec := effective.spec()
+	codec := soundCards()
+	for _, s := range spec.codec {
+		amixer(codec, "sset", s[0], s[1])
+	}
+	// Apply the route's own sink level directly, without touching the saved
+	// user level: HDMI pins full scale, every other route follows the saved
+	// handheld level, which stays untouched for when the TV comes off.
+	a.queueLevel(effective.sinkLevel(a.volume()))
+	if toast && a.notify != nil {
+		a.notify(Notice{Icon: IconVolume, Title: "Audio output", Subtitle: effective.String(), Placement: PlacementTopLeft})
+	}
 }
 
 // soundCards returns the codec card index, or -1.
@@ -611,31 +622,28 @@ func amixer(card int, args ...string) {
 	_ = exec.Command("amixer", argv...).Run()
 }
 
-// codecOutputs maps each output route to the codec mixer settings that
-// realize it: every path switches off the stages it does not use, and the
-// Bluetooth/HDMI routes leave the codec silent.
-var codecOutputs = map[AudioRoute][][2]string{
-	AudioRouteSpeakers: {
-		{"Internal Speakers", "on"},
-		{"Internal Speakers", "unmute"},
-		{"Speaker", "unmute"},
-		{"Speaker Amp", "unmute"},
-		{"Playback Path", "SPK"},
-		{"Playback Mux", "HP"},
-	},
-	AudioRouteHeadphones: {
-		{"Internal Speakers", "off"},
-		{"Internal Speakers", "mute"},
-		{"Speaker", "mute"},
-		{"Speaker Amp", "mute"},
-		{"Headphone", "unmute"},
-		{"Playback Path", "HP_NO_MIC"},
-	},
-	AudioRouteBluetooth: codecMuted,
-	AudioRouteHDMI:      codecMuted,
+// Codec mixer settings that realize the wired routes: every path switches off
+// the stages it does not use, and the Bluetooth/HDMI routes leave the codec
+// silent.
+var speakerOutputs = [][2]string{
+	{"Internal Speakers", "on"},
+	{"Internal Speakers", "unmute"},
+	{"Speaker", "unmute"},
+	{"Speaker Amp", "unmute"},
+	{"Playback Path", "SPK"},
+	{"Playback Mux", "HP"},
 }
 
-var codecMuted = [][2]string{
+var headphoneOutputs = [][2]string{
+	{"Internal Speakers", "off"},
+	{"Internal Speakers", "mute"},
+	{"Speaker", "mute"},
+	{"Speaker Amp", "mute"},
+	{"Headphone", "unmute"},
+	{"Playback Path", "HP_NO_MIC"},
+}
+
+var codecMutedOutputs = [][2]string{
 	{"Internal Speakers", "off"},
 	{"Internal Speakers", "mute"},
 	{"Speaker", "mute"},
@@ -726,19 +734,6 @@ func (p *pulseServer) setMuted(muted bool) error {
 	return c.RawRequest(&proto.SetSinkMute{SinkIndex: sink.SinkIndex, Mute: muted}, nil)
 }
 
-// volume reports the default sink's average volume as a 0-100 level.
-func (p *pulseServer) volume() (int, bool) {
-	c, err := p.conn()
-	if err != nil {
-		return 0, false
-	}
-	sink, err := defaultSinkInfo(c)
-	if err != nil {
-		return 0, false
-	}
-	return sinkVolumePercent(sink.ChannelVolumes)
-}
-
 // defaultSinkInfo asks the server for its default sink, which carries the
 // channel volumes the routing and volume paths need.
 func defaultSinkInfo(c *pulse.Client) (*proto.GetSinkInfoReply, error) {
@@ -792,15 +787,6 @@ func (p *pulseServer) route(route AudioRoute, btAddr string) error {
 	return nil
 }
 
-// sinkVolumePercent converts the server's channel volumes to the 0-100 scale
-// the menus and the OSD pill use.
-func sinkVolumePercent(vols proto.ChannelVolumes) (int, bool) {
-	if len(vols) == 0 {
-		return 0, false
-	}
-	return int(vols.Avg().Linear()*100 + 0.5), true
-}
-
 // ownedSinkInput reports whether a stream belongs to this launcher, so a route
 // change moves the game and the interface sounds together and leaves every
 // other application alone. The process id is the reliable half; the
@@ -815,32 +801,21 @@ func ownedSinkInput(props proto.PropList) bool {
 	return false
 }
 
-// chooseSink picks the sink name that matches the route. Bluetooth sinks are
-// named bluez_output.<address with underscores>.<profile>; HDMI and analog
-// sinks carry those words in their ALSA-derived names.
+// chooseSink picks the sink name that matches the route: the route's own
+// matcher ranks an exact match over a fallback (Bluetooth by address over any
+// bluez sink).
 func chooseSink(names []string, route AudioRoute, btAddr string) string {
-	var bluezFallback string
-	addrPrefix := "bluez_output." + strings.ToLower(strings.ReplaceAll(btAddr, ":", "_"))
+	match := route.spec().sink
+	var fallback string
 	for _, name := range names {
-		lower := strings.ToLower(name)
-		switch route {
-		case AudioRouteBluetooth:
-			if btAddr != "" && strings.HasPrefix(lower, addrPrefix) {
-				return name
-			}
-			if bluezFallback == "" && strings.Contains(lower, "bluez_output.") {
-				bluezFallback = name
-			}
-		case AudioRouteHDMI:
-			if strings.Contains(lower, "hdmi") {
-				return name
-			}
-		default:
-			if strings.Contains(lower, "bluez") || strings.Contains(lower, "hdmi") {
-				continue
-			}
+		switch match(strings.ToLower(name), btAddr) {
+		case 2:
 			return name
+		case 1:
+			if fallback == "" {
+				fallback = name
+			}
 		}
 	}
-	return bluezFallback
+	return fallback
 }

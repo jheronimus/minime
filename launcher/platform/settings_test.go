@@ -514,7 +514,7 @@ func TestSettingsPersistence(t *testing.T) {
 	}
 
 	ps2 := &Audio{settings: s2}
-	ps2.restoreVolume()
+	ps2.loadSavedVolume()
 	power2 := NewPower(PowerDeps{Settings: s2})
 	defer power2.Close()
 	if ps2.volume() != 65 || power2.Brightness() != 7 {

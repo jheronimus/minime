@@ -116,35 +116,6 @@ func TestChooseSinkReportsNothingWhenTheRouteHasNoSink(t *testing.T) {
 	}
 }
 
-func TestSinkVolumePercent(t *testing.T) {
-	mk := func(v float64, n int) proto.ChannelVolumes {
-		vols := make(proto.ChannelVolumes, n)
-		for i := range vols {
-			vols[i] = proto.LinearVolume(v)
-		}
-		return vols
-	}
-	tests := []struct {
-		name string
-		vols proto.ChannelVolumes
-		want int
-		ok   bool
-	}{
-		{"empty has no level", nil, 0, false},
-		{"full", mk(1, 2), 100, true},
-		{"half", mk(0.5, 2), 50, true},
-		{"silent", mk(0, 2), 0, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, ok := sinkVolumePercent(tt.vols)
-			if ok != tt.ok || got != tt.want {
-				t.Errorf("sinkVolumePercent = (%d, %v), want (%d, %v)", got, ok, tt.want, tt.ok)
-			}
-		})
-	}
-}
-
 func TestOwnedSinkInputMatchesThisProcessOnly(t *testing.T) {
 	own := proto.PropList{"application.process.id": proto.PropListString(strconv.Itoa(os.Getpid()))}
 	if !ownedSinkInput(own) {
@@ -183,7 +154,7 @@ func TestTVRouteOwnsItsVolume(t *testing.T) {
 	}
 
 	// The TV route takes the keys away and pins the sink at full scale.
-	a.fixedLevel.Store(true)
+	a.route.Store(int32(AudioRouteHDMI))
 	a.queueLevel(100)
 	if a.AddVolume(-20) {
 		t.Fatal("a TV route must ignore volume moves")
@@ -198,40 +169,53 @@ func TestTVRouteOwnsItsVolume(t *testing.T) {
 	}
 
 	// Unplugging the TV hands the keys back.
-	a.fixedLevel.Store(false)
+	a.route.Store(int32(AudioRouteSpeakers))
 	if !a.AddVolume(10) {
 		t.Fatal("handheld route should move the volume again")
 	}
 }
 
-// TestRouteVolumeAppliesToTheNewSink covers the post-route level: the TV sink is
-// pinned at full scale even when the saved handheld volume is zero, so the
-// saved level must never be re-applied on top of the pin; other routes get the
-// saved level back.
-func TestRouteVolumeAppliesToTheNewSink(t *testing.T) {
-	a := &Audio{volumeLevel: 0, mixerControl: "Line Out", volCh: make(chan int, 4)}
-	next := func() int {
-		t.Helper()
-		select {
-		case v := <-a.volCh:
-			return v
-		default:
-			t.Fatal("no level queued")
-			return 0
+// TestRouteSinkLevelPolicy pins each route's volume policy: HDMI owns the
+// sink level at full scale while the others follow the saved user level, and
+// only the Bluetooth and HDMI routes mute the codec path.
+func TestRouteSinkLevelPolicy(t *testing.T) {
+	if AudioRouteHDMI.ownsVolume() {
+		t.Fatal("HDMI must own its sink level")
+	}
+	if got := AudioRouteHDMI.sinkLevel(0); got != 100 {
+		t.Fatalf("HDMI sinkLevel(0) = %d%%, want the 100%% pin", got)
+	}
+	for _, route := range []AudioRoute{AudioRouteSpeakers, AudioRouteHeadphones, AudioRouteBluetooth} {
+		if !route.ownsVolume() {
+			t.Fatalf("%s must follow the user volume", route)
+		}
+		if got := route.sinkLevel(30); got != 30 {
+			t.Fatalf("%s sinkLevel(30) = %d%%, want 30%%", route, got)
 		}
 	}
-
-	a.applyRouteVolume(AudioRouteHDMI)
-	if got := next(); got != 100 {
-		t.Fatalf("HDMI queued level = %d%%, want the 100%% pin", got)
+	for _, route := range []AudioRoute{AudioRouteBluetooth, AudioRouteHDMI} {
+		if !route.spec().muteCodec {
+			t.Fatalf("%s must mute the codec path", route)
+		}
 	}
-	if got := a.volume(); got != 0 {
-		t.Fatalf("HDMI pin changed the saved level to %d%%, want 0 untouched", got)
+	for _, route := range []AudioRoute{AudioRouteSpeakers, AudioRouteHeadphones} {
+		if route.spec().muteCodec {
+			t.Fatalf("%s must keep the codec path live", route)
+		}
 	}
+}
 
-	a.volumeLevel = 30
-	a.applyRouteVolume(AudioRouteSpeakers)
-	if got := next(); got != 30 {
-		t.Fatalf("speakers queued level = %d%%, want the saved 30%%", got)
+// TestSetVolumeQueuesWithoutMixerControl keeps the sink write independent of
+// the codec mixer probe: boards with no amixer control still set the sink.
+func TestSetVolumeQueuesWithoutMixerControl(t *testing.T) {
+	a := &Audio{volCh: make(chan int, 1)}
+	a.setVolume(42, false)
+	select {
+	case got := <-a.volCh:
+		if got != 42 {
+			t.Fatalf("queued level = %d%%, want 42", got)
+		}
+	default:
+		t.Fatal("setVolume did not queue a sink level")
 	}
 }
