@@ -203,3 +203,35 @@ func TestTVRouteOwnsItsVolume(t *testing.T) {
 		t.Fatal("handheld route should move the volume again")
 	}
 }
+
+// TestRouteVolumeAppliesToTheNewSink covers the post-route level: the TV sink is
+// pinned at full scale even when the saved handheld volume is zero, so the
+// saved level must never be re-applied on top of the pin; other routes get the
+// saved level back.
+func TestRouteVolumeAppliesToTheNewSink(t *testing.T) {
+	a := &Audio{volumeLevel: 0, mixerControl: "Line Out", volCh: make(chan int, 4)}
+	next := func() int {
+		t.Helper()
+		select {
+		case v := <-a.volCh:
+			return v
+		default:
+			t.Fatal("no level queued")
+			return 0
+		}
+	}
+
+	a.applyRouteVolume(AudioRouteHDMI)
+	if got := next(); got != 100 {
+		t.Fatalf("HDMI queued level = %d%%, want the 100%% pin", got)
+	}
+	if got := a.volume(); got != 0 {
+		t.Fatalf("HDMI pin changed the saved level to %d%%, want 0 untouched", got)
+	}
+
+	a.volumeLevel = 30
+	a.applyRouteVolume(AudioRouteSpeakers)
+	if got := next(); got != 30 {
+		t.Fatalf("speakers queued level = %d%%, want the saved 30%%", got)
+	}
+}

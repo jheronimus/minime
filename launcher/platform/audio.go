@@ -537,17 +537,6 @@ func (a *Audio) applyRoute() {
 	// sets the gain, so the sink sits at full scale and the volume keys stand
 	// down. Any other route hands the level back to the saved value.
 	a.fixedLevel.Store(route == AudioRouteHDMI)
-	switch route {
-	case AudioRouteSpeakers, AudioRouteHeadphones:
-		// Re-apply the user's level to the codec path that just resumed:
-		// setting it again is all a "reapply" ever was.
-		a.setVolume(a.volume(), false)
-	case AudioRouteHDMI:
-		// The TV owns the gain, so the sink is pinned at full scale and the
-		// remote is the only volume control left. pinLevel leaves the saved
-		// handheld level alone for when the TV comes off.
-		a.queueLevel(100)
-	}
 
 	if err := a.pulse.route(route, btAddr); err != nil {
 		if errors.Is(err, errSinkMissing) {
@@ -556,7 +545,8 @@ func (a *Audio) applyRoute() {
 			// set stops the per-tick retry and keeps the codec audible.
 			fmt.Fprintf(os.Stderr, "audio: %s unavailable, using speakers\n", route)
 			a.codecMuted.Store(false)
-			a.setVolume(a.volume(), false)
+			a.fixedLevel.Store(false)
+			a.applyRouteVolume(AudioRouteSpeakers)
 			return
 		}
 		fmt.Fprintf(os.Stderr, "audio: route to %s: %v\n", route, err)
@@ -564,14 +554,24 @@ func (a *Audio) applyRoute() {
 		a.hasApplied = false
 		a.mu.Unlock()
 	} else {
-		// A sink the server has not routed to before arrives at its own default
-		// level, so the launcher's saved volume has to be re-applied to the new
-		// default sink or the switch silently drops the level.
-		a.setVolume(a.volume(), false)
+		a.applyRouteVolume(route)
 	}
 	if toast && a.notify != nil {
 		a.notify(Notice{Icon: IconVolume, Title: "Audio output", Subtitle: route.String(), Placement: PlacementTopLeft})
 	}
+}
+
+// applyRouteVolume sets the level a route owns on the sink that is default now
+// that the move is done. A sink the server has not routed to before arrives at
+// its own default level, so this has to run after the move. The TV owns its gain
+// and is pinned at full scale, leaving the saved handheld level alone for when
+// the TV comes off; every other route gets the saved level back.
+func (a *Audio) applyRouteVolume(route AudioRoute) {
+	if route == AudioRouteHDMI {
+		a.queueLevel(100)
+		return
+	}
+	a.setVolume(a.volume(), false)
 }
 
 // soundCards returns the codec card index, or -1.
