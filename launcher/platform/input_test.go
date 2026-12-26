@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// TestXboxSchemeChords covers the external-pad scheme: Select replaces the missing Menu button, so Select+X opens the menu and every Menu combo becomes a Select combo.
-func TestXboxSchemeChords(t *testing.T) {
+// TestExternalSchemeChords covers the external-pad scheme: Select replaces the missing Menu button, so Select+X opens the menu and every Menu combo becomes a Select combo.
+func TestExternalSchemeChords(t *testing.T) {
 	const (
 		keySelect = 314 // BTN_SELECT
 		keyX      = 307 // BTN_NORTH, top face (label X)
@@ -42,7 +42,7 @@ func TestXboxSchemeChords(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			input := NewInputService(nil)
 			defer func() { _ = input.Close() }()
-			n := &inputNode{external: true, scheme: SchemeXbox, port: 1, stop: make(chan struct{})}
+			n := &inputNode{external: true, scheme: SchemeExternal, port: 1, stop: make(chan struct{})}
 			for _, ev := range tt.seq {
 				input.processNodeEvent(n, ev)
 			}
@@ -62,16 +62,24 @@ func TestXboxSchemeChords(t *testing.T) {
 	}
 }
 
-// TestXboxFaceLayout pins the SNES-labelled face mapping for external pads.
-func TestXboxFaceLayout(t *testing.T) {
+// TestExternalLayout pins the whole external-pad mapping: faces, shoulders,
+// Select/Start and the stick clicks. Bluetooth pads in XInput mode report their
+// own DirectInput block, one group up from the layout a real external pad sends.
+func TestExternalLayout(t *testing.T) {
 	input := NewInputService(nil)
 	defer func() { _ = input.Close() }()
-	n := &inputNode{external: true, scheme: SchemeXbox, port: 1, stop: make(chan struct{})}
+	n := &inputNode{external: true, scheme: SchemeExternal, port: 1, stop: make(chan struct{})}
 	want := map[uint16]uint32{
-		305: DeviceIDJoypadA, // right
-		304: DeviceIDJoypadB, // bottom
-		307: DeviceIDJoypadX, // top
-		308: DeviceIDJoypadY, // left
+		305: DeviceIDJoypadA,      // BTN_EAST
+		304: DeviceIDJoypadB,      // BTN_SOUTH
+		307: DeviceIDJoypadX,      // BTN_NORTH
+		306: DeviceIDJoypadY,      // BTN_C
+		308: DeviceIDJoypadL,      // BTN_WEST
+		309: DeviceIDJoypadR,      // BTN_Z
+		310: DeviceIDJoypadSelect, // BTN_TL
+		311: DeviceIDJoypadStart,  // BTN_TR
+		312: DeviceIDJoypadL3,     // BTN_TL2
+		313: DeviceIDJoypadR3,     // BTN_TR2
 	}
 	for code, btn := range want {
 		input.processNodeEvent(n, evKeyPress(code))
@@ -79,14 +87,44 @@ func TestXboxFaceLayout(t *testing.T) {
 			t.Errorf("code %d did not set bit %d (mask %#x)", code, btn, n.mask.Load())
 		}
 		input.processNodeEvent(n, evKeyRelease(code))
+		if n.mask.Load() != 0 {
+			t.Errorf("code %d left mask stuck at %#x", code, n.mask.Load())
+		}
 	}
 }
 
-// TestXboxHatDpad covers pads that report the d-pad as an ABS_HAT0 axis pair
+// TestExternalAnalogTriggers covers pads whose L2/R2 are ABS_Z/ABS_RZ axes with
+// no key event at all: they must set the L2/R2 bits past half travel.
+func TestExternalAnalogTriggers(t *testing.T) {
+	input := NewInputService(nil)
+	defer func() { _ = input.Close() }()
+	n := &inputNode{external: true, scheme: SchemeExternal, port: 1, stop: make(chan struct{})}
+	axis := func(code uint16, v int32) inputEvent { return inputEvent{Type: evAbs, Code: code, Value: v} }
+
+	input.processNodeEvent(n, axis(absZ, 200))
+	if n.mask.Load()|n.trig.Load() != 0 {
+		t.Fatalf("below threshold set %#x", n.buttons())
+	}
+	input.processNodeEvent(n, axis(absZ, 1023))
+	if n.trig.Load()&(1<<DeviceIDJoypadL2) == 0 {
+		t.Fatalf("ABS_Z full travel did not set L2: %#x", n.trig.Load())
+	}
+	input.processNodeEvent(n, axis(absRZ, 700))
+	if n.trig.Load()&(1<<DeviceIDJoypadR2) == 0 {
+		t.Fatalf("ABS_RZ half travel did not set R2: %#x", n.trig.Load())
+	}
+	input.processNodeEvent(n, axis(absZ, 0))
+	input.processNodeEvent(n, axis(absRZ, 0))
+	if n.buttons() != 0 {
+		t.Fatalf("triggers left stuck at %#x", n.buttons())
+	}
+}
+
+// TestExternalHatDpad covers pads that report the d-pad as an ABS_HAT0 axis pair
 // instead of BTN_DPAD keys, which is how Bluetooth HID pads describe it. The
 // axis events used to be dropped, leaving the pad unable to move the cursor at
 // all while its buttons still worked.
-func TestXboxHatDpad(t *testing.T) {
+func TestExternalHatDpad(t *testing.T) {
 	hat := func(code uint16, value int32) inputEvent {
 		return inputEvent{Type: evAbs, Code: code, Value: value}
 	}
@@ -110,7 +148,7 @@ func TestXboxHatDpad(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			input := NewInputService(nil)
 			defer func() { _ = input.Close() }()
-			n := registerTestNode(input, &inputNode{external: true, scheme: SchemeXbox, port: 1})
+			n := registerTestNode(input, &inputNode{external: true, scheme: SchemeExternal, port: 1})
 			if tt.name != "centre clears" {
 				// Start from the opposite side so centring has something to clear.
 				input.processNodeEvent(n, hat(tt.ev.Code, -tt.ev.Value))
@@ -134,15 +172,15 @@ func TestXboxHatDpad(t *testing.T) {
 	}
 }
 
-// TestXboxHatDpadDiagonals keeps both directions of a diagonal press, and a
+// TestExternalHatDpadDiagonals keeps both directions of a diagonal press, and a
 // full release clears them.
-func TestXboxHatDpadDiagonals(t *testing.T) {
+func TestExternalHatDpadDiagonals(t *testing.T) {
 	hat := func(code uint16, value int32) inputEvent {
 		return inputEvent{Type: evAbs, Code: code, Value: value}
 	}
 	input := NewInputService(nil)
 	defer func() { _ = input.Close() }()
-	n := registerTestNode(input, &inputNode{external: true, scheme: SchemeXbox, port: 1})
+	n := registerTestNode(input, &inputNode{external: true, scheme: SchemeExternal, port: 1})
 	input.processNodeEvent(n, hat(absHat0X, 1))
 	input.processNodeEvent(n, hat(absHat0Y, 1))
 	want := uint32(1)<<DeviceIDJoypadRight | 1<<DeviceIDJoypadDown
@@ -156,13 +194,13 @@ func TestXboxHatDpadDiagonals(t *testing.T) {
 	}
 }
 
-// TestXboxHatDpadChords keeps hat directions in the chord matcher: with the
+// TestExternalHatDpadChords keeps hat directions in the chord matcher: with the
 // menu key held they step save slots instead of moving the cursor, matching the
 // built-in controls' BTN_DPAD keys.
-func TestXboxHatDpadChords(t *testing.T) {
+func TestExternalHatDpadChords(t *testing.T) {
 	input := NewInputService(nil)
 	defer func() { _ = input.Close() }()
-	n := registerTestNode(input, &inputNode{external: true, scheme: SchemeXbox, port: 1})
+	n := registerTestNode(input, &inputNode{external: true, scheme: SchemeExternal, port: 1})
 	input.processNodeEvent(n, evKeyPress(keyMenuAlt))
 	input.processNodeEvent(n, inputEvent{Type: evAbs, Code: absHat0Y, Value: 1})
 	input.processNodeEvent(n, inputEvent{Type: evAbs, Code: absHat0Y, Value: 0})
@@ -173,13 +211,13 @@ func TestXboxHatDpadChords(t *testing.T) {
 	}
 }
 
-// TestXboxMenuKey covers pads that expose a menu key instead of BTN_SELECT, as
+// TestExternalMenuKey covers pads that expose a menu key instead of BTN_SELECT, as
 // the 8BitDo family does. KEY_MENU used to be deleted from the external-pad
 // table, so the menu chord never fired.
-func TestXboxMenuKey(t *testing.T) {
+func TestExternalMenuKey(t *testing.T) {
 	input := NewInputService(nil)
 	defer func() { _ = input.Close() }()
-	n := registerTestNode(input, &inputNode{external: true, scheme: SchemeXbox, port: 1})
+	n := registerTestNode(input, &inputNode{external: true, scheme: SchemeExternal, port: 1})
 	input.processNodeEvent(n, evKeyPress(keyMenuAlt))
 	input.processNodeEvent(n, evKeyRelease(keyMenuAlt))
 	if got := drainShortcuts(input); len(got) != 1 || got[0] != ShortcutMenu {
@@ -225,7 +263,7 @@ func TestSynDroppedReleasesLostKeys(t *testing.T) {
 	input := NewInputService(nil)
 	defer func() { _ = input.Close() }()
 
-	n := &inputNode{path: "/dev/input/event9", scheme: SchemeAnbernic, stop: make(chan struct{})}
+	n := &inputNode{path: "/dev/input/event9", scheme: SchemeOnboard, stop: make(chan struct{})}
 	input.processNodeEvent(n, evKeyPress(544)) // BTN_DPAD_UP
 	input.processNodeEvent(n, inputEvent{Type: evSyn, Code: synDropped})
 	if got := n.mask.Load(); got != 0 {
@@ -247,8 +285,8 @@ func TestSynDroppedReleasesLostKeys(t *testing.T) {
 		t.Fatalf("maskFromKeyState(volume up) = %#x", got)
 	}
 
-	// An Xbox pad maps Select through its own table.
-	pad := &inputNode{external: true, scheme: SchemeXbox, port: 1, stop: make(chan struct{})}
+	// An external pad maps Select through its own table.
+	pad := &inputNode{external: true, scheme: SchemeExternal, port: 1, stop: make(chan struct{})}
 	sel := make([]byte, 96)
 	sel[314/8] |= 1 << (314 % 8) // BTN_SELECT
 	if got := maskFromKeyState(pad, sel); got != 1<<DeviceIDJoypadSelect {
@@ -347,10 +385,10 @@ func TestInputServicePublishPortOwnership(t *testing.T) {
 		ports:    make(map[string]int),
 		events:   make(chan ShortcutAction, 16),
 		stopCh:   make(chan struct{}),
-		fallback: &inputNode{scheme: SchemeAnbernic},
+		fallback: &inputNode{scheme: SchemeOnboard},
 	}
 
-	internal := &inputNode{path: "/dev/input/event0", scheme: SchemeAnbernic, port: 0}
+	internal := &inputNode{path: "/dev/input/event0", scheme: SchemeOnboard, port: 0}
 	internal.mask.Store(1 << DeviceIDJoypadA)
 	input.mu.Lock()
 	input.nodes[internal.path] = internal
@@ -367,7 +405,7 @@ func TestInputServicePublishPortOwnership(t *testing.T) {
 		path:     "/dev/input/event1",
 		uniq:     "aa:bb:cc:dd:ee:ff",
 		external: true,
-		scheme:   SchemeXbox,
+		scheme:   SchemeExternal,
 		port:     0,
 	}
 	ext.mask.Store(1 << DeviceIDJoypadB)
@@ -402,13 +440,13 @@ func TestExternalPadMenuKeyKeepsPort0(t *testing.T) {
 		ports:    make(map[string]int),
 		events:   make(chan ShortcutAction, 16),
 		stopCh:   make(chan struct{}),
-		fallback: &inputNode{scheme: SchemeAnbernic},
+		fallback: &inputNode{scheme: SchemeOnboard},
 	}
 	ext := &inputNode{
 		path:     "/dev/input/event5",
 		uniq:     "e4:17:d8:82:e1:70",
 		external: true,
-		scheme:   SchemeXbox,
+		scheme:   SchemeExternal,
 		port:     0,
 	}
 	// A held face button alongside the pad's menu key, as when the star is down.
@@ -542,8 +580,8 @@ func TestVolumeChordAcrossNodes(t *testing.T) {
 	input := NewInputService(nil)
 	defer func() { _ = input.Close() }()
 
-	gamepad := &inputNode{path: "/dev/input/event2", scheme: SchemeAnbernic, stop: make(chan struct{})}
-	volume := &inputNode{path: "/dev/input/event3", scheme: SchemeAnbernic, stop: make(chan struct{})}
+	gamepad := &inputNode{path: "/dev/input/event2", scheme: SchemeOnboard, stop: make(chan struct{})}
+	volume := &inputNode{path: "/dev/input/event3", scheme: SchemeOnboard, stop: make(chan struct{})}
 	input.mu.Lock()
 	input.nodes[gamepad.path] = gamepad
 	input.nodes[volume.path] = volume

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,18 +17,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
-)
-
-// InputScheme selects the button layout and menu modifier of a controller.
-// The handheld's own controls are Anbernic-style (SNES/PSX labels with a
-// dedicated Menu button). External Bluetooth pads are treated as Xbox-style,
-// but with SNES ABXY labels and no usable Menu button, so Select is the menu
-// modifier and Select+X opens the menu.
-type InputScheme int
-
-const (
-	SchemeAnbernic InputScheme = iota
-	SchemeXbox
 )
 
 // Virtual action bits above RetroPad (DeviceIDJoypadR3 = 15). ActionMenu is
@@ -193,12 +180,15 @@ type inputNode struct {
 	// dpad holds the directions of an analog hat d-pad (EV_ABS), separate
 	// from mask because that one is only ever written by EV_KEY events.
 	dpad atomic.Uint32
+	// trig holds the analog triggers (ABS_Z/ABS_RZ) pressed past their
+	// threshold, for pads that send no trigger key event at all.
+	trig atomic.Uint32
 	// volChord marks the held volume keys whose press fired the brightness
 	// chord, so their repeats keep that action. Touched only by the node's
 	// own listener goroutine.
 	volChord atomic.Uint32
-	// xboxModifier is set while Select is held on an Xbox-style pad.
-	xboxModifier atomic.Bool
+	// modifier is set while Select is held on an Xbox-style pad.
+	modifier atomic.Bool
 
 	// dev is the open evdev node, used to re-read the held keys after the
 	// kernel drops events. Written once by the node's own listener.
@@ -267,7 +257,7 @@ func NewInputService(notify func(Notice)) *InputService {
 		ports:    make(map[string]int),
 		events:   make(chan ShortcutAction, 16),
 		stopCh:   make(chan struct{}),
-		fallback: &inputNode{scheme: SchemeAnbernic},
+		fallback: &inputNode{scheme: SchemeOnboard},
 	}
 	svc.Rescan()
 	svc.wg.Go(svc.loop)
@@ -353,7 +343,7 @@ func (is *InputService) addNode(path string) {
 	// volume rockers, the lid switch) belongs to the handheld, port 0.
 	if n.uniq != "" && hasGamepadCapability(path) {
 		n.external = true
-		n.scheme = SchemeXbox
+		n.scheme = SchemeExternal
 		n.port = is.claimPortLocked(n.uniq)
 	} else if hasKeyCode(path, btnThumbL, btnThumbR) {
 		// Stick-click buttons identify a handheld with analog sticks even
@@ -389,8 +379,8 @@ func (is *InputService) claimPortLocked(uniq string) int {
 	return len(is.published) - 1
 }
 
-// buttons returns every held button on the node, including an analog hat d-pad.
-func (n *inputNode) buttons() uint32 { return n.mask.Load() | n.dpad.Load() }
+// buttons returns every held button on the node, including an analog hat d-pad and analog triggers.
+func (n *inputNode) buttons() uint32 { return n.mask.Load() | n.dpad.Load() | n.trig.Load() }
 
 // setHat applies one EV_ABS hat axis event to the node's d-pad directions and
 // returns the directions it newly pressed, so the caller can run its chord
@@ -418,10 +408,36 @@ func (n *inputNode) setHat(code uint16, value int32) uint32 {
 	return next &^ old
 }
 
+// setTrigger applies one EV_ABS trigger axis event, setting the L2 or R2 bit
+// once travel passes triggerThreshold and returning the bit it newly pressed,
+// so the caller can run its chord matcher. Pads that expose triggers only as
+// axes send no key event for them at all.
+func (n *inputNode) setTrigger(code uint16, value int32) uint32 {
+	var bit uint32
+	switch code {
+	case absZ:
+		bit = 1 << DeviceIDJoypadL2
+	case absRZ:
+		bit = 1 << DeviceIDJoypadR2
+	default:
+		return 0
+	}
+	old := n.trig.Load()
+	next := old
+	if value >= triggerThreshold {
+		next = old | bit
+	} else {
+		next = old &^ bit
+	}
+	n.trig.Store(next)
+	return next &^ old
+}
+
 // dropNode forgets a node whose device disappeared and clears its port when it was that controller's last node.
 func (is *InputService) dropNode(n *inputNode) {
 	n.mask.Store(0)
 	n.dpad.Store(0)
+	n.trig.Store(0)
 	is.mu.Lock()
 	if is.nodes[n.path] == n {
 		delete(is.nodes, n.path)
@@ -694,10 +710,13 @@ func (is *InputService) resyncNode(n *inputNode) {
 	}
 	mask := maskFromKeyState(n, keys)
 	n.mask.Store(mask)
+	// Triggers are analog and cannot be re-read from the key bitset; drop them
+	// so a lost release cannot stay held, and let the next axis event re-arm.
+	n.trig.Store(0)
 	// A volume key whose press fired the brightness chord keeps that choice
 	// only while it is still down; the rest of the chord state is re-derived.
 	n.volChord.Store(n.volChord.Load() & mask)
-	n.xboxModifier.Store(n.scheme == SchemeXbox && mask&(1<<DeviceIDJoypadSelect) != 0)
+	n.modifier.Store(n.scheme == SchemeExternal && mask&(1<<DeviceIDJoypadSelect) != 0)
 }
 
 // evdevKeyState reads the device's held-key bitset (EVIOCGKEY). A nil device
@@ -726,12 +745,8 @@ func evdevKeyState(dev *os.File) ([]byte, error) {
 // maskFromKeyState maps a held-key bitset to one node's button mask, including
 // the virtual volume bits of the handheld's own controls.
 func maskFromKeyState(n *inputNode, keys []byte) uint32 {
-	binds := evdevBinds
-	if n.scheme == SchemeXbox {
-		binds = evdevBindsXbox
-	}
 	var mask uint32
-	for code, btn := range binds {
+	for code, btn := range bindings(n.scheme) {
 		if keyHeld(keys, code) {
 			mask |= 1 << btn
 		}
@@ -772,10 +787,15 @@ func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 		return
 	}
 	if ev.Type == evAbs {
-		// A hat direction is a button press like any other: while Menu is
-		// held it completes a chord (Menu+direction steps save slots)
-		// instead of moving the cursor.
-		if pressed := n.setHat(ev.Code, ev.Value); pressed != 0 && is.menuHeld() {
+		// A hat direction or a trigger press is a button press like any other:
+		// while Menu is held it completes a chord (Menu+direction steps save
+		// slots, Menu+trigger saves or loads a state) instead of moving the
+		// cursor.
+		pressed := n.setHat(ev.Code, ev.Value)
+		if pressed == 0 {
+			pressed = n.setTrigger(ev.Code, ev.Value)
+		}
+		if pressed != 0 && is.menuHeld() {
 			is.menuChorded.Store(true)
 			if s, ok := shortcutForPress(n.buttons(), pressed); ok {
 				is.emit(s.Action)
@@ -821,20 +841,20 @@ func (is *InputService) processNodeEvent(n *inputNode, ev inputEvent) {
 		return
 	}
 
-	if n.external && n.scheme == SchemeXbox {
+	if n.external && n.scheme == SchemeExternal {
 		if btn == DeviceIDJoypadSelect {
 			// Select never opens the menu by itself: it is the modifier that
 			// replaces the missing Menu button.
 			if ev.Value == 1 {
-				n.xboxModifier.Store(true)
+				n.modifier.Store(true)
 				n.mask.Or(1 << btn)
 			} else {
-				n.xboxModifier.Store(false)
+				n.modifier.Store(false)
 				n.mask.And(^(1 << btn))
 			}
 			return
 		}
-		if n.xboxModifier.Load() && ev.Value == 1 {
+		if n.modifier.Load() && ev.Value == 1 {
 			// The physical X on an Xbox-labelled pad is the left face button
 			// (BTN_WEST), which positional RetroPad mapping calls Y; accept
 			// both so Select+X works by label and by position. Select+Start is
@@ -917,47 +937,6 @@ func (is *InputService) processVolumeKey(n *inputNode, ev inputEvent) {
 		is.emit(fired)
 	}
 }
-
-// evdevBind maps an evdev key code to a RetroPad bit for the controller's scheme. The built-in Anbernic controls, like the original handhelds, label face buttons by letter; external pads are treated as Xbox-style with SNES labels, where the left face button is Y and the top one is X.
-func evdevBind(scheme InputScheme, code uint16) (uint32, bool) {
-	if scheme == SchemeXbox {
-		if btn, ok := evdevBindsXbox[code]; ok {
-			return btn, true
-		}
-		return 0, false
-	}
-	btn, ok := evdevBinds[code]
-	return btn, ok
-}
-
-var evdevBinds = map[uint16]uint32{
-	103: DeviceIDJoypadUp, 544: DeviceIDJoypadUp, // KEY_UP, BTN_DPAD_UP
-	108: DeviceIDJoypadDown, 545: DeviceIDJoypadDown, // KEY_DOWN, BTN_DPAD_DOWN
-	105: DeviceIDJoypadLeft, 546: DeviceIDJoypadLeft, // KEY_LEFT, BTN_DPAD_LEFT
-	106: DeviceIDJoypadRight, 547: DeviceIDJoypadRight, // KEY_RIGHT, BTN_DPAD_RIGHT
-	305: DeviceIDJoypadA, 45: DeviceIDJoypadA, // BTN_EAST, KEY_X
-	304: DeviceIDJoypadB, 44: DeviceIDJoypadB, // BTN_SOUTH, KEY_Z
-	308: DeviceIDJoypadX, 31: DeviceIDJoypadX, // BTN_WEST (physical X on Nintendo layout), KEY_S
-	307: DeviceIDJoypadY, 30: DeviceIDJoypadY, // BTN_NORTH (physical Y on Nintendo layout), KEY_A
-	315: DeviceIDJoypadStart, 28: DeviceIDJoypadStart, // BTN_START, KEY_ENTER
-	314: DeviceIDJoypadSelect, 14: DeviceIDJoypadSelect, 54: DeviceIDJoypadSelect, 158: DeviceIDJoypadSelect, 278: DeviceIDJoypadSelect, // BTN_SELECT, KEY_BACKSPACE, KEY_RIGHTSHIFT, KEY_BACK, BTN_BACK
-	310: DeviceIDJoypadL, 16: DeviceIDJoypadL, // BTN_TL, KEY_Q
-	311: DeviceIDJoypadR, 18: DeviceIDJoypadR, // BTN_TR, KEY_E
-	312:     DeviceIDJoypadL2,                   // BTN_TL2
-	313:     DeviceIDJoypadR2,                   // BTN_TR2
-	keyMenu: ActionMenu, keyMenuAlt: ActionMenu, // BTN_MODE, KEY_MENU
-}
-
-// evdevBindsXbox is the external-pad table: positional RetroPad mapping for a
-// pad with SNES ABXY labels. Only the face buttons move — the physical X on an
-// Xbox-labelled pad is the left face button, which a positional RetroPad mapping
-// calls Y, and vice versa. Both BTN_MODE (the guide button) and KEY_MENU open the
-// menu; pads that expose neither keep Select+X and Select+Start as their path.
-var evdevBindsXbox = func() map[uint16]uint32 {
-	binds := maps.Clone(evdevBinds)
-	binds[307], binds[308] = binds[308], binds[307]
-	return binds
-}()
 
 // WaitForPowerKey reports whether the power button is pressed on any evdev node before timeout. The charger-idle screen runs from the initramfs, before the input service exists, so it needs its own short listener: the power key is the only input it cares about.
 func WaitForPowerKey(timeout time.Duration) bool {
