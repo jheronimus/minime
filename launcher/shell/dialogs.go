@@ -75,6 +75,29 @@ func (d *Dialog) WithProgress(p func() UpdateProgress) *Dialog {
 // Cursor returns the focused action.
 func (d *Dialog) Cursor() int { return d.sel }
 
+// offline reports whether a task that needs the internet is blocked by the
+// Wi-Fi radio. A missing or unavailable backend counts as online, so the
+// request itself reports the failure, matching the scraper's own gate.
+func offline(wifi platform.WiFiBackend) bool {
+	if wifi == nil {
+		return false
+	}
+	st := wifi.State()
+	return st.Available && st.ConnectedSSID == ""
+}
+
+// setupDialog builds the shared two-button prompt for an action blocked by a
+// missing precondition: Set up runs setup, while Ignore or B closes it.
+func setupDialog(title, body string, setup func()) *Dialog {
+	d := NewDialog(title, body, "Set up", "Ignore")
+	d.onAnswer = func(choice int, ev DialogEvent) {
+		if ev == DialogConfirmed && choice == 0 && setup != nil {
+			setup()
+		}
+	}
+	return d
+}
+
 // playDialogEvent plays the interface cue for ev and reports whether the
 // dialog finished; a moved cursor or an idle poll keeps it open.
 func playDialogEvent(sfx *SoundEffects, ev DialogEvent) bool {
@@ -168,7 +191,7 @@ func (d *Dialog) drawProgress(dst *ebiten.Image) {
 	if p.Phase != "reboot" {
 		boxH += 14 + barH + 10 + lineH
 	}
-	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
 	x, y := (w-panelW)/2, (h-boxH)/2
 	drawPanel(dst, image.Rect(x, y, x+panelW, y+boxH))
 
@@ -202,7 +225,7 @@ func (d *Dialog) drawQuestion(dst *ebiten.Image) {
 		inset  = 24
 		lineH  = 20 // one line of body text, DrawText's LineSpacing
 	)
-	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
 	innerW := float64(panelW - 2*inset)
 	// Both the title and the body wrap to the panel, so a long game name or a
 	// long question grows the box instead of running past its edge.
@@ -254,7 +277,7 @@ func (d *Dialog) drawEntry(dst *ebiten.Image) {
 		padding = 16
 		inset   = 14
 	)
-	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
 	f := d.field
 	titleH := int(TextHeight("Ay", textBody, weightSemiBold))
 	hintH := 0

@@ -11,7 +11,6 @@ import (
 	"github.com/jheronimus/minime/launcher/shell"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/vector"
 )
 
 func withAlpha(c color.RGBA, a float64) color.RGBA {
@@ -158,7 +157,7 @@ type primCanvas interface {
 type ebitenCanvas struct{ dst *ebiten.Image }
 
 func (c ebitenCanvas) circle(x, y, r float64, col color.RGBA) {
-	vector.FillCircle(c.dst, float32(x), float32(y), float32(r), col, true)
+	shell.DrawCircle(c.dst, x, y, r, col)
 }
 
 func (c ebitenCanvas) word(text string, x, y, size, weight float64, col color.RGBA) {
@@ -176,21 +175,24 @@ func (c ebitenCanvas) bar(x, y, w, h, rad float64, col color.RGBA) {
 type cpuCanvas struct {
 	dst   *image.RGBA
 	fonts *cpuFonts
+	scale float64
 }
 
 func (c cpuCanvas) circle(x, y, r float64, col color.RGBA) {
-	fillCircleRGBA(c.dst, x, y, r, col)
+	fillCircleRGBA(c.dst, x*c.scale, y*c.scale, r*c.scale, col)
 }
 
 func (c cpuCanvas) word(text string, x, y, size, weight float64, col color.RGBA) {
 	if face := c.fonts.get(size, weight); face != nil {
-		face.draw(c.dst, text, x, y, col)
+		face.draw(c.dst, text, x*c.scale, y*c.scale, col)
 	}
 }
 
 func (c cpuCanvas) bar(x, y, w, h, rad float64, col color.RGBA) {
-	by := int(y)
-	fillRoundedRectRGBA(c.dst, int(x), by, int(x+w), by+int(h), int(rad), col)
+	fillRoundedRectRGBA(c.dst,
+		int(math.Round(x*c.scale)), int(math.Round(y*c.scale)),
+		int(math.Round((x+w)*c.scale)), int(math.Round((y+h)*c.scale)),
+		int(math.Round(rad*c.scale)), col)
 }
 
 // draw resolves the prim's geometry and alpha at time t and rasterizes it

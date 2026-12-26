@@ -239,7 +239,8 @@ func (s *Shell) drawChromeSurface(dst *ebiten.Image, painted bool) {
 	// frame the base is untouched, so redrawing the tray would blend its
 	// antialiased edges over the copy already on screen.
 	if (s.session == nil && painted) || menuOpen {
-		DrawStatusBar(dst, dst.Bounds().Dx(), s.chrome)
+		w, _ := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
+		DrawStatusBar(dst, w, s.chrome)
 		s.chromeShown = s.chrome
 	}
 	if s.showFPS {
@@ -348,12 +349,17 @@ func (s *Shell) initServices() {
 		Roots:    s.cards.RomDirs(),
 		Sounds:   sfx,
 		Settings: s.settings,
+		WiFi:     wifi,
 	})
 	scraper := game.NewScraper(s.settings, wifi, s.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
 	browser.SetScraper(scraper)
 
 	menu := NewMenu(input, wifi, bt, s.settings, scraper, sfx, s.newUpdater)
 	menu.OnRestart = s.requestRestart
+	browser.openMenu = func(p menuPage) {
+		menu.Open(false, "Settings")
+		menu.openSetup(p)
+	}
 
 	s.input = input
 	s.audio = audioSvc
@@ -887,15 +893,13 @@ func (s *Shell) draw(screen *ebiten.Image) {
 	// the launcher contributes only its overlay layers.
 	if s.session != nil && s.video.HDMI() {
 		s.session.Draw(screen)
-		s.video.UIPresent(screen, func(dst *ebiten.Image) {
-			s.drawMenuSurface(dst)
-			s.drawChromeSurface(dst, true)
-			s.drawDialogSurface(dst)
-			s.osd.Draw(dst)
-		})
+		s.drawMenuSurface(screen)
+		s.drawChromeSurface(screen, true)
+		s.drawDialogSurface(screen)
+		s.osd.Draw(screen)
 		return
 	}
-	s.video.UIPresent(screen, s.drawSurfaces)
+	s.drawSurfaces(screen)
 }
 
 // updateDialog routes one input poll through the open dialog, plays the

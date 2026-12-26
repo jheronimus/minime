@@ -4,7 +4,6 @@ package platform
 
 import (
 	"fmt"
-	"image"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,7 +24,7 @@ import (
 // VideoDeps carries the narrow outputs the display domain needs from the app:
 // video owns when, the app owns how. Every field is optional.
 type VideoDeps struct {
-	// OnLayout applies the browser and canvas consequences of a mode switch.
+	// OnLayout applies the browser consequences of a mode switch.
 	OnLayout func(on bool)
 	// Reexec requests the re-exec that lets Ebiten's GBM backend pick the
 	// new connector. Only called on Linux.
@@ -47,63 +46,12 @@ type Video struct {
 	deps      VideoDeps
 	stopCh    chan struct{}
 	closeOnce sync.Once
-
-	// canvas is the logical surface the UI is composed into before it is scaled
-	// to a TV output. Launcher-only: it lives here because the display domain
-	// owns every output decision, including this one.
-	canvas *ebiten.Image
-}
-
-// UIPresent composes the launcher UI and puts it on screen for the current
-// output. On the handheld the UI draws straight to the screen at its native
-// size; on a TV it is composed into a logical canvas shaped like the output and
-// scaled up uniformly, so the launcher fills the frame whatever the display's
-// aspect is and a running game stays at the core's resolution behind the
-// overlay layers.
-func (v *Video) UIPresent(screen *ebiten.Image, draw func(*ebiten.Image)) {
-	if !v.HDMI() {
-		draw(screen)
-		return
-	}
-	out := screen.Bounds()
-	cw, ch := canvasSize(out)
-	if v.canvas == nil || v.canvas.Bounds().Dx() != cw || v.canvas.Bounds().Dy() != ch {
-		if v.canvas != nil {
-			v.canvas.Deallocate()
-		}
-		v.canvas = ebiten.NewImage(cw, ch)
-	}
-	v.canvas.Clear()
-	draw(v.canvas)
-
-	scale := float64(out.Dy()) / float64(ch)
-	opts := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
-	opts.GeoM.Scale(scale, scale)
-	screen.DrawImage(v.canvas, opts)
-}
-
-// canvasSize is the logical surface the launcher UI is composed into for a TV
-// output: DefaultHeight tall, with the output's aspect ratio. Matching the
-// output means the scale is uniform with no bars around it, and the layout sees
-// the shape the display actually has, so a 3:2 or 16:9 panel needs no special
-// case. The width rounds up so the canvas' linear-scaled edge cannot fall a
-// fraction of a pixel short and leave the previous frame showing through.
-func canvasSize(out image.Rectangle) (int, int) {
-	if out.Dx() <= 0 || out.Dy() <= 0 {
-		return DefaultWidth, DefaultHeight
-	}
-	h := DefaultHeight
-	w := (out.Dx()*h + out.Dy() - 1) / out.Dy()
-	if w < 1 {
-		return DefaultWidth, DefaultHeight
-	}
-	return w, h
 }
 
 // NewVideo probes the panel mode and HDMI presence, applies the boot-time DPMS and window layout, and starts the HDMI poll loop.
 func NewVideo(deps VideoDeps) *Video {
 	v := &Video{deps: deps, stopCh: make(chan struct{})}
-	v.panelW, v.panelH = probePanelMode()
+	v.panelW, v.panelH = DisplayMode()
 	v.hdmi = detectHDMI()
 	v.setInternalDPMS(!v.hdmi)
 	v.SetHDMIMode(v.hdmi)
@@ -111,13 +59,9 @@ func NewVideo(deps VideoDeps) *Video {
 	return v
 }
 
-// Close stops the HDMI poll loop and releases the TV canvas.
+// Close stops the HDMI poll loop.
 func (v *Video) Close() {
 	v.closeOnce.Do(func() { close(v.stopCh) })
-	if v.canvas != nil {
-		v.canvas.Deallocate()
-		v.canvas = nil
-	}
 }
 
 // HDMI reports whether a TV/monitor is connected.
@@ -168,7 +112,7 @@ func (v *Video) pollHDMI() {
 	}
 }
 
-// SetHDMIMode switches the launcher between the handheld layout and the scaled TV layout and asks the window for the matching output size.
+// SetHDMIMode switches the launcher between the handheld layout and the TV grid and asks the window for the matching output size: the panel's native DRM mode, or 720p on a TV whatever the display advertises.
 func (v *Video) SetHDMIMode(on bool) {
 	if on {
 		ebiten.SetWindowSize(HDMIWidth, HDMIHeight)
@@ -191,8 +135,10 @@ func (v *Video) PanelSize() (int, int) {
 	return DefaultWidth, DefaultHeight
 }
 
-// probePanelMode reads the first connected DRM connector's preferred mode.
-func probePanelMode() (int, int) {
+// DisplayMode returns the preferred mode of the first connected DRM connector,
+// or 0, 0 when none reported one. The display domain sizes its window from it
+// and the boot splash lays out for the same output.
+func DisplayMode() (int, int) {
 	drmDirs, err := filepath.Glob("/sys/class/drm/card*-*")
 	if err != nil {
 		return 0, 0
@@ -300,10 +246,10 @@ const (
 	// when the display cannot be probed.
 	DefaultWidth  = 640
 	DefaultHeight = 480
-	// HDMIWidth/HDMIHeight is the TV output the launcher asks for. The logical
-	// UI canvas is shaped like whatever the output turns out to be (see
-	// canvasSize), so these only set the window request and the splash cap, while
-	// gameplay keeps the core's own resolution.
+	// HDMIWidth/HDMIHeight is the TV output the launcher asks for: a fixed
+	// 720p output even on a higher-resolution display, while the panel uses its
+	// native DRM mode. The shell scales its design to whatever the window is, so
+	// both are rasterized at the output's own resolution.
 	HDMIWidth  = 1280
 	HDMIHeight = 720
 )

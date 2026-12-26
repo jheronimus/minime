@@ -425,8 +425,8 @@ func TestTextCacheSharesMeasurementAndSprite(t *testing.T) {
 
 	// Drawing the same string stores the sprite on the same entry, keyed by
 	// colour while keeping its measurement.
-	coloured := textKey{s: key.s, size: key.size, weight: key.weight, color: theme.text}
-	img := cachedLabel(coloured.s, coloured.size, coloured.weight, coloured.color)
+	coloured := textKey{s: key.s, size: key.size, weight: key.weight, color: theme.text, scale: 1}
+	img := cachedLabel(coloured.s, coloured.size, coloured.weight, coloured.color, 1)
 	if img == nil {
 		t.Fatal("cachedLabel returned nil")
 	}

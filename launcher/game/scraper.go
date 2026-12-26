@@ -573,9 +573,15 @@ func (s *Scraper) drain() {
 	}
 }
 
+// ScraperSupported reports whether the build carries ScreenScraper developer
+// credentials. Without them scraping cannot run whatever the user enters.
+func ScraperSupported() bool {
+	return ssDevID != "" && ssDevPassword != ""
+}
+
 // Available reports whether scraping can run at all: the build must carry developer credentials and the user must have configured an account.
 func (s *Scraper) Available() bool {
-	if ssDevID == "" || ssDevPassword == "" {
+	if !ScraperSupported() {
 		return false
 	}
 	st := s.settings.Snapshot()

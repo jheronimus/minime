@@ -89,6 +89,46 @@ const (
 	WeightBold     = weightBold
 )
 
+// --- Design units ---
+
+// designHeight is the screen height, in design units, the interface is laid
+// out on. Screens work in these units; the primitives below map them to the
+// output's pixel grid, so a 720p TV gets the same composition rasterized at
+// 1.5× instead of a 480p bitmap enlarged, and any panel resolution works.
+const designHeight = 480
+
+// DesignScale returns the factor that maps design units to pixels on an output
+// h pixels tall.
+func DesignScale(h int) float64 {
+	if h <= 0 {
+		return 1
+	}
+	return float64(h) / designHeight
+}
+
+// DesignSize returns the design-unit canvas of an output w×h pixels: as tall as
+// the design and as wide as the output's aspect makes it.
+func DesignSize(w, h int) (int, int) {
+	if h <= 0 {
+		return w, h
+	}
+	return int(math.Round(float64(w) / DesignScale(h))), designHeight
+}
+
+// scaleOf returns dst's design-unit scale.
+func scaleOf(dst *ebiten.Image) float32 {
+	return float32(DesignScale(dst.Bounds().Dy()))
+}
+
+// pixelRect maps a design-unit rectangle to dst's pixels.
+func pixelRect(dst *ebiten.Image, r image.Rectangle) image.Rectangle {
+	s := DesignScale(dst.Bounds().Dy())
+	return image.Rect(
+		int(math.Round(float64(r.Min.X)*s)), int(math.Round(float64(r.Min.Y)*s)),
+		int(math.Round(float64(r.Max.X)*s)), int(math.Round(float64(r.Max.Y)*s)),
+	)
+}
+
 // --- Media ---
 
 // Media is the artwork a row or a screen carries. Both are optional.
@@ -381,7 +421,7 @@ func (l *Page) drawCard(dst *ebiten.Image) {
 		inset   = 16
 		artSize = 52
 	)
-	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
 	note := l.footer.Text
 
 	// The header is measured before layout: a title that wraps pushes the rule
@@ -521,7 +561,7 @@ func drawMedia(dst *ebiten.Image, r image.Rectangle, m Media, title, caption str
 		drawArtwork(dst, m.Image, r, fitCover, ebiten.FilterLinear, radius, m.Logo == nil)
 	}
 	if m.Logo != nil {
-		box := image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*logoTop/100, r.Max.X-16, r.Max.Y-16)
+		box := pixelRect(dst, image.Rect(r.Min.X+16, r.Min.Y+r.Dy()*logoTop/100, r.Max.X-16, r.Max.Y-16))
 		b := m.Logo.Bounds()
 		scale, ox, oy := fitRect(b.Dx(), b.Dy(), box.Dx(), box.Dy(), fitContain)
 		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
@@ -551,23 +591,23 @@ func drawFocusRing(dst *ebiten.Image, r image.Rectangle, radius float32, focused
 	if !focused {
 		return
 	}
+	s := scaleOf(dst)
 	var cs ebiten.ColorScale
 	cs.ScaleWithColor(theme.accent)
-	path := roundedPath(float32(r.Min.X)+1.5, float32(r.Min.Y)+1.5, float32(r.Dx())-3, float32(r.Dy())-3, radius-1.5)
-	vector.StrokePath(dst, path, &vector.StrokeOptions{Width: 3, LineJoin: vector.LineJoinRound},
+	path := roundedPath((float32(r.Min.X)+1.5)*s, (float32(r.Min.Y)+1.5)*s, (float32(r.Dx())-3)*s, (float32(r.Dy())-3)*s, (radius-1.5)*s)
+	vector.StrokePath(dst, path, &vector.StrokeOptions{Width: 3 * s, LineJoin: vector.LineJoinRound},
 		&vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
 }
 
 // drawRadio paints a small radio indicator centered at (x, y).
 func drawRadio(dst *ebiten.Image, x, y int, on, selected bool) {
-	cx, cy := float32(x+8), float32(y)
 	if on {
 		fill := theme.accent
 		check := theme.onAccent
 		if selected {
 			fill, check = theme.onAccent, theme.accent
 		}
-		vector.FillCircle(dst, cx, cy, 8, fill, true)
+		DrawCircle(dst, float64(x+8), float64(y), 8, fill)
 		drawIcon(dst, IconCheck, image.Rect(x, y-6, x+16, y+6), check)
 		return
 	}
@@ -575,7 +615,15 @@ func drawRadio(dst *ebiten.Image, x, y int, on, selected bool) {
 	if selected {
 		outline = theme.onAccent
 	}
-	vector.StrokeCircle(dst, cx, cy, 7, 2, outline, true)
+	s := scaleOf(dst)
+	vector.StrokeCircle(dst, float32(x+8)*s, float32(y)*s, 7*s, 2*s, outline, true)
+}
+
+// DrawCircle paints a filled circle centered at (x, y) with radius r; all
+// three are design units.
+func DrawCircle(dst *ebiten.Image, x, y, r float64, c color.RGBA) {
+	s := scaleOf(dst)
+	vector.FillCircle(dst, float32(x)*s, float32(y)*s, float32(r)*s, c, true)
 }
 
 // drawPageDots draws count round dots centered on centerX with the active one in accent.
@@ -586,13 +634,13 @@ func drawPageDots(dst *ebiten.Image, centerX, y, count, active int) {
 		gap = 11
 	}
 	startX := centerX - count*gap/2 + dot/2
-	cy := float32(y + dot/2)
+	cy := float64(y + dot/2)
 	for i := range count {
 		c := theme.border
 		if i == active {
 			c = theme.accent
 		}
-		vector.FillCircle(dst, float32(startX+i*gap), cy, float32(dot)/2, c, true)
+		DrawCircle(dst, float64(startX+i*gap), cy, float64(dot)/2, c)
 	}
 }
 
@@ -608,7 +656,7 @@ const pageTrayReserve = 190
 // drawPageHeader paints the full-screen heading over the dimmed backdrop and
 // returns the content column the page lays its rows into.
 func drawPageHeader(dst *ebiten.Image, title string, bg color.RGBA) image.Rectangle {
-	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
 	dst.Fill(bg)
 	const size, weight = textTitle + 6, weightBold
 	DrawText(dst, ellipsizeText(title, float64(w-pageMarginX-pageTrayReserve), size, weight),
@@ -655,7 +703,8 @@ func DrawSurface(dst *ebiten.Image, r image.Rectangle, o SurfaceOptions) {
 	if radius == RadiusPill {
 		radius = float32(r.Dy()) / 2
 	}
-	path := roundedPath(float32(r.Min.X), float32(r.Min.Y), float32(r.Dx()), float32(r.Dy()), radius)
+	s := scaleOf(dst)
+	path := roundedPath(float32(r.Min.X)*s, float32(r.Min.Y)*s, float32(r.Dx())*s, float32(r.Dy())*s, radius*s)
 	if o.Fill.A > 0 {
 		var cs ebiten.ColorScale
 		cs.ScaleWithColor(o.Fill)
@@ -664,7 +713,7 @@ func DrawSurface(dst *ebiten.Image, r image.Rectangle, o SurfaceOptions) {
 	if o.BorderW > 0 && o.Border.A > 0 {
 		var cs ebiten.ColorScale
 		cs.ScaleWithColor(o.Border)
-		vector.StrokePath(dst, path, &vector.StrokeOptions{Width: o.BorderW, LineJoin: vector.LineJoinRound}, &vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
+		vector.StrokePath(dst, path, &vector.StrokeOptions{Width: o.BorderW * s, LineJoin: vector.LineJoinRound}, &vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
 	}
 }
 
@@ -691,11 +740,12 @@ func drawShadow(dst *ebiten.Image, r image.Rectangle, radius float32) {
 	if r.Dx() <= 0 || r.Dy() <= 0 {
 		return
 	}
+	s := scaleOf(dst)
 	layer := func(grow, dy, alpha float32) {
 		clr := color.RGBA{theme.shadow.R, theme.shadow.G, theme.shadow.B,
 			uint8(float32(theme.shadow.A) * alpha)}
-		p := roundedPath(float32(r.Min.X)-grow, float32(r.Min.Y)-grow+dy,
-			float32(r.Dx())+grow*2, float32(r.Dy())+grow*2, radius+grow)
+		p := roundedPath((float32(r.Min.X)-grow)*s, (float32(r.Min.Y)-grow+dy)*s,
+			(float32(r.Dx())+grow*2)*s, (float32(r.Dy())+grow*2)*s, (radius+grow)*s)
 		var cs ebiten.ColorScale
 		cs.ScaleWithColor(clr)
 		vector.FillPath(dst, p, &vector.FillOptions{}, &vector.DrawPathOptions{AntiAlias: true, ColorScale: cs})
@@ -823,16 +873,23 @@ func drawArtwork(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit im
 	if r.Dx() <= 0 || r.Dy() <= 0 || src == nil {
 		return
 	}
-	key := mediaKey{src, r.Dx(), r.Dy(), radius, fit, filter, scrim}
+	// Composite on the output's pixel grid, not the design box: the card is
+	// then a 1:1 blit of a physical-resolution mask and scrim.
+	pr := pixelRect(dst, r)
+	if pr.Dx() <= 0 || pr.Dy() <= 0 {
+		return
+	}
+	rad := radius * scaleOf(dst)
+	key := mediaKey{src, pr.Dx(), pr.Dy(), rad, fit, filter, scrim}
 	content, ok := artCache.get(key)
 	if !ok {
-		content = ebiten.NewImage(r.Dx(), r.Dy())
+		content = ebiten.NewImage(pr.Dx(), pr.Dy())
 		b := src.Bounds()
 		opts := &ebiten.DrawImageOptions{Filter: filter}
 		if fit == fitStretch {
-			opts.GeoM.Scale(float64(r.Dx())/float64(b.Dx()), float64(r.Dy())/float64(b.Dy()))
+			opts.GeoM.Scale(float64(pr.Dx())/float64(b.Dx()), float64(pr.Dy())/float64(b.Dy()))
 		} else {
-			scale, dx, dy := fitRect(b.Dx(), b.Dy(), r.Dx(), r.Dy(), fit)
+			scale, dx, dy := fitRect(b.Dx(), b.Dy(), pr.Dx(), pr.Dy(), fit)
 			opts.GeoM.Scale(scale, scale)
 			opts.GeoM.Translate(float64(dx), float64(dy))
 		}
@@ -842,14 +899,14 @@ func drawArtwork(dst *ebiten.Image, src *ebiten.Image, r image.Rectangle, fit im
 			sprite := gradientSprite(color.RGBA{0, 0, 0, 0}, color.RGBA{0, 0, 0, 232})
 			sb := sprite.Bounds()
 			opts = &ebiten.DrawImageOptions{}
-			opts.GeoM.Scale(float64(r.Dx())/float64(sb.Dx()), float64(r.Dy())/float64(sb.Dy()))
+			opts.GeoM.Scale(float64(pr.Dx())/float64(sb.Dx()), float64(pr.Dy())/float64(sb.Dy()))
 			content.DrawImage(sprite, opts)
 		}
-		content.DrawImage(roundedMask(r.Dx(), r.Dy(), radius), &ebiten.DrawImageOptions{Blend: ebiten.BlendDestinationIn})
+		content.DrawImage(roundedMask(pr.Dx(), pr.Dy(), rad), &ebiten.DrawImageOptions{Blend: ebiten.BlendDestinationIn})
 		artCache.put(key, content)
 	}
 	opts := &ebiten.DrawImageOptions{}
-	opts.GeoM.Translate(float64(r.Min.X), float64(r.Min.Y))
+	opts.GeoM.Translate(float64(pr.Min.X), float64(pr.Min.Y))
 	dst.DrawImage(content, opts)
 }
 
@@ -924,12 +981,13 @@ func TextFace(size, weight float64) *textv2.GoTextFace {
 }
 
 // textKey keys the measure and label caches on everything that changes the
-// rendered glyphs; a measurement leaves color zero.
+// rendered glyphs; a measurement leaves color and scale zero.
 type textKey struct {
 	s      string
 	size   float64
 	weight float64
 	color  color.RGBA
+	scale  float32
 }
 
 // textSprite is one shaped string: its measured size and, once drawn, the
@@ -951,7 +1009,7 @@ var textCache = newCache[textKey, *textSprite](1024)
 
 // textSize returns the rendered width and height of s.
 func textSize(s string, size, weight float64) (float64, float64) {
-	key := textKey{s, size, weight, color.RGBA{}}
+	key := textKey{s: s, size: size, weight: weight}
 	if sp, ok := textCache.get(key); ok {
 		return sp.w, sp.h
 	}
@@ -976,8 +1034,14 @@ func TextHeight(s string, size, weight float64) float64 {
 // compensates when positioning it.
 const labelPad = 4
 
-func cachedLabel(s string, size, weight float64, clr color.RGBA) *ebiten.Image {
-	key := textKey{s, size, weight, clr}
+// labelPadFor converts labelPad to dst pixels, rounding up so the pad never
+// clips the anti-aliased edge.
+func labelPadFor(scale float32) int {
+	return int(math.Ceil(labelPad * float64(scale)))
+}
+
+func cachedLabel(s string, size, weight float64, clr color.RGBA, scale float32) *ebiten.Image {
+	key := textKey{s: s, size: size, weight: weight, color: clr, scale: scale}
 	sp, ok := textCache.get(key)
 	if ok && sp.img != nil {
 		return sp.img
@@ -986,12 +1050,18 @@ func cachedLabel(s string, size, weight float64, clr color.RGBA) *ebiten.Image {
 	if !ok {
 		sp = &textSprite{}
 	}
-	img := ebiten.NewImage(int(w)+2*labelPad, int(h)+2*labelPad)
+	// Rasterize at the output's pixel size so the glyph outlines are drawn at
+	// their final resolution, not enlarged from the design size.
+	px := size * float64(scale)
+	face := TextFace(px, weight)
+	pw, ph := textv2.Measure(s, face, 0)
+	pad := labelPadFor(scale)
+	img := ebiten.NewImage(int(math.Ceil(pw))+2*pad, int(math.Ceil(ph))+2*pad)
 	opts := &textv2.DrawOptions{}
-	opts.GeoM.Translate(labelPad, labelPad)
+	opts.GeoM.Translate(float64(pad), float64(pad))
 	opts.ColorScale.ScaleWithColor(clr)
-	opts.LineSpacing = size * 1.25
-	textv2.Draw(img, s, TextFace(size, weight), opts)
+	opts.LineSpacing = px * 1.25
+	textv2.Draw(img, s, face, opts)
 	sp.w, sp.h = w, h
 	sp.img = img
 	textCache.put(key, sp)
@@ -1012,11 +1082,12 @@ func DrawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
 	if clr == (color.RGBA{}) {
 		clr = theme.text
 	}
+	scale := scaleOf(dst)
 	if strings.Contains(s, "\n") {
-		drawLabelDirect(dst, s, x, y, o, clr)
+		drawLabelDirect(dst, s, x, y, o, clr, scale)
 		return
 	}
-	img := cachedLabel(s, o.Size, o.Weight, clr)
+	img := cachedLabel(s, o.Size, o.Weight, clr, scale)
 	w, _ := textSize(s, o.Size, o.Weight)
 	switch o.Align {
 	case AlignCenter:
@@ -1024,23 +1095,27 @@ func DrawText(dst *ebiten.Image, s string, x, y float64, o TextOptions) {
 	case AlignRight:
 		x -= w
 	}
+	// Round the blit to the output's pixel grid so the glyphs stay crisp on
+	// fractional scales (720p is 1.5×).
+	pad := labelPadFor(scale)
 	op := &ebiten.DrawImageOptions{}
-	op.GeoM.Translate(x-labelPad, y-labelPad)
+	op.GeoM.Translate(math.Round(x*float64(scale))-float64(pad), math.Round(y*float64(scale))-float64(pad))
 	dst.DrawImage(img, op)
 }
 
-func drawLabelDirect(dst *ebiten.Image, s string, x, y float64, o TextOptions, clr color.RGBA) {
+func drawLabelDirect(dst *ebiten.Image, s string, x, y float64, o TextOptions, clr color.RGBA, scale float32) {
+	s64 := float64(scale)
 	opts := &textv2.DrawOptions{}
-	opts.GeoM.Translate(x, y)
+	opts.GeoM.Translate(x*s64, y*s64)
 	opts.ColorScale.ScaleWithColor(clr)
-	opts.LineSpacing = o.Size * 1.25
+	opts.LineSpacing = o.Size * 1.25 * s64
 	switch o.Align {
 	case AlignCenter:
 		opts.PrimaryAlign = textv2.AlignCenter
 	case AlignRight:
 		opts.PrimaryAlign = textv2.AlignEnd
 	}
-	textv2.Draw(dst, s, TextFace(o.Size, o.Weight), opts)
+	textv2.Draw(dst, s, TextFace(o.Size*s64, o.Weight), opts)
 }
 
 // vcenterY returns the line-box top y that vertically centers size/weight text
@@ -1330,7 +1405,8 @@ func iconSprite(name IconName, size int) *ebiten.Image {
 
 // drawIcon draws a glyph centered in r; a zero clr falls back to theme.text.
 func drawIcon(dst *ebiten.Image, name IconName, r image.Rectangle, clr color.RGBA) {
-	size := min(r.Dx(), r.Dy())
+	s := float64(scaleOf(dst))
+	size := int(math.Round(float64(min(r.Dx(), r.Dy())) * s))
 	if size <= 0 {
 		return
 	}
@@ -1342,9 +1418,10 @@ func drawIcon(dst *ebiten.Image, name IconName, r image.Rectangle, clr color.RGB
 		clr = theme.text
 	}
 	var opts ebiten.DrawImageOptions
-	opts.Filter = ebiten.FilterLinear
 	opts.ColorScale.ScaleWithColor(clr)
-	opts.GeoM.Translate(float64(r.Min.X+(r.Dx()-size)/2), float64(r.Min.Y+(r.Dy()-size)/2))
+	opts.GeoM.Translate(
+		math.Round((float64(r.Min.X)+float64(r.Dx())/2)*s-float64(size)/2),
+		math.Round((float64(r.Min.Y)+float64(r.Dy())/2)*s-float64(size)/2))
 	dst.DrawImage(sprite, &opts)
 }
 

@@ -58,6 +58,10 @@ type GameList struct {
 
 	// scraper is kept for the game options flow's interactive search.
 	scraper *game.Scraper
+	// wifi backs the offline gate on that flow.
+	wifi platform.WiFiBackend
+	// openMenu opens the settings page that fixes a blocked action.
+	openMenu func(menuPage)
 
 	// settings backs the persisted last-game focus and is forwarded to the
 	// library so reconcile can clear it when the game is removed.
@@ -94,6 +98,7 @@ type GameListConfig struct {
 	Sounds   *SoundEffects
 	Scraper  *game.Scraper
 	Settings *platform.SettingsStore
+	WiFi     platform.WiFiBackend
 }
 
 // NewGameList scans the configured roots and starts watching them for changes.
@@ -105,6 +110,7 @@ func NewGameList(cfg GameListConfig) *GameList {
 		dispatch: NewDispatcher(),
 		sfx:      cfg.Sounds,
 		scraper:  cfg.Scraper,
+		wifi:     cfg.WiFi,
 		near:     make(map[string]bool, 16),
 	}
 	b.lib = game.NewGameLibrary(cfg.Root)
@@ -270,7 +276,7 @@ func (b *GameList) update(pressed uint32) *game.Game {
 	}
 	if pressed&(1<<platform.DeviceIDJoypadSelect) != 0 {
 		b.sfx.PlayEnter()
-		b.edit = newGameEdit(g, b.scraper)
+		b.edit = newGameEdit(b, g)
 	}
 	return nil
 }
@@ -403,8 +409,8 @@ func (b *GameList) Draw(dst *ebiten.Image, present bool) bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	w := dst.Bounds().Dx()
-	h := dst.Bounds().Dy()
+	pw, ph := dst.Bounds().Dx(), dst.Bounds().Dy()
+	w, h := DesignSize(pw, ph)
 
 	// Transient screens and a moving carousel draw straight to the screen.
 	// The retained canvas is only written by the settled path below, so the
@@ -429,7 +435,7 @@ func (b *GameList) Draw(dst *ebiten.Image, present bool) bool {
 		b.glide = float64(b.sel)
 	}
 
-	resize := b.canvas == nil || b.canvas.Bounds().Dx() != w || b.canvas.Bounds().Dy() != h
+	resize := b.canvas == nil || b.canvas.Bounds().Dx() != pw || b.canvas.Bounds().Dy() != ph
 	version := b.version.Load()
 	rendered := resize || b.canvasVer != version
 	if rendered {
@@ -437,7 +443,7 @@ func (b *GameList) Draw(dst *ebiten.Image, present bool) bool {
 			if b.canvas != nil {
 				b.canvas.Deallocate()
 			}
-			b.canvas = ebiten.NewImage(w, h)
+			b.canvas = ebiten.NewImage(pw, ph)
 		}
 		b.render(b.canvas, w, h)
 		b.canvasVer = version
@@ -556,8 +562,12 @@ func (b *GameList) drawGames(dst *ebiten.Image, w, h int) {
 	cardW, cardH := w*68/100, h*70/100
 	if b.hdmi {
 		r := gridBounds(w, h)
-		cardW, cardH = r.Dx()/gridColumns, r.Dy()/gridRows
+		cardW, cardH = r.Dx()/gridColumns-14, r.Dy()/gridRows-14
 	}
+	// Card art is cached and decoded at the card's output pixels, so the
+	// card blits 1:1 instead of enlarging a design-size copy.
+	s := DesignScale(dst.Bounds().Dy())
+	thumbW, thumbH := int(math.Round(float64(cardW)*s)), int(math.Round(float64(cardH)*s))
 	// Keep the rows in step with the game list: a rename keeps the count but
 	// not the titles, so the generation, not the length, is the invalidation
 	// signal.
@@ -584,7 +594,7 @@ func (b *GameList) drawGames(dst *ebiten.Image, w, h int) {
 		b.near[game.ArtKey(b.games[i])] = true
 	}
 	for i := from; i < to; i++ {
-		b.items[i].media = artMedia(b.lib.ArtFor(b.games[i], b.near, cardW, cardH))
+		b.items[i].media = artMedia(b.lib.ArtFor(b.games[i], b.near, thumbW, thumbH))
 	}
 
 	if b.hdmi {
@@ -646,6 +656,7 @@ var geScreens = [...]geScreenDef{
 // Ebiten loop goroutine; scraper calls run on goroutines that post results
 // through List.dispatch.
 type gameEdit struct {
+	list    *GameList
 	game    game.Game // the scanned game this flow edits
 	rec     game.Game // its library record
 	cores   []string  // cores installed for the game's system
@@ -656,7 +667,8 @@ type gameEdit struct {
 
 	status string // transient message shown in place of the key hints
 
-	kb *Dialog // the rescrape keyboard covers the screen while open
+	kb    *Dialog // the rescrape keyboard covers the screen while open
+	alert *Dialog // setup prompt for a blocked rescrape or update
 
 	searching      bool
 	matches        []game.SSMatch
@@ -670,13 +682,14 @@ type gameEdit struct {
 }
 
 // newGameEdit opens the editor for g.
-func newGameEdit(g game.Game, scraper *game.Scraper) *gameEdit {
+func newGameEdit(list *GameList, g game.Game) *gameEdit {
 	return &gameEdit{
+		list:    list,
 		game:    g,
 		rec:     game.LibraryRecord(g.RomsDir(), g.System, g.Title),
 		cores:   game.AvailableCores(g.System),
 		romsDir: g.RomsDir(),
-		scraper: scraper,
+		scraper: list.scraper,
 		stack:   newStack(g.Title, "Version", "Core", "Search results", "Match", "Delete game"),
 	}
 }
@@ -724,11 +737,7 @@ func (ge *gameEdit) editItems() []row {
 	}
 	return append(items,
 		row{name: "Rescrape", open: func() Signal {
-			ge.kb = NewDialog("Rescrape", "").WithField(&oskInput{
-				heading: "Rescrape",
-				hint:    ge.game.Title + " · " + ge.game.System,
-				initial: ge.game.Title,
-			})
+			ge.openRescrape()
 			return signalNone
 		}},
 		row{name: "Delete", destructive: true, open: func() Signal {
@@ -826,9 +835,21 @@ func (ge *gameEdit) pickRow(b *GameList, pressed uint32, items []row, apply func
 	ge.backToParent()
 }
 
-// update routes one input poll through the open screen; the keyboard overlay
-// owns input while it is up.
+// update routes one input poll through the open screen; a prompt or the
+// keyboard overlay owns input while it is up.
 func (ge *gameEdit) update(b *GameList, pressed uint32) {
+	if ge.alert != nil {
+		d := ge.alert
+		ev := d.Classify(pressed)
+		if !playDialogEvent(b.sfx, ev) {
+			return
+		}
+		ge.alert = nil
+		if d.onAnswer != nil {
+			d.onAnswer(d.Cursor(), ev)
+		}
+		return
+	}
 	if ge.kb != nil {
 		switch ge.kb.Classify(pressed) {
 		case DialogCancelled:
@@ -952,10 +973,58 @@ func (ge *gameEdit) updateDelete(b *GameList, pressed uint32) {
 
 // --- game.Scraper flow ---
 
+// openRescrape starts the rescrape prompt, or raises the setup dialog that
+// explains what is missing first.
+func (ge *gameEdit) openRescrape() {
+	if d := ge.rescrapeBlocker(); d != nil {
+		ge.alert = d
+		return
+	}
+	ge.kb = NewDialog("Rescrape", "").WithField(&oskInput{
+		heading: "Rescrape",
+		hint:    ge.game.Title + " · " + ge.game.System,
+		initial: ge.game.Title,
+	})
+}
+
+// rescrapeBlocker returns the setup dialog for a missing precondition of the
+// interactive rescrape flow, nil when it can run. Set up leaves the editor and
+// opens the settings page that fixes it.
+func (ge *gameEdit) rescrapeBlocker() *Dialog {
+	switch {
+	case ge.scraper == nil || !game.ScraperSupported():
+		return setupDialog("Scraping not configured",
+			"This build has no ScreenScraper developer credentials.",
+			func() { ge.leaveForSetup(pageScreenScraper) })
+	case !ge.scraper.Available():
+		return setupDialog("Scraping not configured",
+			"Add a ScreenScraper login to download artwork.",
+			func() { ge.leaveForSetup(pageScreenScraper) })
+	case ge.list != nil && offline(ge.list.wifi):
+		return setupDialog("No network",
+			"Connect to Wi-Fi to download artwork.",
+			func() { ge.leaveForSetup(pageWiFi) })
+	}
+	return nil
+}
+
+// leaveForSetup closes the editor and asks the shell to open the settings page
+// that fixes a blocked task.
+func (ge *gameEdit) leaveForSetup(p menuPage) {
+	ge.alert = nil
+	if ge.list == nil {
+		return
+	}
+	ge.list.edit = nil
+	if ge.list.openMenu != nil {
+		ge.list.openMenu(p)
+	}
+}
+
 // startSearch runs the ScreenScraper name search for the keyboard's text.
 func (ge *gameEdit) startSearch(b *GameList, value string) {
-	if ge.scraper == nil || !ge.scraper.Available() {
-		ge.status = "ScreenScraper is not configured"
+	if d := ge.rescrapeBlocker(); d != nil {
+		ge.alert = d
 		return
 	}
 	ge.status = ""
@@ -986,8 +1055,8 @@ func (ge *gameEdit) startSearch(b *GameList, value string) {
 
 // startPreview fetches a match's art for the preview screen.
 func (ge *gameEdit) startPreview(b *GameList, match game.SSMatch) {
-	if ge.scraper == nil {
-		ge.status = "ScreenScraper is not configured"
+	if d := ge.rescrapeBlocker(); d != nil {
+		ge.alert = d
 		return
 	}
 	ge.status = ""
@@ -1055,6 +1124,10 @@ func (ge *gameEdit) deleteGame(settings *platform.SettingsStore) error {
 
 // draw renders the open screen over the browser.
 func (ge *gameEdit) draw(dst *ebiten.Image, w, h int, thumb *game.ArtSlot) {
+	if ge.alert != nil {
+		ge.alert.Draw(dst)
+		return
+	}
 	if ge.kb != nil {
 		ge.kb.Draw(dst)
 		return

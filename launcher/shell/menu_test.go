@@ -588,6 +588,50 @@ func TestMenuScreenScraperPage(t *testing.T) {
 	}
 }
 
+func TestMenuUpdateCheckNeedsNetwork(t *testing.T) {
+	wifi := platformtest.NewWiFi()
+	if err := wifi.SetPowered(false); err != nil {
+		t.Fatalf("SetPowered: %v", err)
+	}
+	upd := &stubUpdater{}
+	m := NewMenu(nil, wifi, platformtest.NewBluetooth(), nil, nil, nil,
+		func(onMain func(func()), setStatus func(string), setBusy func(bool)) Updater {
+			upd.onMain, upd.setBusy = onMain, setBusy
+			return upd
+		})
+	m.Open(false, "")
+
+	// Checking for updates while offline raises the shared setup prompt and
+	// never starts the request.
+	if act := selectRow(t, m, "Check for updates"); act != signalNone {
+		t.Fatalf("expected signalNone, got %v", act)
+	}
+	if m.dlg == nil || m.dlg.title != "No network" || len(m.dlg.actions) != 2 ||
+		m.dlg.actions[0] != "Set up" || m.dlg.actions[1] != "Ignore" {
+		t.Fatalf("dlg = %v, want the No network setup prompt", m.dlg)
+	}
+	// Set up jumps to the Wi-Fi page.
+	if act := m.Update(press(platform.DeviceIDJoypadA)); act != signalNone {
+		t.Fatalf("expected signalNone, got %v", act)
+	}
+	if m.dlg != nil || m.page != int(pageWiFi) {
+		t.Fatalf("Set up: dlg=%v page=%v, want the Wi-Fi page", m.dlg, m.page)
+	}
+
+	// Ignore closes the prompt and stays where the action started.
+	m.Open(false, "")
+	if act := selectRow(t, m, "Check for updates"); act != signalNone || m.dlg == nil {
+		t.Fatalf("expected setup prompt, dlg=%v", m.dlg)
+	}
+	m.Update(press(platform.DeviceIDJoypadDown))
+	if act := m.Update(press(platform.DeviceIDJoypadA)); act != signalNone {
+		t.Fatalf("expected signalNone, got %v", act)
+	}
+	if m.dlg != nil || m.page != int(pageMain) {
+		t.Fatalf("Ignore: dlg=%v page=%v, want the main page", m.dlg, m.page)
+	}
+}
+
 func TestMenuOSKEmptySubmitRejected(t *testing.T) {
 	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	m := NewMenu(nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), settings, nil, nil, nil)

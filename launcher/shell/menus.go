@@ -1144,6 +1144,19 @@ func (m *Menu) enterScreenScraper() {
 	m.enterPage(pageScreenScraper)
 }
 
+// openSetup enters the page that unblocks a task: Wi-Fi or the ScreenScraper
+// account. The menu must already be open.
+func (m *Menu) openSetup(p menuPage) {
+	switch p {
+	case pageWiFi:
+		m.openWiFi()
+	case pageScreenScraper:
+		m.enterScreenScraper()
+	default:
+		m.enterPage(p)
+	}
+}
+
 // scraperUser is the stored login as the Interface row shows it.
 func (m *Menu) scraperUser() string {
 	if m.settings == nil {
@@ -1401,6 +1414,12 @@ func (m *Menu) startUpdateCheck() {
 		m.setStatus("Updates unavailable")
 		return
 	}
+	if offline(m.wifi) {
+		m.dlg = setupDialog("No network",
+			"Connect to Wi-Fi to check for updates.",
+			func() { m.openSetup(pageWiFi) })
+		return
+	}
 	m.setBusy(true)
 	m.upd.Check(func() {
 		m.dlg = NewDialog("System update", "", "Install & reboot", "Cancel")
@@ -1476,7 +1495,7 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 	if !m.open {
 		return
 	}
-	h := dst.Bounds().Dy()
+	_, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
 	content := drawPageHeader(dst, m.Cur().title, overlay())
 	def := menus[m.page]
 
@@ -1493,6 +1512,9 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 			l.footer = m.optionHelp(l)
 		case m.page == int(pageScreenScraper):
 			l.footer = TextBlock{Text: "Game art is scraped automatically while online."}
+			if m.scraper == nil || !game.ScraperSupported() {
+				l.footer = TextBlock{Text: "Unavailable in this build: no developer credentials."}
+			}
 		case m.page == int(pagePower):
 			if help := m.powerHelp(); l.Cursor() < len(help) {
 				l.footer = TextBlock{Text: help[l.Cursor()]}

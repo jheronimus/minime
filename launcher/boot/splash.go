@@ -245,7 +245,7 @@ func (s *SplashState) Update() bool {
 
 // Draw renders the scene through Ebiten primitives plus the status pill.
 func (s *SplashState) Draw(screen *ebiten.Image) {
-	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
+	w, h := shell.DesignSize(screen.Bounds().Dx(), screen.Bounds().Dy())
 	screen.Fill(shell.Palette.BG)
 	t, _ := s.Elapsed()
 	s.scene(w, h).draw(ebitenCanvas{dst: screen}, t)
@@ -255,9 +255,10 @@ func (s *SplashState) Draw(screen *ebiten.Image) {
 // drawCPU renders the scene through the CPU rasterizer plus the status pill.
 func (s *SplashState) drawCPU(dst *image.RGBA, fonts *cpuFonts) {
 	b := dst.Bounds()
+	w, h := shell.DesignSize(b.Dx(), b.Dy())
 	t, _ := s.Elapsed()
-	s.scene(b.Dx(), b.Dy()).draw(cpuCanvas{dst: dst, fonts: fonts}, t)
-	s.drawPillC(dst, b.Dx(), b.Dy(), fonts)
+	s.scene(w, h).draw(cpuCanvas{dst: dst, fonts: fonts, scale: fonts.scale}, t)
+	s.drawPillC(dst, w, h, fonts)
 }
 
 // drawPill renders the shared boot-progress pill layout through the two
@@ -296,13 +297,17 @@ func (s *SplashState) drawPillE(dst *ebiten.Image, w, h int) {
 
 // drawPillC draws the boot-progress pill with the CPU rasterizer.
 func (s *SplashState) drawPillC(dst *image.RGBA, w, h int, fonts *cpuFonts) {
+	scale := fonts.scale
 	s.drawPill(w, h,
 		func(r image.Rectangle, radius float32, fill, _ color.RGBA, _ float32) {
-			fillRoundedRectRGBA(dst, r.Min.X, r.Min.Y, r.Max.X, r.Max.Y, int(radius), fill)
+			fillRoundedRectRGBA(dst,
+				int(math.Round(float64(r.Min.X)*scale)), int(math.Round(float64(r.Min.Y)*scale)),
+				int(math.Round(float64(r.Max.X)*scale)), int(math.Round(float64(r.Max.Y)*scale)),
+				int(math.Round(float64(radius)*scale)), fill)
 		},
 		func(msg string, cx, y float64) {
 			if face := fonts.get(13, shell.WeightRegular); face != nil {
-				face.draw(dst, msg, cx-face.width(msg)/2, y, shell.Palette.Text)
+				face.draw(dst, msg, cx*scale-face.width(msg)/2, y*scale, shell.Palette.Text)
 			}
 		})
 }
@@ -328,7 +333,7 @@ func RunFramebufferSplash(s *SplashState, stop <-chan struct{}) {
 	_ = os.WriteFile("/sys/class/graphics/fb0/blank", []byte("0\n"), 0644)
 	setConsoleGraphicsMode()
 
-	fonts := newCPUFonts(shell.UIFontData())
+	fonts := newCPUFonts(shell.UIFontData(), shell.DesignScale(fb.h))
 	// Paint the whole console buffer. fbcon shows part of it when the buffer is
 	// taller than the visible mode (drm_fbdev_overalloc), and the scene centres
 	// itself, so a frame smaller than the buffer would land in a corner instead
@@ -367,7 +372,7 @@ func RunPreEbitenSplash(shutdown bool, audioReady func() (*shell.SoundEffects, b
 		}()
 	}
 
-	fonts := newCPUFonts(shell.UIFontData())
+	fonts := newCPUFonts(shell.UIFontData(), shell.DesignScale(disp.h))
 	var splash *SplashState
 	if shutdown {
 		splash = newShutdownSplash(audioReady)
@@ -414,7 +419,7 @@ func RunChargingScreen() int {
 	platform.BootProfile("charging.drm.done")
 	defer disp.close()
 
-	fonts := newCPUFonts(shell.UIFontData())
+	fonts := newCPUFonts(shell.UIFontData(), shell.DesignScale(disp.h))
 	splash := newInstantSplash(chargingScene)
 	frame := image.NewRGBA(image.Rect(0, 0, disp.w, disp.h))
 
@@ -452,7 +457,7 @@ func RunStatusScreen(fifo string) int {
 	}
 	defer disp.close()
 
-	fonts := newCPUFonts(shell.UIFontData())
+	fonts := newCPUFonts(shell.UIFontData(), shell.DesignScale(disp.h))
 	splash := newInstantSplash(bootScene)
 
 	done := make(chan struct{})
@@ -555,6 +560,7 @@ func openInitramfsDisplay() (*drmDumbDisplay, error) {
 
 // --- CPU rasterizer ---
 
+// fillCircleRGBA blends a circle into dst with analytic edge coverage.
 func fillCircleRGBA(dst *image.RGBA, cx, cy, r float64, c color.RGBA) {
 	x0 := max(0, int(cx-r-1))
 	y0 := max(0, int(cy-r-1))
@@ -564,40 +570,48 @@ func fillCircleRGBA(dst *image.RGBA, cx, cy, r float64, c color.RGBA) {
 		for x := x0; x <= x1; x++ {
 			dx := float64(x) + 0.5 - cx
 			dy := float64(y) + 0.5 - cy
-			dist := (dx*dx + dy*dy)
-			if dist <= r*r {
-				dst.SetRGBA(x, y, c)
+			cov := min(1, r-math.Hypot(dx, dy)+0.5)
+			if cov > 0 {
+				blendRGBA(dst, x, y, c, cov)
 			}
 		}
 	}
 }
 
+// fillRoundedRectRGBA blends a rounded rectangle into dst with analytic edge
+// coverage. x0/y0 are inclusive and x1/y1 exclusive.
 func fillRoundedRectRGBA(dst *image.RGBA, x0, y0, x1, y1, rad int, c color.RGBA) {
 	if x1 <= x0 || y1 <= y0 {
 		return
 	}
-	rad = min(rad, (x1-x0)/2, (y1-y0)/2)
+	w, h := x1-x0, y1-y0
+	rad = min(rad, w/2, h/2)
+	// Signed distance to the rounded box, in pixels from the box centre.
+	halfW, halfH := float64(w)/2, float64(h)/2
+	innerW := halfW - float64(rad)
+	innerH := halfH - float64(rad)
+	cx, cy := float64(x0)+halfW, float64(y0)+halfH
 	for y := max(0, y0); y < min(dst.Bounds().Dy(), y1); y++ {
 		for x := max(0, x0); x < min(dst.Bounds().Dx(), x1); x++ {
-			inside := true
-			switch {
-			case x < x0+rad && y < y0+rad:
-				dx, dy := (x0+rad)-x, (y0+rad)-y
-				inside = dx*dx+dy*dy <= rad*rad
-			case x >= x1-rad && y < y0+rad:
-				dx, dy := x-(x1-rad-1), (y0+rad)-y
-				inside = dx*dx+dy*dy <= rad*rad
-			case x < x0+rad && y >= y1-rad:
-				dx, dy := (x0+rad)-x, y-(y1-rad-1)
-				inside = dx*dx+dy*dy <= rad*rad
-			case x >= x1-rad && y >= y1-rad:
-				dx, dy := x-(x1-rad-1), y-(y1-rad-1)
-				inside = dx*dx+dy*dy <= rad*rad
-			}
-			if inside {
-				dst.SetRGBA(x, y, c)
+			qx := math.Abs(float64(x)+0.5-cx) - innerW
+			qy := math.Abs(float64(y)+0.5-cy) - innerH
+			dist := math.Hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - float64(rad)
+			cov := min(1, -dist+0.5)
+			if cov > 0 {
+				blendRGBA(dst, x, y, c, cov)
 			}
 		}
+	}
+}
+
+// blendRGBA blends c over dst at (x, y) with cov coverage. The splash frame is
+// always painted opaque, so the result stays opaque.
+func blendRGBA(dst *image.RGBA, x, y int, c color.RGBA, cov float64) {
+	a := float64(c.A) / 255 * cov
+	i := dst.PixOffset(x, y)
+	src := [3]uint8{c.R, c.G, c.B}
+	for ch := range 3 {
+		dst.Pix[i+ch] = uint8(math.Round(float64(dst.Pix[i+ch])*(1-a) + float64(src[ch])*a))
 	}
 }
 
@@ -748,15 +762,17 @@ func (f *cpuFont) draw(dst *image.RGBA, s string, xTop, yTop float64, c color.RG
 	}
 }
 
-// cpuFonts caches cpuFont instances per size+weight for the direct-display
-// scene renderer, so every element in a style shares one glyph cache.
+// cpuFonts caches cpuFont instances per design size+weight for the direct-display
+// scene renderer, so every element in a style shares one glyph cache. Glyphs are
+// rasterized at size×scale pixels.
 type cpuFonts struct {
 	ttf   []byte
+	scale float64
 	cache map[[2]float64]*cpuFont
 }
 
-func newCPUFonts(ttf []byte) *cpuFonts {
-	return &cpuFonts{ttf: ttf, cache: make(map[[2]float64]*cpuFont)}
+func newCPUFonts(ttf []byte, scale float64) *cpuFonts {
+	return &cpuFonts{ttf: ttf, scale: scale, cache: make(map[[2]float64]*cpuFont)}
 }
 
 func (f *cpuFonts) get(size, weight float64) *cpuFont {
@@ -764,7 +780,7 @@ func (f *cpuFonts) get(size, weight float64) *cpuFont {
 	if face, ok := f.cache[key]; ok {
 		return face
 	}
-	face, err := newCPUFont(f.ttf, size, weight)
+	face, err := newCPUFont(f.ttf, size*f.scale, weight)
 	if err != nil {
 		f.cache[key] = nil
 		return nil
@@ -1232,10 +1248,16 @@ func openFramebufferConsole() (*framebufferConsole, error) {
 		if !ok {
 			continue
 		}
-		w, errW := strconv.Atoi(strings.TrimSpace(wStr))
-		h, errH := strconv.Atoi(strings.TrimSpace(hStr))
-		if errW != nil || errH != nil || w <= 0 || h <= 0 {
+		virtualW, errW := strconv.Atoi(strings.TrimSpace(wStr))
+		virtualH, errH := strconv.Atoi(strings.TrimSpace(hStr))
+		if errW != nil || errH != nil || virtualW <= 0 || virtualH <= 0 {
 			continue
+		}
+		// virtual_size includes the driver's overalloc; the visible output is the
+		// mode the kernel will hand to Ebiten, so the splash lays out for it.
+		w, h := platform.DisplayMode()
+		if w <= 0 || h <= 0 || w > virtualW || h > virtualH {
+			w, h = virtualW, virtualH
 		}
 		xoff, _ := readSysInt(filepath.Join(dir, "xoffset"))
 		yoff, _ := readSysInt(filepath.Join(dir, "yoffset"))
@@ -1243,7 +1265,7 @@ func openFramebufferConsole() (*framebufferConsole, error) {
 		if err != nil {
 			continue
 		}
-		buf, err := unix.Mmap(int(f.Fd()), 0, stride*h, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+		buf, err := unix.Mmap(int(f.Fd()), 0, stride*virtualH, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 		if err != nil {
 			_ = f.Close()
 			continue

@@ -55,7 +55,7 @@ func (o *OSD) Draw(dst *ebiten.Image) {
 	if !o.Visible() {
 		return
 	}
-	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
 	if o.notice.Max > 0 {
 		drawProgressNotice(dst, w, h, o.notice)
 		return
@@ -152,7 +152,8 @@ func drawToast(dst *ebiten.Image, w, h int, n platform.Notice) {
 
 // DrawFPSOverlay renders the debug FPS counter as a toast notice.
 func DrawFPSOverlay(dst *ebiten.Image, fps float64) {
-	drawToast(dst, dst.Bounds().Dx(), dst.Bounds().Dy(), platform.Notice{
+	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
+	drawToast(dst, w, h, platform.Notice{
 		Title:     "FPS: " + strings.TrimSpace(strconv.FormatFloat(fps, 'f', 1, 64)),
 		Placement: platform.PlacementTopLeft,
 	})

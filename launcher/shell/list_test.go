@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -250,7 +251,7 @@ func gameEditFixture(t *testing.T) (*GameList, *gameEdit, string) {
 
 	b := NewGameList(GameListConfig{Root: filepath.Join(root, "roms")})
 	t.Cleanup(func() { _ = b.Close() })
-	ge := newGameEdit(games[0], nil)
+	ge := newGameEdit(b, games[0])
 	b.edit = ge
 	return b, ge, filepath.Join(root, "roms")
 }
@@ -438,6 +439,86 @@ func TestGameEditRescrapeBackToMenu(t *testing.T) {
 	}
 }
 
+// TestGameEditRescrapeRequiresSetup covers the setup prompt the rescrape
+// flow raises when ScreenScraper or the network is missing: Ignore keeps the
+// editor open, Set up leaves for the matching settings page.
+func TestGameEditRescrapeRequiresSetup(t *testing.T) {
+	b, ge, roms := gameEditFixture(t)
+	var opened menuPage
+	b.openMenu = func(p menuPage) { opened = p }
+
+	// A build without developer credentials cannot scrape: Rescrape raises the
+	// setup prompt instead of opening the keyboard.
+	ge.pages[geScreenEdit].sel = 2
+	ge.update(b, press(platform.DeviceIDJoypadA))
+	if ge.kb != nil || ge.alert == nil {
+		t.Fatalf("expected setup alert, kb=%v alert=%v", ge.kb, ge.alert)
+	}
+	if ge.alert.title != "Scraping not configured" || len(ge.alert.actions) != 2 ||
+		ge.alert.actions[0] != "Set up" || ge.alert.actions[1] != "Ignore" {
+		t.Fatalf("alert = %q %v", ge.alert.title, ge.alert.actions)
+	}
+	// Ignore closes the prompt and stays in the editor.
+	ge.alert.sel = 1
+	ge.update(b, press(platform.DeviceIDJoypadA))
+	if ge.alert != nil || b.edit != ge {
+		t.Fatalf("Ignore must close the alert and keep the editor, alert=%v edit=%v", ge.alert, b.edit)
+	}
+	// Set up leaves the editor for the credentials page.
+	ge.update(b, press(platform.DeviceIDJoypadA))
+	ge.update(b, press(platform.DeviceIDJoypadA))
+	if ge.alert != nil || b.edit != nil || opened != pageScreenScraper {
+		t.Fatalf("Set up: alert=%v edit=%v page=%v", ge.alert, b.edit, opened)
+	}
+
+	// With developer credentials in the build but no account entered, the
+	// prompt still names the credentials page, now for the missing login.
+	restore := game.StubScraperEnv("http://127.0.0.1", "http://127.0.0.1")
+	defer restore()
+	scraper := game.NewScraper(platform.NewSettingsStore(filepath.Join(t.TempDir(), "s.json")),
+		platformtest.NewWiFi(), roms, nil, nil)
+	defer func() { _ = scraper.Close() }()
+	ge.scraper = scraper
+	b.edit = ge
+	ge.alert = nil
+	opened = 0
+	ge.pages[geScreenEdit].sel = 2
+	ge.update(b, press(platform.DeviceIDJoypadA))
+	if ge.alert == nil || ge.alert.title != "Scraping not configured" || !strings.Contains(ge.alert.body, "login") {
+		t.Fatalf("alert = %v, want the missing-login prompt", ge.alert)
+	}
+	ge.alert.sel = 0
+	ge.update(b, press(platform.DeviceIDJoypadA))
+	if ge.alert != nil || b.edit != nil || opened != pageScreenScraper {
+		t.Fatalf("Set up: alert=%v edit=%v page=%v", ge.alert, b.edit, opened)
+	}
+}
+
+func TestGameEditRescrapeNeedsNetwork(t *testing.T) {
+	b, ge, roms := gameEditFixture(t)
+	scraper := rescrapeStub(t, roms)
+	ge.scraper = scraper
+	defer func() { _ = scraper.Close() }()
+	wifi := platformtest.NewWiFi()
+	if err := wifi.SetPowered(false); err != nil {
+		t.Fatalf("SetPowered: %v", err)
+	}
+	b.wifi = wifi
+	var opened menuPage
+	b.openMenu = func(p menuPage) { opened = p }
+
+	ge.pages[geScreenEdit].sel = 2
+	ge.update(b, press(platform.DeviceIDJoypadA))
+	if ge.alert == nil || ge.alert.title != "No network" {
+		t.Fatalf("alert = %v, want No network", ge.alert)
+	}
+	ge.alert.sel = 0
+	ge.update(b, press(platform.DeviceIDJoypadA))
+	if b.edit != nil || opened != pageWiFi {
+		t.Fatalf("Set up: edit=%v page=%v, want the Wi-Fi page", b.edit, opened)
+	}
+}
+
 func TestGameOptionsDelete(t *testing.T) {
 	root := t.TempDir()
 	roms := filepath.Join(root, "roms")
@@ -459,7 +540,7 @@ func TestGameOptionsDelete(t *testing.T) {
 
 	b := NewGameList(GameListConfig{Root: roms})
 	t.Cleanup(func() { _ = b.Close() })
-	ge := newGameEdit(games[0], nil)
+	ge := newGameEdit(b, games[0])
 	b.edit = ge
 
 	// Enter Delete and answer Cancel: nothing is removed.
