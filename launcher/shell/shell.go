@@ -922,7 +922,16 @@ func (s *Shell) updateDialog(pressed uint32) {
 func (s *Shell) chromeStatus() StatusBar {
 	var bar StatusBar
 	if s.wifi != nil {
-		bar.WiFi = s.wifi.State().ConnectedSSID != ""
+		st := s.wifi.State()
+		bar.WiFi = st.ConnectedSSID != ""
+		if bar.WiFi {
+			for _, n := range st.Networks {
+				if n.Connected {
+					bar.WiFiSignal = n.Signal
+					break
+				}
+			}
+		}
 	}
 	if s.bt != nil {
 		for _, d := range s.bt.State().Devices {

@@ -514,3 +514,141 @@ func TestEmptyStateTitleAndDetail(t *testing.T) {
 		t.Fatalf("single-line message grew a detail line: %q", detail)
 	}
 }
+
+// TestVcenterYCentersTheLineBox pins the half-pixel rule: the drawn line box
+// must straddle the band's center, not sit half a pixel above it.
+func TestVcenterYCentersTheLineBox(t *testing.T) {
+	const band = 24
+	for _, size := range []float64{textTiny, textSmall, textBody, textTitle} {
+		for _, weight := range []float64{weightRegular, weightSemiBold, weightBold} {
+			top := float64(vcenterY(0, band, size, weight))
+			mid := top + TextHeight("Ay", size, weight)/2
+			if d := math.Abs(mid - band/2); d > 0.5 {
+				t.Errorf("size %.1f weight %.0f: line center %.2f, want %.1f (±0.5)", size, weight, mid, float64(band)/2)
+			}
+		}
+	}
+}
+
+// TestModalCardCentersItsPanel pins the shared modal chrome every dialog, the
+// game editor and the preview use: a centered panel whose body starts under
+// the header rule.
+func TestModalCardCentersItsPanel(t *testing.T) {
+	dst := ebiten.NewImage(640, 480)
+	w, _ := DesignSize(640, 480)
+	panel, body := drawModalCard(dst, modalCard{title: "Delete game", subtitle: "Removes the ROM.", panelW: 420, bodyH: 3 * cardPitch})
+	if panel.Dx() != 420 {
+		t.Fatalf("panel width = %d, want 420", panel.Dx())
+	}
+	if l, r := panel.Min.X, w-panel.Max.X; l != r {
+		t.Fatalf("panel margins = %d/%d, want them equal", l, r)
+	}
+	if body.Min.Y <= panel.Min.Y+16 || body.Max.Y > panel.Max.Y {
+		t.Fatalf("body %v escapes the panel %v", body, panel)
+	}
+}
+
+// TestDialogKindsShareOneCard pins the second half of the modal contract: the
+// question, the text entry and the locked progress window are one Dialog whose
+// three kinds differ only in their body, so none of them can grow its own
+// chrome.
+func TestDialogKindsShareOneCard(t *testing.T) {
+	question := NewDialog("Delete game", "Removes the ROM.", "Cancel", "Delete")
+	entry := NewDialog("Rescan", "").WithField(&oskInput{heading: "Rescan", hint: "Sonic", initial: "Sonic"})
+	var percent int
+	progress := NewDialog("Updating system", "").WithProgress(func() UpdateProgress {
+		return UpdateProgress{Message: "Downloading", Percent: percent}
+	})
+
+	kinds := []struct {
+		name string
+		d    *Dialog
+		want int
+	}{{"question", question, 420}, {"entry", entry, 560}, {"progress", progress, 420}}
+	for _, k := range kinds {
+		c := k.d.card()
+		if c.drawBody == nil || c.bodyH <= 0 {
+			t.Fatalf("%s card: drawBody=%v bodyH=%d, want a body the shared chrome can host", k.name, c.drawBody != nil, c.bodyH)
+		}
+		if c.panelW != k.want {
+			t.Fatalf("%s card width = %d, want %d", k.name, c.panelW, k.want)
+		}
+		if c.title == "" {
+			t.Fatalf("%s card has no heading", k.name)
+		}
+	}
+
+	// The reboot phase drops the bar and the power-off warning.
+	progress = NewDialog("Updating system", "").WithProgress(func() UpdateProgress {
+		return UpdateProgress{Phase: "reboot", Message: "Rebooting"}
+	})
+	if c := progress.card(); c.bodyH != 0 || c.note != "" {
+		t.Fatalf("reboot card: bodyH=%d note=%q, want no bar and no note", c.bodyH, c.note)
+	}
+
+	// Every kind paints the whole canvas and its card without panicking.
+	dst := ebiten.NewImage(640, 480)
+	for _, k := range kinds {
+		k.d.Draw(dst)
+	}
+}
+
+// TestDialogOwnsItsFooter pins the modal contract's last part: a dialog
+// advertises its own keys, so no host draws a bar under it that describes the
+// screen the dialog covers.
+func TestDialogOwnsItsFooter(t *testing.T) {
+	if hints := NewDialog("Delete game", "", "Cancel", "Delete").hints(); len(hints) == 0 {
+		t.Fatal("a question advertises no keys")
+	}
+
+	entry := NewDialog("Rescan", "").WithField(&oskInput{heading: "Rescan", submit: func(string) {}})
+	if hints := entry.hints(); len(hints) != 2 || hints[0].Text != "Type" {
+		t.Fatalf("entry hints = %+v, want Type/Cancel", hints)
+	}
+
+	locked := NewDialog("Updating system", "").WithProgress(func() UpdateProgress { return UpdateProgress{} })
+	if hints := locked.hints(); len(hints) != 0 {
+		t.Fatalf("locked progress hints = %+v, want none", hints)
+	}
+}
+
+// TestBatteryAndSignalGlyphs pins the tray reading charge and signal strength
+// from the glyph alone: every level and charging state has its own icon.
+func TestBatteryAndSignalGlyphs(t *testing.T) {
+	cases := []struct {
+		percent  int
+		charging bool
+		want     IconName
+	}{
+		{5, false, IconBattery}, // an empty cell is the bare outline
+		{14, false, IconBattery},
+		{15, false, IconBatteryLow},
+		{44, false, IconBatteryLow},
+		{45, false, IconBatteryMedium},
+		{79, false, IconBatteryMedium},
+		{80, false, IconBatteryFull},
+		{100, false, IconBatteryFull},
+		{42, true, IconBatteryCharging},
+	}
+	for _, c := range cases {
+		if got := batteryIcon(c.percent, c.charging); got != c.want {
+			t.Errorf("batteryIcon(%d, %v) = %q, want %q", c.percent, c.charging, got, c.want)
+		}
+	}
+
+	signals := []struct {
+		dbm  int16
+		want IconName
+	}{
+		{-4500, IconSignalHigh},
+		{-6000, IconSignalHigh},
+		{-6500, IconSignalMedium},
+		{-7000, IconSignalMedium},
+		{-7400, IconSignalLow},
+	}
+	for _, s := range signals {
+		if got := signalIcon(s.dbm); got != s.want {
+			t.Errorf("signalIcon(%d) = %q, want %q", s.dbm, got, s.want)
+		}
+	}
+}

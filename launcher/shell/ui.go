@@ -41,7 +41,6 @@ var (
 		textMuted    color.RGBA
 		accent       color.RGBA
 		onAccent     color.RGBA
-		scrim        color.RGBA // backdrop dim behind modals
 		shadow       color.RGBA // drop-shadow tint under floating surfaces
 	}{
 		bg:           color.RGBA{0xED, 0xEB, 0xE4, 0xFF},
@@ -52,7 +51,6 @@ var (
 		textMuted:    color.RGBA{0x87, 0x8E, 0x98, 0xFF},
 		accent:       color.RGBA{0xBA, 0x29, 0x6C, 0xFF},
 		onAccent:     color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
-		scrim:        color.RGBA{0x18, 0x16, 0x14, 0x7E},
 		shadow:       color.RGBA{0x17, 0x18, 0x1C, 0x30},
 	}
 )
@@ -305,11 +303,10 @@ const (
 	listAux                   // X/Y/L/R/Select — the host inspects pressed
 )
 
-// rowStyle is how one row is painted. A centered row is a dialog action; a
-// filled row sits inside a card.
+// rowStyle is how one row is painted. A filled row sits inside a card; an
+// unfilled one is a full-screen menu row.
 type rowStyle struct {
-	filled   bool
-	centered bool
+	filled bool
 }
 
 // drawRow paints one row into r. The same routine renders list rows, card
@@ -349,11 +346,6 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it row, sel bool, st rowStyle
 	// The label breaks inside the column the value leaves it, so a long name
 	// never runs under the value or past the row's edge.
 	vx := r.Max.X - padX
-	if st.centered {
-		drawWrappedText(dst, image.Rect(r.Min.X+padX, r.Min.Y, r.Max.X-padX, r.Max.Y),
-			it.name, TextOptions{Size: size, Weight: weight, Color: nameColor, Align: AlignCenter})
-		return
-	}
 	valueW := 0
 	if it.value != "" {
 		valueW = int(TextWidth(it.value, textSmall, weightRegular)) + 4
@@ -410,73 +402,125 @@ type TextBlock struct {
 	Since      time.Time // when the text appeared, for the scroll clock
 }
 
-// drawCard floats the page as a focused card over the frame behind it: header
-// art with the title and subtitle, then the rows. It is the shape every
-// in-place editor and picker takes, so none of them needs its own chrome.
-func (l *Page) drawCard(dst *ebiten.Image) {
+// Card rows and the progress bar share one height and pitch across every
+// modal surface, so the game editor and the dialogs look and scroll alike.
+const (
+	cardRowH     = 36
+	cardPitch    = 44
+	progressBarH = 16
+)
+
+// modalCard is the shared floating-card chrome every modal and editor uses:
+// optional header art, wrapped title and subtitle, a rule, a caller-drawn
+// body and an optional footer note. It is the one modal surface in the shell,
+// so a confirmation, the OTA flow and the game editor look alike.
+type modalCard struct {
+	title    string
+	subtitle string
+	media    Media
+	note     string
+	panelW   int
+	bodyH    int
+	showArt  bool // reserve the art column even when media is empty (editor placeholder)
+	drawBody func(dst *ebiten.Image, r image.Rectangle)
+}
+
+// drawModalCard measures the header and note, centers the panel and paints the
+// shared chrome around c.drawBody. It returns the panel and body rectangles.
+func drawModalCard(dst *ebiten.Image, c modalCard) (panel, body image.Rectangle) {
 	const (
-		panelW  = 420
-		rowH    = 36
-		pitch   = 44
-		inset   = 16
-		artSize = 52
+		inset      = 16
+		artSize    = 52
+		titleLineH = 24
+		subLineH   = 20
+		noteH      = 26
 	)
 	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
-	note := l.footer.Text
 
-	// The header is measured before layout: a title that wraps pushes the rule
-	// and the rows down instead of overlapping them.
-	const titleLineH = 24
-	titleR := image.Rect(0, 0, panelW-20-88, 0)
-	titleLines := TextLines(l.title, float64(titleR.Dx()), textTitle, weightSemiBold)
-	if len(titleLines) > 2 {
-		titleLines = titleLines[:2]
+	titleX, titleW := 20, c.panelW-40
+	if c.showArt {
+		titleX, titleW = 88, c.panelW-20-88
 	}
-	headerH := 16 + max(artSize, len(titleLines)*titleLineH)
-	subH := 0
-	if l.subtitle != "" {
-		subH = 20
-		headerH += subH
+	var titleLines []string
+	if c.title != "" {
+		titleLines = TextLines(c.title, float64(titleW), textTitle, weightSemiBold)
+		if len(titleLines) > 2 {
+			titleLines = titleLines[:2]
+		}
 	}
-	headerH += 12 // rule offset and padding under it
+	var subLines []string
+	if c.subtitle != "" {
+		subLines = TextLines(c.subtitle, float64(titleW), textSmall, weightRegular)
+	}
+	titleH := len(titleLines) * titleLineH
+	subH := len(subLines) * subLineH
+	artH := 0
+	if c.showArt {
+		artH = artSize
+	}
+	headerH := 16 + max(artH, titleH) + subH + 12
+	panelH := headerH + c.bodyH + 12
+	if c.note != "" {
+		panelH += noteH
+	}
+	x, y := (w-c.panelW)/2, (h-panelH)/2
+	panel = image.Rect(x, y, x+c.panelW, y+panelH)
+	drawPanel(dst, panel)
 
-	rows := max(1, len(l.items))
-	panelH := headerH + rows*pitch + 12
-	if note != "" {
-		panelH += 26
+	if c.showArt {
+		drawMedia(dst, image.Rect(x+20, y+16, x+20+artSize, y+16+artSize), c.media, c.title, "", false, logoTopCarousel)
 	}
-	x, y := (w-panelW)/2, (h-panelH)/2
-	drawPanel(dst, image.Rect(x, y, x+panelW, y+panelH))
-
-	// Header: art, title, subtitle and the rule under them.
-	drawMedia(dst, image.Rect(x+20, y+16, x+20+artSize, y+16+artSize), l.media, l.title, "", false, logoTopCarousel)
-	tx := x + 88
+	tx := x + titleX
 	ty := y + 16
 	for _, line := range titleLines {
 		DrawText(dst, line, float64(tx), float64(ty), TextOptions{Size: textTitle, Weight: weightSemiBold})
 		ty += titleLineH
 	}
-	if l.subtitle != "" {
-		DrawText(dst, ellipsizeText(l.subtitle, float64(panelW-108), textSmall, weightRegular),
-			float64(tx), float64(ty), TextOptions{Size: textSmall, Color: theme.textMuted})
+	if len(subLines) > 0 {
+		ty = y + 16 + titleH
+		for _, line := range subLines {
+			DrawText(dst, line, float64(tx), float64(ty), TextOptions{Size: textSmall, Color: theme.textMuted})
+			ty += subLineH
+		}
 	}
-	DrawSurface(dst, image.Rect(x+20, y+headerH-9, x+panelW-20, y+headerH-8), SurfaceOptions{Fill: theme.border})
+	DrawSurface(dst, image.Rect(x+20, y+headerH-9, x+c.panelW-20, y+headerH-8), SurfaceOptions{Fill: theme.border})
 
-	// Rows scroll inside the card when there are more than fit.
-	body := image.Rect(x+inset, y+headerH, x+panelW-inset, y+panelH-12)
-	if note != "" {
-		body.Max.Y -= 26
+	body = image.Rect(x+inset, y+headerH, x+c.panelW-inset, y+panelH-12)
+	if c.note != "" {
+		body.Max.Y -= noteH
 	}
-	start, maxRows := scrollWindow(l.sel, body.Dy(), pitch)
-	l.start = start
-	for i := start; i < len(l.items) && i-start < maxRows; i++ {
-		ty := body.Min.Y + (i-start)*pitch
-		drawRow(dst, image.Rect(body.Min.X, ty, body.Max.X, ty+rowH), l.items[i], i == l.sel, rowStyle{filled: true})
+	if c.drawBody != nil {
+		c.drawBody(dst, body)
 	}
-	if note != "" {
-		drawWrappedText(dst, image.Rect(body.Min.X+4, y+panelH-12-24, body.Max.X, y+panelH-12), note,
+	if c.note != "" {
+		drawWrappedText(dst, image.Rect(body.Min.X+4, y+panelH-12-24, body.Max.X, y+panelH-12), c.note,
 			TextOptions{Size: textSmall, Color: theme.textMuted})
 	}
+	return panel, body
+}
+
+// drawCard floats the page as a focused card over the frame behind it: header
+// art with the title and subtitle, then the rows.
+func (l *Page) drawCard(dst *ebiten.Image) {
+	rows := max(1, len(l.items))
+	drawModalCard(dst, modalCard{
+		title:    l.title,
+		subtitle: l.subtitle,
+		media:    l.media,
+		note:     l.footer.Text,
+		panelW:   420,
+		bodyH:    rows * cardPitch,
+		showArt:  true,
+		drawBody: func(dst *ebiten.Image, body image.Rectangle) {
+			// Rows scroll inside the card when there are more than fit.
+			start, maxRows := scrollWindow(l.sel, body.Dy(), cardPitch)
+			l.start = start
+			for i := start; i < len(l.items) && i-start < maxRows; i++ {
+				ty := body.Min.Y + (i-start)*cardPitch
+				drawRow(dst, image.Rect(body.Min.X, ty, body.Max.X, ty+cardRowH), l.items[i], i == l.sel, rowStyle{filled: true})
+			}
+		},
+	})
 }
 
 // --- The game list ---
@@ -664,7 +708,7 @@ func drawPageHeader(dst *ebiten.Image, title string, bg color.RGBA) image.Rectan
 	return image.Rect(pageMarginX, 64, w-pageMarginX, h-64)
 }
 
-// drawPanel dims the screen and floats the shared modal surface.
+// drawPanel paints the shared modal surface.
 func drawPanel(dst *ebiten.Image, r image.Rectangle) {
 	DrawSurface(dst, r, SurfaceOptions{Radius: radiusPanel, Fill: theme.surface, Shadow: true})
 }
@@ -1121,7 +1165,7 @@ func drawLabelDirect(dst *ebiten.Image, s string, x, y float64, o TextOptions, c
 // vcenterY returns the line-box top y that vertically centers size/weight text
 // in a boxH tall band starting at y.
 func vcenterY(y, boxH int, size, weight float64) int {
-	return y + (boxH-int(TextHeight("Ay", size, weight)))/2
+	return y + int(math.Round((float64(boxH)-TextHeight("Ay", size, weight))/2))
 }
 
 // alignBaseline returns the line-box top y that puts size/weight text on the

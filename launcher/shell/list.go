@@ -467,6 +467,12 @@ func (b *GameList) render(dst *ebiten.Image, w, h int) {
 		return
 	}
 
+	// The resume prompt is the screen while it is up, chrome included.
+	if b.prompt != nil {
+		b.prompt.Draw(dst)
+		return
+	}
+
 	b.drawGames(dst, w, h)
 
 	// Bottom status line or key hints.
@@ -475,15 +481,11 @@ func (b *GameList) render(dst *ebiten.Image, w, h int) {
 		r := []rune(status)
 		status = string(r[:max(1, len(r)*int(w-32)/int(tw))])
 	}
-	drawBottomBar(dst, 16, h-32, status, []barItem{
+	drawBottomBar(dst, 16, status, []barItem{
 		{Badge: "A", Text: "Play"},
 		{Badge: "SELECT", Text: "Edit"},
 		{Badge: "MENU", Text: "Settings"},
 	})
-
-	if b.prompt != nil {
-		b.prompt.Draw(dst)
-	}
 }
 
 // TV grid geometry: larger cards make better use of the screen than the
@@ -1135,14 +1137,27 @@ func (ge *gameEdit) draw(dst *ebiten.Image, w, h int, thumb *game.ArtSlot) {
 
 	switch ge.page {
 	case geScreenPreview:
-		drawPanel(dst, image.Rect(0, 0, w, h))
-		drawMedia(dst, image.Rect((w-360)/2, (h-h*55/100)/2-10, (w-360)/2+360, (h-h*55/100)/2-10+h*55/100),
-			Media{Image: ge.previewBG, Logo: ge.previewLogo}, ge.chosen.Name, "", true, logoTopCarousel)
-		drawRow(dst, image.Rect(24, h-96, w-24, h-56),
-			row{name: ge.chosen.Name, value: ge.chosen.Value()}, false, rowStyle{centered: true})
+		// The preview is the same modal card as every other screen: the art is
+		// its body, the match name and its system are the header.
+		const artH = 240
+		drawModalCard(dst, modalCard{
+			title:    ge.chosen.Name,
+			subtitle: ge.chosen.Value(),
+			panelW:   420,
+			bodyH:    artH + 8 + cardRowH,
+			drawBody: func(dst *ebiten.Image, body image.Rectangle) {
+				art := image.Rect(body.Min.X+8, body.Min.Y, body.Max.X-8, body.Min.Y+artH)
+				drawMedia(dst, art, Media{Image: ge.previewBG, Logo: ge.previewLogo}, ge.chosen.Name, "", true, logoTopCarousel)
+				ty := art.Max.Y + 8
+				drawRow(dst, image.Rect(body.Min.X, ty, body.Max.X, ty+cardRowH),
+					row{name: ge.chosen.Name, value: ge.chosen.Value()}, false, rowStyle{filled: true})
+			},
+		})
 	case geScreenDelete:
+		// The confirmation is the screen while it is up, its footer included.
 		if ge.confirm != nil {
 			ge.confirm.Draw(dst)
+			return
 		}
 	default:
 		// The editor is a dialog, not a page: it floats a card over the game
@@ -1170,7 +1185,7 @@ func (ge *gameEdit) draw(dst *ebiten.Image, w, h int, thumb *game.ArtSlot) {
 		l.SetItems(geScreens[ge.page].items(ge))
 		l.drawCard(dst)
 	}
-	drawBottomBar(dst, 16, h-32, "", ge.hints())
+	drawBottomBar(dst, 16, "", ge.hints())
 }
 
 // hints is the footer: the focused row's hints, else the screen's own keys.

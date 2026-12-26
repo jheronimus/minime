@@ -162,141 +162,79 @@ func (d *Dialog) Typed() (text string, ok bool) {
 	return text, text != ""
 }
 
-// Draw renders the dialog centered over the screen, after dimming it.
+// Draw paints the whole modal in one call: the light canvas, the card and the
+// dialog's own key hints. A host draws a Dialog instead of drawing a card and
+// then remembering to lay a bar under it.
 func (d *Dialog) Draw(dst *ebiten.Image) {
-	dst.Fill(theme.scrim)
-	switch {
-	case d.progress != nil:
-		d.drawProgress(dst)
-	case d.field != nil:
-		d.drawEntry(dst)
-	default:
-		d.drawQuestion(dst)
-	}
+	dst.Fill(theme.bg)
+	drawModalCard(dst, d.card())
+	drawBottomBar(dst, 16, "", d.hints())
 }
 
-// drawProgress renders the install window: the wrapping status line, one bar
-// for the whole job and the power-off warning. The reboot phase is a message,
-// not more work, so it drops the bar.
-func (d *Dialog) drawProgress(dst *ebiten.Image) {
-	const (
-		panelW = 420
-		inset  = 24
-		lineH  = 20
-		barH   = 16
-	)
-	p := d.progress()
-	msg := TextLines(p.Message, float64(panelW-2*inset), textBody, weightSemiBold)
-	boxH := inset + len(msg)*lineH + inset
-	if p.Phase != "reboot" {
-		boxH += 14 + barH + 10 + lineH
+// hints is the footer the dialog advertises: a modal owns input while it is up,
+// so the hints describe its own keys, never the host's.
+func (d *Dialog) hints() []barItem {
+	switch {
+	case d.progress != nil:
+		return nil // locked: no key does anything until it closes
+	case d.field != nil:
+		return []barItem{{Badge: "A", Text: "Type"}, {Badge: "B", Text: "Cancel"}}
 	}
-	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
-	x, y := (w-panelW)/2, (h-boxH)/2
-	drawPanel(dst, image.Rect(x, y, x+panelW, y+boxH))
+	return []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Cancel"}}
+}
 
-	cx, cy := x+panelW/2, y+inset
-	for _, line := range msg {
-		DrawText(dst, line, float64(cx), float64(cy),
-			TextOptions{Size: textBody, Weight: weightSemiBold, Align: AlignCenter})
-		cy += lineH
+// card describes the dialog's body for the shared modal chrome. The three
+// kinds — question, text entry and locked progress — differ only in their
+// body, so the panel, header and note stay one layout.
+func (d *Dialog) card() modalCard {
+	c := modalCard{title: d.title, panelW: 420}
+	switch {
+	case d.progress != nil:
+		p := d.progress()
+		c.subtitle = p.Message
+		c.bodyH = progressBarH
+		c.note = "Do not power off the device."
+		if p.Phase == "reboot" {
+			// The reboot is a message, not more work: no bar, no warning.
+			c.bodyH, c.note = 0, ""
+		}
+		c.drawBody = d.drawProgress
+	case d.field != nil:
+		c.title = d.field.heading
+		c.subtitle = d.field.hint
+		c.panelW = 560
+		c.bodyH = fieldHeight + 14 + 4*oskKeyH + 3*oskKeyGap
+		c.drawBody = d.drawEntry
+	default:
+		c.subtitle = d.body
+		c.bodyH = len(d.actions) * cardPitch
+		c.drawBody = d.drawQuestion
 	}
-	if p.Phase == "reboot" {
-		return
-	}
-	cy += 14
-	// An unknown percentage pulses so the window never looks frozen.
+	return c
+}
+
+// drawProgress renders the install bar; an unknown percentage pulses so the
+// window never looks frozen.
+func (d *Dialog) drawProgress(dst *ebiten.Image, body image.Rectangle) {
+	p := d.progress()
 	frac := 0.3 + 0.15*math.Sin(float64(time.Now().UnixMilli()%1600)/1600*2*math.Pi)
 	if p.Percent >= 0 {
 		frac = float64(p.Percent) / 100
 	}
-	drawProgressBar(dst, image.Rect(x+inset, cy, x+panelW-inset, cy+barH), max(0.02, frac))
-	DrawText(dst, "Do not power off the device.", float64(cx), float64(cy+barH+10),
-		TextOptions{Size: textSmall, Color: theme.textMuted, Align: AlignCenter})
+	drawProgressBar(dst, image.Rect(body.Min.X, body.Min.Y, body.Max.X, body.Min.Y+progressBarH), max(0.02, frac))
 }
 
-// drawQuestion floats the modal: the title, the wrapped body and the stacked
-// actions, the cursor's action filled.
-func (d *Dialog) drawQuestion(dst *ebiten.Image) {
-	const (
-		panelW = 300
-		rowH   = 40
-		rowGap = 8
-		inset  = 24
-		lineH  = 20 // one line of body text, DrawText's LineSpacing
-	)
-	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
-	innerW := float64(panelW - 2*inset)
-	// Both the title and the body wrap to the panel, so a long game name or a
-	// long question grows the box instead of running past its edge.
-	var titleLines, bodyLines []string
-	if d.title != "" {
-		titleLines = TextLines(d.title, innerW, textTitle, weightSemiBold)
-	}
-	if d.body != "" {
-		bodyLines = TextLines(d.body, innerW, textSmall, weightRegular)
-	}
-	titleH := len(titleLines) * lineH
-	bodyH := len(bodyLines) * lineH
-	if titleH > 0 && bodyH > 0 {
-		bodyH += 4
-	}
-
-	rows := len(d.actions)
-	rowsH := rows*rowH + max(0, rows-1)*rowGap
-	boxH := inset + titleH + bodyH + 14 + rowsH + inset
-	x, y := (w-panelW)/2, (h-boxH)/2
-	drawPanel(dst, image.Rect(x, y, x+panelW, y+boxH))
-
-	cy := y + inset
-	for _, line := range titleLines {
-		DrawText(dst, line, float64(x+panelW/2), float64(cy),
-			TextOptions{Size: textTitle, Weight: weightSemiBold, Align: AlignCenter})
-		cy += lineH
-	}
-	if len(bodyLines) > 0 {
-		cy += 4
-		for _, line := range bodyLines {
-			DrawText(dst, line, float64(x+panelW/2), float64(cy),
-				TextOptions{Size: textSmall, Color: theme.textMuted, Align: AlignCenter})
-			cy += lineH
-		}
-	}
-	cy += 14
+// drawQuestion stacks the actions, the cursor's action filled.
+func (d *Dialog) drawQuestion(dst *ebiten.Image, body image.Rectangle) {
 	for i, action := range d.actions {
-		ty := cy + i*(rowH+rowGap)
-		drawRow(dst, image.Rect(x+inset, ty, x+panelW-inset, ty+rowH), row{name: action}, i == d.sel, rowStyle{centered: true, filled: true})
+		ty := body.Min.Y + i*cardPitch
+		drawRow(dst, image.Rect(body.Min.X, ty, body.Max.X, ty+cardRowH), row{name: action}, i == d.sel, rowStyle{filled: true})
 	}
 }
 
-// drawEntry renders the field modal: the heading, an optional hint line and
-// the keyboard centered in a panel.
-func (d *Dialog) drawEntry(dst *ebiten.Image) {
-	const (
-		panelW  = 560
-		padding = 16
-		inset   = 14
-	)
-	w, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
-	f := d.field
-	titleH := int(TextHeight("Ay", textBody, weightSemiBold))
-	hintH := 0
-	if f.hint != "" {
-		hintH = int(TextHeight("Ay", textSmall, weightRegular)) + 6
-	}
-	boxH := inset + titleH + 8 + hintH + fieldHeight + inset + oskKeyGap + 4*oskKeyH + 3*oskKeyGap
-	x, y := (w-panelW)/2, (h-boxH)/2
-	drawPanel(dst, image.Rect(x, y, x+panelW, y+boxH))
-
-	cx := x + panelW/2
-	cy := y + inset
-	DrawText(dst, f.heading, float64(cx), float64(cy), TextOptions{Size: textBody, Weight: weightSemiBold, Align: AlignCenter})
-	cy += titleH + 8
-	if f.hint != "" {
-		DrawText(dst, f.hint, float64(cx), float64(cy), TextOptions{Size: textSmall, Color: theme.textMuted, Align: AlignCenter})
-		cy += hintH
-	}
-	f.kb.draw(dst, image.Rect(x+padding, cy, x+panelW-padding, cy+fieldHeight), f.masked)
+// drawEntry hosts the on-screen keyboard's text field.
+func (d *Dialog) drawEntry(dst *ebiten.Image, body image.Rectangle) {
+	d.field.kb.draw(dst, image.Rect(body.Min.X, body.Min.Y, body.Max.X, body.Min.Y+fieldHeight), d.field.masked)
 }
 
 // --- OTA flow ---

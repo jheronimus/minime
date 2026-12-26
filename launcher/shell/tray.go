@@ -5,8 +5,6 @@ package shell
 
 import (
 	"image"
-	"strconv"
-	"strings"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -42,11 +40,12 @@ func signalIcon(signal int16) IconName {
 
 // StatusBar is the top-right system indicator row of the launcher.
 type StatusBar struct {
-	WiFi      bool
-	Bluetooth bool
-	Battery   int // percent; negative hides
-	Charging  bool
-	Time      string
+	WiFi       bool
+	WiFiSignal int16 // dBm * 100 of the connected network; 0 falls back to the generic glyph
+	Bluetooth  bool
+	Battery    int // percent; negative hides
+	Charging   bool
+	Time       string
 }
 
 // DrawStatusBar draws the indicators right-aligned along the top edge, time
@@ -61,15 +60,17 @@ func DrawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
 	)
 	var items []barItem
 	if s.WiFi {
-		items = append(items, barItem{Icon: IconWifi})
+		icon := IconWifi
+		if s.WiFiSignal != 0 {
+			icon = signalIcon(s.WiFiSignal)
+		}
+		items = append(items, barItem{Icon: icon})
 	}
 	if s.Bluetooth {
 		items = append(items, barItem{Icon: IconBluetooth})
 	}
 	if s.Battery >= 0 {
-		items = append(items,
-			barItem{Icon: batteryIcon(s.Battery, s.Charging)},
-			barItem{Text: strings.TrimSpace(strconv.Itoa(s.Battery) + "%")})
+		items = append(items, barItem{Icon: batteryIcon(s.Battery, s.Charging)})
 	}
 	if s.Time != "" {
 		items = append(items, barItem{Text: s.Time, Primary: true})
@@ -79,8 +80,11 @@ func DrawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
 }
 
 // drawBottomBar paints one screen's bottom strip: the transient status message
-// when there is one, the key hints otherwise.
-func drawBottomBar(dst *ebiten.Image, x, y int, status string, hints []barItem) {
+// when there is one, the key hints otherwise. Every screen anchors it to the
+// same bottom margin so hints sit at the same height across the launcher.
+func drawBottomBar(dst *ebiten.Image, x int, status string, hints []barItem) {
+	_, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
+	y := h - 32
 	if status != "" {
 		DrawText(dst, status, float64(x), float64(y+6), TextOptions{Size: textSmall, Color: theme.textMuted})
 		return

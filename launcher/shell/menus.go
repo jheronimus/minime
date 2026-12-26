@@ -1495,7 +1495,6 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 	if !m.open {
 		return
 	}
-	_, h := DesignSize(dst.Bounds().Dx(), dst.Bounds().Dy())
 	content := drawPageHeader(dst, m.Cur().title, overlay())
 	def := menus[m.page]
 
@@ -1531,7 +1530,9 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 	}
 
 	if m.dlg != nil {
+		// The dialog is the screen while it is up, its footer included.
 		m.dlg.Draw(dst)
+		return
 	}
 	hints := []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}}
 	switch {
@@ -1546,7 +1547,7 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 	case menus[m.page].hints != nil:
 		hints = menus[m.page].hints
 	}
-	drawBottomBar(dst, 24, h-52, m.getStatus(), hints)
+	drawBottomBar(dst, 24, m.getStatus(), hints)
 }
 
 // runRow runs the focused row's behaviour for one list event: ◀/▶ cycle, A
