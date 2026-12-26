@@ -115,6 +115,29 @@ libstdc++
 # /mnt/sdcard/.minime/logs/atop; replay history over SSH with
 # `atop -r <rawfile>`, live view with plain `atop`.
 atop
+# gdb (with gdbserver, gcore, gstack): debugging the libretro cores on the
+# device. The rootfs is read-only erofs, so a debugger cannot be installed at
+# run time; the CI-built cores ship with debug info and unstripped symbols, so
+# `gdb /mnt/sdcard/smoke/seedlessds_smoke` works over SSH.
+gdb
+# musl-dbg: debug info for libc, so gdb backtraces through libc show names
+# instead of bare addresses.
+musl-dbg
+# elfutils: eu-stack (backtrace of a running process without a debugger),
+# eu-readelf, eu-nm, eu-addr2line. Used to read core dumps and to turn an
+# address in a core's shared object into a function name.
+elfutils
+# strace: the port work is mostly wiring (mmap/memfd, ioctl, DRM, ALSA, evdev),
+# and a syscall trace shows the wiring fail.
+strace
+# lsof: which process holds a DRM node, an ALSA device or an evdev node open.
+lsof
+# The three devices the launcher talks to directly, and a checker for each:
+# evtest for evdev input, modetest (libdrm-tests) for DRM/KMS modes, eglinfo
+# (mesa-utils) for the GLES path the cores present through.
+evtest
+libdrm-tests
+mesa-utils
 
 # --- Local packages (built from aports/*) ----------------------------------
 # These MUST have a matching aports/<name>/APKBUILD. build.sh asserts
