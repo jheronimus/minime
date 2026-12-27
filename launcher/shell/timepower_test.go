@@ -32,52 +32,99 @@ func TestMenuTitleIsSettings(t *testing.T) {
 }
 
 func TestMenuTimePage(t *testing.T) {
-	m, settings := newSettingsMenu(t)
+	m, store := newSettingsMenu(t)
 	m.Open(false, "")
 	if act := selectRow(t, m, "Time"); act != signalNone || m.page != int(pageTime) {
 		t.Fatalf("expected the Time page, page=%v act=%v", m.page, act)
 	}
 
-	// Defaults: the clock shows, 24-hour, UTC.
+	// Defaults: the clock shows, 24-hour, auto zone at UTC.
 	rows := m.timeItems()
-	want := map[string]string{"Show time": "On", "Format": "24-hour", "Time zone": "UTC"}
+	want := map[string]string{"Show time": "On", "Format": "24-hour", "Time zone": "Auto (UTC)"}
 	for _, r := range rows {
 		if v, ok := want[r.name]; ok && r.value != v {
 			t.Fatalf("%s = %q, want %q", r.name, r.value, v)
 		}
 	}
 
-	// A cycles a toggle; ◀▶ cycle a zone.
+	// A cycles a toggle; ◀▶ cycle a zone mode.
 	if act := selectRow(t, m, "Show time"); act != signalNone {
 		t.Fatalf("Show time acted with %v", act)
 	}
-	if clock := settings.Snapshot().Clock; clock.ShowTime() {
+	if clock := store.Snapshot().Clock; clock.ShowTime() {
 		t.Fatal("Show time did not turn off")
 	}
 	if act := selectRow(t, m, "Format"); act != signalNone {
 		t.Fatalf("Format acted with %v", act)
 	}
-	if clock := settings.Snapshot().Clock; !clock.TwelveHour() {
+	if clock := store.Snapshot().Clock; !clock.TwelveHour() {
 		t.Fatal("Format did not switch to 12-hour")
 	}
 
+	// Right on Time zone steps auto → offset and reveals the offset row.
 	m.Cur().sel = idxOf(m.timeItems(), "Time zone")
 	m.Update(press(platform.DeviceIDJoypadRight))
-	if got := settings.Snapshot().Clock.Zone; got != 1 {
+	if got := store.Snapshot().Clock.Mode(); got != settings.ZoneOffset {
+		t.Fatalf("zone mode = %q, want offset", got)
+	}
+	m.Cur().sel = idxOf(m.timeItems(), "UTC offset")
+	m.Update(press(platform.DeviceIDJoypadRight))
+	if got := store.Snapshot().Clock.Zone; got != 1 {
 		t.Fatalf("time zone = %d, want 1", got)
 	}
 	m.Update(press(platform.DeviceIDJoypadLeft))
 	m.Update(press(platform.DeviceIDJoypadLeft))
-	if got := settings.Snapshot().Clock.Zone; got != -1 {
+	if got := store.Snapshot().Clock.Zone; got != -1 {
 		t.Fatalf("time zone = %d, want -1", got)
 	}
 
-	// The zone stops at the range ends instead of wrapping.
+	// The offset stops at the range ends instead of wrapping.
 	for range 40 {
 		m.Update(press(platform.DeviceIDJoypadLeft))
 	}
-	if got := settings.Snapshot().Clock.Zone; got != -12 {
+	if got := store.Snapshot().Clock.Zone; got != -12 {
 		t.Fatalf("time zone floor = %d, want -12", got)
+	}
+}
+
+func TestMenuTimeZonePicker(t *testing.T) {
+	zones := settings.InstalledZones()
+	if len(zones) == 0 {
+		t.Skip("no zoneinfo installed")
+	}
+	m, store := newSettingsMenu(t)
+	m.Open(false, "")
+	selectRow(t, m, "Time")
+
+	// Two steps on Time zone reach named mode, which reveals Region and City.
+	m.Cur().sel = idxOf(m.timeItems(), "Time zone")
+	m.Update(press(platform.DeviceIDJoypadRight))
+	m.Update(press(platform.DeviceIDJoypadRight))
+	if got := store.Snapshot().Clock.Mode(); got != settings.ZoneNamed {
+		t.Fatalf("zone mode = %q, want named", got)
+	}
+	rows := m.timeItems()
+	if idxOf(rows, "Region") < 0 || idxOf(rows, "City") < 0 {
+		t.Fatalf("named mode rows = %+v", rows)
+	}
+
+	// Region leads to its cities; picking one stores the named zone and
+	// returns to the Time page.
+	selectRow(t, m, "Region")
+	if m.page != int(pageZoneRegion) {
+		t.Fatalf("page = %d, want region picker", m.page)
+	}
+	selectRow(t, m, zones[0].Region)
+	if m.page != int(pageZoneCity) {
+		t.Fatalf("page = %d, want city picker", m.page)
+	}
+	selectRow(t, m, zones[0].City)
+	if m.page != int(pageTime) {
+		t.Fatalf("page = %d, want Time after pick", m.page)
+	}
+	clock := store.Snapshot().Clock
+	if clock.Mode() != settings.ZoneNamed || clock.ZoneName != zones[0].Name {
+		t.Fatalf("clock = %+v, want named %q", clock, zones[0].Name)
 	}
 }
 
@@ -93,6 +140,9 @@ func TestClockText(t *testing.T) {
 		{"12h utc", settings.ClockConfig{Hour12: &twelve}, "9:05 PM"},
 		{"12h east", settings.ClockConfig{Hour12: &twelve, Zone: 3}, "12:05 AM"},
 		{"24h west", settings.ClockConfig{Zone: -5}, "16:05"},
+		{"named moscow", settings.ClockConfig{ZoneMode: settings.ZoneNamed, ZoneName: "Europe/Moscow"}, "00:05"},
+		{"auto detected", settings.ClockConfig{ZoneMode: settings.ZoneAuto, ZoneName: "Europe/Moscow"}, "00:05"},
+		{"named half hour", settings.ClockConfig{ZoneMode: settings.ZoneNamed, ZoneName: "Asia/Kathmandu"}, "02:50"},
 	}
 	for _, c := range cases {
 		if got := clockText(c.cfg, utc); got != c.want {

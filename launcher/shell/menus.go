@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,8 @@ const (
 	pageScreenScraper
 	pageInterface
 	pageTime
+	pageZoneRegion
+	pageZoneCity
 	pagePower
 	pageKeyTest
 	pageCount
@@ -128,6 +131,18 @@ var menus = [...]menuPageDef{
 		title: "Time",
 		items: (*Menu).timeItems,
 		hints: []barItem{{Badge: "A", Text: "Change"}, {Badge: "B", Text: "Back"}},
+	},
+	pageZoneRegion: {
+		title: "Region",
+		empty: "No time zones found",
+		items: (*Menu).zoneRegionItems,
+		hints: []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}},
+	},
+	pageZoneCity: {
+		title: "City",
+		empty: "No time zones found",
+		items: (*Menu).zoneCityItems,
+		hints: []barItem{{Badge: "A", Text: "Select"}, {Badge: "B", Text: "Back"}},
 	},
 	pagePower: {
 		title: "Power",
@@ -219,6 +234,9 @@ type Menu struct {
 
 	// discSwapped is the zero-based tray index inserted by the last swap.
 	discSwapped int
+
+	// zoneRegion is the region the zone pickers are browsing.
+	zoneRegion string
 }
 
 // runBackend is everything the menu asks of the game it is paused over: core
@@ -1025,15 +1043,23 @@ func (m *Menu) interfaceItems() []row {
 
 // --- Time page ---
 
-// clockText formats t for the status tray and the Time page: the stored UTC
-// offset shifts the clock the user reads, and the format picks 12- or
-// 24-hour time.
+// clockText formats t for the status tray and the Time page: the configured
+// zone shifts the clock the user reads — fixed offset, named zone with DST, or
+// the detected one — and the format picks 12- or 24-hour time.
 func clockText(cfg settings.ClockConfig, t time.Time) string {
-	t = t.UTC().Add(time.Duration(cfg.Zone) * time.Hour)
+	t = t.In(cfg.Location())
 	if cfg.TwelveHour() {
 		return t.Format("3:04 PM")
 	}
 	return t.Format("15:04")
+}
+
+// clock returns the stored Time page clock config.
+func (m *Menu) clock() settings.ClockConfig {
+	if m.settings == nil {
+		return settings.ClockConfig{}
+	}
+	return m.settings.Snapshot().Clock
 }
 
 // setClock persists one Time page preference.
@@ -1042,13 +1068,112 @@ func (m *Menu) setClock(change func(*settings.ClockConfig)) {
 	m.sfx.PlayNav()
 }
 
-// timeItems builds the Time page rows: the tray clock's visibility, its
-// format and the UTC offset it applies.
-func (m *Menu) timeItems() []row {
-	clock := settings.ClockConfig{}
-	if m.settings != nil {
-		clock = m.settings.Snapshot().Clock
+// timeZoneText is the Time zone row's value: the mode, plus the resolved UTC
+// offset where the mode reads as one. Zone names stay inside named mode.
+func timeZoneText(cfg settings.ClockConfig) string {
+	off := settings.OffsetLabel(cfg.Location(), time.Now())
+	switch cfg.Mode() {
+	case settings.ZoneOffset:
+		return off
+	case settings.ZoneNamed:
+		if cfg.ZoneName != "" {
+			return cfg.ZoneName
+		}
+		return "None"
+	default:
+		return "Auto (" + off + ")"
 	}
+}
+
+// stepZoneMode cycles the clock's zone mode: auto → offset → named → auto.
+func (m *Menu) stepZoneMode(dir int) {
+	modes := [...]settings.ZoneMode{settings.ZoneAuto, settings.ZoneOffset, settings.ZoneNamed}
+	next := modes[(slices.Index(modes[:], m.clock().Mode())+dir+len(modes))%len(modes)]
+	m.setClock(func(c *settings.ClockConfig) { c.ZoneMode = next })
+}
+
+// zoneRegionName and zoneCityName split an IANA name for the picker rows;
+// underscores in the city read as spaces.
+func zoneRegionName(name string) string {
+	if i := strings.IndexByte(name, '/'); i >= 0 {
+		return name[:i]
+	}
+	return name
+}
+
+func zoneCityName(name string) string {
+	if i := strings.IndexByte(name, '/'); i >= 0 {
+		return strings.ReplaceAll(name[i+1:], "_", " ")
+	}
+	return name
+}
+
+// openZonePicker enters a zone picker page, defaulting the region to the
+// configured zone's or the first available.
+func (m *Menu) openZonePicker(p menuPage) {
+	m.zoneRegion = zoneRegionName(m.clock().ZoneName)
+	if m.zoneRegion == "" {
+		if zones := settings.InstalledZones(); len(zones) > 0 {
+			m.zoneRegion = zones[0].Region
+		}
+	}
+	m.enterPage(p)
+}
+
+// unwindToTime pops the picker pages back to the Time page after a pick.
+func (m *Menu) unwindToTime() {
+	for m.page != int(pageTime) {
+		m.Back(int(pageTime))
+	}
+}
+
+// zoneRegionItems lists the areas the installed zones group under.
+func (m *Menu) zoneRegionItems() []row {
+	counts := map[string]int{}
+	for _, z := range settings.InstalledZones() {
+		counts[z.Region]++
+	}
+	var rows []row
+	seen := map[string]bool{}
+	for _, z := range settings.InstalledZones() {
+		if seen[z.Region] {
+			continue
+		}
+		seen[z.Region] = true
+		region := z.Region
+		rows = append(rows, row{
+			name: region, value: fmt.Sprintf("%d", counts[region]), chevron: true,
+			open: func() Signal { m.zoneRegion = region; m.enterPage(pageZoneCity); return signalNone },
+		})
+	}
+	return rows
+}
+
+// zoneCityItems lists the zones inside the picked region; choosing one stores
+// it as the named zone and returns to the Time page.
+func (m *Menu) zoneCityItems() []row {
+	var rows []row
+	for _, z := range settings.InstalledZones() {
+		if z.Region != m.zoneRegion {
+			continue
+		}
+		name := z.Name
+		rows = append(rows, row{
+			name: z.City, value: settings.OffsetLabel(z.Location(), time.Now()), chevron: true,
+			open: func() Signal {
+				m.setClock(func(c *settings.ClockConfig) { c.ZoneMode = settings.ZoneNamed; c.ZoneName = name })
+				m.unwindToTime()
+				return signalNone
+			},
+		})
+	}
+	return rows
+}
+
+// timeItems builds the Time page rows: the tray clock's visibility, its
+// format and the zone mode. Offset and named modes reveal their own rows.
+func (m *Menu) timeItems() []row {
+	clock := m.clock()
 	twelve := "24-hour"
 	if clock.TwelveHour() {
 		twelve = "12-hour"
@@ -1061,22 +1186,39 @@ func (m *Menu) timeItems() []row {
 		next := !clock.TwelveHour()
 		m.setClock(func(c *settings.ClockConfig) { c.Hour12 = new(next) })
 	}
-	stepZone := func(dir int) {
+	stepOffset := func(dir int) {
 		zone := clock.Zone + dir
 		if zone < -12 || zone > 14 {
 			return
 		}
 		m.setClock(func(c *settings.ClockConfig) { c.Zone = zone })
 	}
-	zoneLabel := "UTC"
-	if clock.Zone != 0 {
-		zoneLabel = fmt.Sprintf("UTC%+d", clock.Zone)
-	}
-	return []row{
+	rows := []row{
 		toggleRow("Show time", clock.ShowTime(), flipShow),
 		rowChoice("Format", twelve, func(int) { flipFormat() }),
-		rowChoice("Time zone", zoneLabel, stepZone),
+		rowChoice("Time zone", timeZoneText(clock), m.stepZoneMode),
 	}
+	switch clock.Mode() {
+	case settings.ZoneOffset:
+		rows = append(rows, rowChoice("UTC offset",
+			settings.OffsetLabel(clock.Location(), time.Now()), stepOffset))
+	case settings.ZoneNamed:
+		zone := zoneRegionName(clock.ZoneName)
+		if zone == "" {
+			zone = "None"
+		}
+		city := zoneCityName(clock.ZoneName)
+		if city == "" {
+			city = "None"
+		}
+		rows = append(rows,
+			row{name: "Region", value: zone, chevron: true,
+				open: func() Signal { m.openZonePicker(pageZoneRegion); return signalNone }},
+			row{name: "City", value: city, chevron: true,
+				open: func() Signal { m.openZonePicker(pageZoneCity); return signalNone }},
+		)
+	}
+	return rows
 }
 
 // --- Power page ---

@@ -61,7 +61,13 @@ func (s Settings) SoundsEnabled() bool {
 type ClockConfig struct {
 	Show   *bool `json:"show,omitempty"`    // nil = shown
 	Hour12 *bool `json:"hour_12,omitempty"` // nil = 24-hour
-	Zone   int   `json:"zone,omitempty"`    // hours east of UTC
+
+	// ZoneMode picks how the clock derives its offset; Zone and ZoneName are
+	// the per-mode values. Mode() resolves the effective mode, including for
+	// configs written before ZoneMode existed.
+	ZoneMode ZoneMode `json:"zone_mode,omitempty"`
+	Zone     int      `json:"zone,omitempty"`      // offset mode: hours east of UTC
+	ZoneName string   `json:"zone_name,omitempty"` // named mode and auto's detected IANA zone
 }
 
 // ShowTime reports whether the tray carries the clock.

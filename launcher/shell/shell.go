@@ -297,6 +297,8 @@ func (s *Shell) initServices() {
 	bt := platform.NewBluetoothService(s.notify)
 	s.settings.Restore(settings.BootSinks{WiFi: wifi, Bluetooth: bt})
 	wifi.PrewarmScan()
+	// The auto time zone follows the network: refresh it whenever Wi-Fi is up.
+	go s.settings.WatchAutoZone(func() bool { return wifi.State().ConnectedSSID != "" })
 
 	input := platform.NewInputService(s.notify)
 
