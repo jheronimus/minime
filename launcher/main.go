@@ -16,6 +16,7 @@ import (
 	"github.com/jheronimus/minime/launcher/boot"
 	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 	"github.com/jheronimus/minime/launcher/shell"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -135,7 +136,7 @@ func initRuntime() {
 		}
 	}
 
-	if root := platform.AppRoot(); root != "." {
+	if root := settings.AppRoot(); root != "." {
 		_ = os.Chdir(root)
 	}
 	platform.BootProfile("runtime.ready")
@@ -174,16 +175,16 @@ func initRuntime() {
 }
 
 // bootSettings loads the persisted settings. It runs before anything that needs the user's volume.
-func bootSettings() *platform.SettingsStore {
+func bootSettings() *settings.SettingsStore {
 	platform.BootProfile("settings.load.begin")
-	settings := platform.NewSettingsStore(platform.DefaultSettingsPath())
+	store := settings.NewSettingsStore(settings.DefaultSettingsPath())
 	platform.BootProfile("settings.load.done")
-	return settings
+	return store
 }
 
 // bootCards probes the hardware and both SD slots. The boot card is mounted by the initramfs; cards inserted later are picked up by the cards loop.
 func bootCards() *platform.CardManager {
-	cards := platform.NewCardManager(platform.AppRoot())
+	cards := platform.NewCardManager(settings.AppRoot())
 	platform.BootProfile("cards.probe.begin")
 	cards.Probe()
 	platform.BootProfile("cards.probe.done")
@@ -201,7 +202,7 @@ type audioBoot struct {
 	err   error
 }
 
-func bootAudio(settings *platform.SettingsStore, boot, shutdown shell.Sound) *audioBoot {
+func bootAudio(store *settings.SettingsStore, boot, shutdown shell.Sound) *audioBoot {
 	platform.BootProfile("audio.init.begin")
 	b := &audioBoot{ready: make(chan struct{})}
 	go func() {
@@ -225,15 +226,19 @@ func bootAudio(settings *platform.SettingsStore, boot, shutdown shell.Sound) *au
 			}
 			ch := make(chan attempt, 1)
 			go func() {
-				a, err := platform.NewAudio(settings, nil)
+				a, err := platform.NewAudio(store, nil)
 				ch <- attempt{a, err}
 			}()
 			select {
 			case r := <-ch:
 				if r.err == nil {
 					b.audio = r.a
+					// The saved level must land before the jingle can play, so
+					// volume is the one setting restored here rather than with
+					// the shell's other services.
+					store.Restore(settings.BootSinks{Volume: r.a.RestoreVolume})
 					platform.BootProfile("audio.init.done")
-					b.sfx = shell.NewSoundEffects(r.a, settings, boot, shutdown)
+					b.sfx = shell.NewSoundEffects(r.a, store, boot, shutdown)
 					platform.BootProfile("sfx.init.done")
 					return
 				}
@@ -300,7 +305,7 @@ func HandleCLI(args []string) (shutdown, handled bool, code int) {
 	}
 
 	ctx := context.Background()
-	rootDir := platform.AppRoot()
+	rootDir := settings.AppRoot()
 
 	fmt.Println("[update] checking for testing release...")
 	update, err := boot.CheckUpdates(ctx, rootDir)

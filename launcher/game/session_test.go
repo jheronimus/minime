@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/library"
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 // TestSessionTitleUsesDisplayName keeps the in-game menu on the clean game name while savestates stay keyed by the ROM-derived storage title.
 func TestSessionTitleUsesDisplayName(t *testing.T) {
-	s := &GameSession{title: "Final Fantasy VII (USA) (Disc 1)", game: Game{Title: "Final Fantasy VII"}}
+	s := &GameSession{title: "Final Fantasy VII (USA) (Disc 1)", game: library.Game{Title: "Final Fantasy VII"}}
 	if got := s.Title(); got != "Final Fantasy VII" {
 		t.Fatalf("Title() = %q, want the clean display name", got)
 	}
@@ -60,8 +61,8 @@ func TestApplyOptionsForGameWritesLibraryOnly(t *testing.T) {
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
 	s := &GameSession{
 		coreName:    "mgba",
-		settings:    platform.NewSettingsStore(settingsPath),
-		game:        Game{Root: filepath.Dir(roms), System: "gba", Title: "Metroid Fusion"},
+		settings:    settings.NewSettingsStore(settingsPath),
+		game:        library.Game{Root: filepath.Dir(roms), System: "gba", Title: "Metroid Fusion"},
 		coreOptions: map[string]string{"color": "off"},
 		optionDefs:  []CoreOption{{Key: "color", Default: "off"}},
 	}
@@ -73,21 +74,21 @@ func TestApplyOptionsForGameWritesLibraryOnly(t *testing.T) {
 		t.Fatalf("live options = %v changed=%v", s.coreOptions, s.optionsChanged)
 	}
 
-	record := LibraryRecord(roms, "gba", "Metroid Fusion")
+	record := library.LibraryRecord(roms, "gba", "Metroid Fusion")
 	if got := record.CoreOptions["mgba"]["color"]; got != "on" {
 		t.Fatalf("game override = %q, want on", got)
 	}
 	if _, ok := record.CoreOptions["mgba"]["bogus"]; ok {
 		t.Fatal("unknown option was persisted")
 	}
-	if _, ok := platform.NewSettingsStore(settingsPath).Snapshot().CoreOptions["mgba"]["color"]; ok {
+	if _, ok := settings.NewSettingsStore(settingsPath).Snapshot().CoreOptions["mgba"]["color"]; ok {
 		t.Fatal("game-scoped option leaked into settings.json")
 	}
 }
 
 func TestApplyOptionsForCorePromotesGameOverrides(t *testing.T) {
 	roms := filepath.Join(t.TempDir(), "roms")
-	if err := libraryUpdate(roms, "gba", "Metroid Fusion", func(record *Game) {
+	if err := library.LibraryUpdate(roms, "gba", "Metroid Fusion", func(record *library.Game) {
 		record.CoreOptions = map[string]map[string]string{"mgba": {"color": "off", "region": "pal"}}
 	}); err != nil {
 		t.Fatalf("seed library: %v", err)
@@ -95,8 +96,8 @@ func TestApplyOptionsForCorePromotesGameOverrides(t *testing.T) {
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
 	s := &GameSession{
 		coreName:    "mgba",
-		settings:    platform.NewSettingsStore(settingsPath),
-		game:        Game{Root: filepath.Dir(roms), System: "gba", Title: "Metroid Fusion"},
+		settings:    settings.NewSettingsStore(settingsPath),
+		game:        library.Game{Root: filepath.Dir(roms), System: "gba", Title: "Metroid Fusion"},
 		coreOptions: map[string]string{"color": "off", "region": "pal"},
 		optionDefs:  []CoreOption{{Key: "color", Default: "off"}, {Key: "region", Default: "ntsc"}},
 	}
@@ -104,14 +105,14 @@ func TestApplyOptionsForCorePromotesGameOverrides(t *testing.T) {
 	if err := s.ApplyOptions(map[string]string{"color": "on"}, CoreOptionsForCore); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	if got := platform.NewSettingsStore(settingsPath).Snapshot().CoreOptions["mgba"]["color"]; got != "on" {
+	if got := settings.NewSettingsStore(settingsPath).Snapshot().CoreOptions["mgba"]["color"]; got != "on" {
 		t.Fatalf("core override = %q, want on", got)
 	}
 	if s.coreOptions["color"] != "on" {
 		t.Fatalf("live color = %q, want on", s.coreOptions["color"])
 	}
 
-	record := LibraryRecord(roms, "gba", "Metroid Fusion")
+	record := library.LibraryRecord(roms, "gba", "Metroid Fusion")
 	if _, ok := record.CoreOptions["mgba"]["color"]; ok {
 		t.Fatal("promoted option still shadowed by the game override")
 	}
@@ -133,13 +134,13 @@ func TestApplyOptionsForGameWithoutLibraryFails(t *testing.T) {
 func TestPersistedCoreOptionsMergesScopes(t *testing.T) {
 	roms := filepath.Join(t.TempDir(), "roms")
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
-	store := platform.NewSettingsStore(settingsPath)
-	if err := store.Update(func(cfg *platform.Settings) {
+	store := settings.NewSettingsStore(settingsPath)
+	if err := store.Update(func(cfg *settings.Settings) {
 		cfg.CoreOptions = map[string]map[string]string{"mgba": {"region": "pal", "color": "off"}}
 	}); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
-	if err := libraryUpdate(roms, "gba", "Metroid Fusion", func(record *Game) {
+	if err := library.LibraryUpdate(roms, "gba", "Metroid Fusion", func(record *library.Game) {
 		record.CoreOptions = map[string]map[string]string{"mgba": {"region": "ntsc", "extra": "x"}}
 	}); err != nil {
 		t.Fatalf("seed library: %v", err)

@@ -22,6 +22,7 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 // bezelFS holds the 640x480 bezel artwork. The art comes from drkhrse's
@@ -208,8 +209,8 @@ type Screen struct {
 	flipY   bool          // the presented frame's rows are bottom-up
 	aspect  atomic.Uint64 // geometry the core published; written by its goroutine
 
-	cfg      platform.EffectsConfig
-	settings *platform.SettingsStore
+	cfg      settings.EffectsConfig
+	settings *settings.SettingsStore
 	system   string
 	panelW   int
 	panelH   int
@@ -224,14 +225,14 @@ type Screen struct {
 
 	// assetPath caches the embedded-art lookup for the current scaling mode:
 	// BezelOn runs every frame and must not hit the embedded filesystem.
-	assetScaling platform.ScalingMode
+	assetScaling settings.ScalingMode
 	assetPath    string
 	assetReady   bool
 
 	// overlayKey identifies the rasterized overlay so it is rebuilt only when
 	// the picture geometry or effect changes.
 	overlayKey struct {
-		effect       platform.ScreenEffect
+		effect       settings.ScreenEffect
 		w, h         int
 		cellW, cellH int
 	}
@@ -244,7 +245,7 @@ type Screen struct {
 // NewScreen builds the video path and restores the persisted effects. panelW
 // and panelH are the internal panel's mode, and internal says whether gameplay
 // is on that panel; together they decide whether bezel artwork applies.
-func NewScreen(settings *platform.SettingsStore, system string, panelW, panelH int, internal bool) *Screen {
+func NewScreen(settings *settings.SettingsStore, system string, panelW, panelH int, internal bool) *Screen {
 	s := &Screen{settings: settings, system: system, panelW: panelW, panelH: panelH, internal: internal}
 	if settings != nil {
 		s.cfg = settings.Snapshot().VideoEffects
@@ -373,10 +374,10 @@ func (s *Screen) present(dst, frame *ebiten.Image) {
 
 	fw, fh := 0.0, 0.0
 	switch s.cfg.Scaling {
-	case platform.ScalingNative:
+	case settings.ScalingNative:
 		f := s.integerScale(cw, ch, float64(sb.Dx()), float64(sb.Dy()))
 		fw, fh = cw*f, ch*f
-	case platform.ScalingStretch:
+	case settings.ScalingStretch:
 		fw, fh = float64(sb.Dx()), float64(sb.Dy())
 	default:
 		scale := math.Min(float64(sb.Dx())/effW, float64(sb.Dy())/ch)
@@ -503,16 +504,16 @@ func (s *Screen) integerScale(cw, ch, sw, sh float64) float64 {
 
 // normalizeEffects drops values this build does not understand so the menu and
 // renderer never see an out-of-range setting.
-func normalizeEffects(c platform.EffectsConfig) platform.EffectsConfig {
+func normalizeEffects(c settings.EffectsConfig) settings.EffectsConfig {
 	switch c.Scaling {
-	case platform.ScalingNative, platform.ScalingStretch:
+	case settings.ScalingNative, settings.ScalingStretch:
 	default:
-		c.Scaling = platform.ScalingAspect
+		c.Scaling = settings.ScalingAspect
 	}
 	switch c.Effect {
-	case platform.EffectGrid, platform.EffectScanlines:
+	case settings.EffectGrid, settings.EffectScanlines:
 	default:
-		c.Effect = platform.EffectNone
+		c.Effect = settings.EffectNone
 	}
 	switch c.Filter {
 	case "soft", "smooth", "crisp":
@@ -555,7 +556,7 @@ func (s *Screen) lookupBezelAsset() string {
 	if !ok {
 		return ""
 	}
-	if s.cfg.Scaling == platform.ScalingNative {
+	if s.cfg.Scaling == settings.ScalingNative {
 		intName, hasInt := bezelIntAssets[s.system]
 		if !hasInt {
 			return ""
@@ -587,7 +588,7 @@ func (s *Screen) Options() []CoreOption {
 		"Native uses integer scaling.\nAspect preserves the core's aspect ratio.\nStretch fills the screen with non-square pixels.",
 		"", "Aspect", "native", "Native", "stretch", "Stretch",
 	)}
-	if s.cfg.Scaling == platform.ScalingNative {
+	if s.cfg.Scaling == settings.ScalingNative {
 		opts = append(opts, choiceOption(
 			"scale", "Scale factor", strconv.Itoa(s.cfg.Scale), "0",
 			"Force the integer multiple used by Native scaling.\nAuto picks the largest that fits the screen.",
@@ -625,7 +626,7 @@ func (s *Screen) Options() []CoreOption {
 func (s *Screen) SetOption(key, value string) {
 	switch key {
 	case "scaling":
-		s.cfg.Scaling = platform.ScalingMode(value)
+		s.cfg.Scaling = settings.ScalingMode(value)
 	case "scale":
 		n, err := strconv.Atoi(value)
 		if err != nil {
@@ -633,7 +634,7 @@ func (s *Screen) SetOption(key, value string) {
 		}
 		s.cfg.Scale = n
 	case "effect":
-		s.cfg.Effect = platform.ScreenEffect(value)
+		s.cfg.Effect = settings.ScreenEffect(value)
 	case "sharpness":
 		s.cfg.Filter = value
 	case "bezel":
@@ -650,7 +651,7 @@ func (s *Screen) save() {
 	if s.settings == nil {
 		return
 	}
-	if err := s.settings.Update(func(cfg *platform.Settings) { cfg.VideoEffects = s.cfg }); err != nil {
+	if err := s.settings.Update(func(cfg *settings.Settings) { cfg.VideoEffects = s.cfg }); err != nil {
 		fmt.Fprintf(os.Stderr, "settings: persist video effects: %v\n", err)
 	}
 }
@@ -669,7 +670,7 @@ func (s *Screen) bezelApplies(sb image.Rectangle) bool {
 // integer multiples and aspect-corrected pixels.
 func (s *Screen) drawEffect(dst *ebiten.Image, r image.Rectangle, cellW, cellH float64) {
 	eff := s.cfg.Effect
-	if eff == platform.EffectNone || r.Dx() <= 0 || r.Dy() <= 0 {
+	if eff == settings.EffectNone || r.Dx() <= 0 || r.Dy() <= 0 {
 		return
 	}
 	ix, iy := int(math.Round(cellW)), int(math.Round(cellH))
@@ -693,14 +694,14 @@ func (s *Screen) drawEffect(dst *ebiten.Image, r image.Rectangle, cellW, cellH f
 
 // buildEffectOverlay rasterizes the dark cell borders once; the result is
 // drawn as a single GPU blit per frame.
-func buildEffectOverlay(w, h, cellW, cellH int, eff platform.ScreenEffect) *ebiten.Image {
+func buildEffectOverlay(w, h, cellW, cellH int, eff settings.ScreenEffect) *ebiten.Image {
 	const alpha = 0x60 // ~37% black
 	buf := make([]byte, w*h*4)
 	for y := range h {
 		hLine := cellH > 1 && y%cellH == 0
 		for x := range w {
 			line := hLine
-			if eff == platform.EffectGrid && !line {
+			if eff == settings.EffectGrid && !line {
 				line = cellW > 1 && x%cellW == 0
 			}
 			if line {
@@ -793,7 +794,7 @@ func (s *Screen) Close() {
 		s.overlay = nil
 	}
 	s.overlayKey = struct {
-		effect       platform.ScreenEffect
+		effect       settings.ScreenEffect
 		w, h         int
 		cellW, cellH int
 	}{}

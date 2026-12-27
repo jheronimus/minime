@@ -1,4 +1,4 @@
-package game
+package library
 
 import (
 	"context"
@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 // ScreenScraper API credentials. Every API v2 call identifies the frontend
@@ -420,7 +421,7 @@ func ssArtName(base, format string) string {
 // worker. It is a no-op until developer credentials are baked in and the user
 // configures an account in the ScreenScraper page.
 type Scraper struct {
-	settings *platform.SettingsStore
+	settings *settings.SettingsStore
 	wifi     platform.WiFiBackend
 	romsDir  string
 	onArt    func(system, title string)
@@ -444,9 +445,9 @@ type ssJob struct {
 }
 
 // NewScraper constructs the scraper and starts its worker goroutine.
-func NewScraper(settings *platform.SettingsStore, wifi platform.WiFiBackend, romsDir string, onArt func(system, title string), onStatus func(msg string)) *Scraper {
+func NewScraper(store *settings.SettingsStore, wifi platform.WiFiBackend, romsDir string, onArt func(system, title string), onStatus func(msg string)) *Scraper {
 	s := &Scraper{
-		settings: settings,
+		settings: store,
 		wifi:     wifi,
 		romsDir:  romsDir,
 		onArt:    onArt,
@@ -619,8 +620,8 @@ func (s *Scraper) needsArt(g Game) bool {
 	romsDir := s.romsDirFor(g)
 	status := LibraryRecord(romsDir, g.System, g.Title).ScrapeStatus
 	if status == ScrapeStatusPending &&
-		slices.ContainsFunc(artPaths(romsDir, g.System, g.Title), platform.FileExists) &&
-		slices.ContainsFunc(artLogoPaths(romsDir, g.System, g.Title), platform.FileExists) {
+		slices.ContainsFunc(artPaths(romsDir, g.System, g.Title), settings.FileExists) &&
+		slices.ContainsFunc(artLogoPaths(romsDir, g.System, g.Title), settings.FileExists) {
 		if err := librarySetScrapeStatus(romsDir, g.System, g.Title, ScrapeStatusScraped); err != nil {
 			s.report(fmt.Sprintf("Saving scraper status for %s failed: %v", g.Title, err))
 		}
@@ -858,11 +859,11 @@ func writeArtCandidates(dir string, candidates []string, name string, data []byt
 			_ = os.Remove(c)
 		}
 	}
-	return platform.WriteFileAtomic(target, data, 0644)
+	return settings.WriteFileAtomic(target, data, 0644)
 }
 
 // RemoveGameMedia deletes a game's scraped art from its card and empties the .info directory when nothing is left in it, and clears the persisted last-game focus when it pointed at the removed game. Called by the game removal flow and by library reconcile when the watcher finds a game's ROM gone.
-func RemoveGameMedia(settings *platform.SettingsStore, romsDir, system, title string) {
+func RemoveGameMedia(store *settings.SettingsStore, romsDir, system, title string) {
 	for _, p := range append(
 		artPaths(romsDir, system, title),
 		artLogoPaths(romsDir, system, title)...,
@@ -872,11 +873,11 @@ func RemoveGameMedia(settings *platform.SettingsStore, romsDir, system, title st
 	mediaDir := SSMediaDir(romsDir, system)
 	_ = os.Remove(mediaDir)
 	_ = os.Remove(filepath.Dir(mediaDir)) // .info, when now empty
-	if settings == nil {
+	if store == nil {
 		return
 	}
 	root := filepath.Dir(filepath.Clean(romsDir))
-	_ = settings.Update(func(s *platform.Settings) {
+	_ = store.Update(func(s *settings.Settings) {
 		if g := s.LastGame; g != nil && g.Root == root && g.System == system && strings.EqualFold(g.Title, title) {
 			s.LastGame = nil
 		}
@@ -897,5 +898,13 @@ func StubScraperEnv(baseURL, searchURL string) func() {
 		ssBaseURL, ssSearchURL = oldBase, oldSearch
 		ssDevID, ssDevPassword = oldID, oldPass
 		ssMinInterval, ssOfflineWait = oldMin, oldWait
+	}
+}
+
+// kick delivers a wake token without blocking.
+func kick(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
 	}
 }

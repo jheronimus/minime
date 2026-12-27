@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 
 	"github.com/ebitengine/oto/v3"
 )
@@ -38,7 +39,7 @@ type Sound []Note
 // the shared Audio (48 kHz stereo).
 type SoundEffects struct {
 	audio    *platform.Audio
-	settings *platform.SettingsStore
+	settings *settings.SettingsStore
 
 	mu      sync.Mutex
 	players []*oto.Player
@@ -54,7 +55,7 @@ type SoundEffects struct {
 // NewSoundEffects pre-synthesizes all UI cues and the boot/shutdown jingles
 // once. The jingles come from the splash scenes so the chime and the
 // animation share one schedule.
-func NewSoundEffects(audio *platform.Audio, settings *platform.SettingsStore, boot, shutdown Sound) *SoundEffects {
+func NewSoundEffects(audio *platform.Audio, settings *settings.SettingsStore, boot, shutdown Sound) *SoundEffects {
 	return &SoundEffects{
 		audio:    audio,
 		settings: settings,

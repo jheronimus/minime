@@ -1,4 +1,4 @@
-package game
+package library
 
 import (
 	"bufio"
@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/hajimehoshi/ebiten/v2"
@@ -101,7 +102,7 @@ func (g Game) Save(slot int) (Save, bool) {
 
 // NewestSave returns the most recently written save, nil when the game has
 // none.
-func (g Game) NewestSave() *Save { return newestSave(g.Saves) }
+func (g Game) NewestSave() *Save { return NewestSave(g.Saves) }
 
 // RomsDir is the ROM root of the card the game lives on, whose library.json
 // holds the game-scoped core settings.
@@ -181,7 +182,7 @@ func libraryGameKey(system, title string) string {
 }
 
 // loadLibrary reads a card's library file fresh, so edits made while the card was away are never clobbered. A missing file is an empty library.
-func loadLibrary(romsDir string) (Library, error) {
+func LoadLibrary(romsDir string) (Library, error) {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
 	return loadLibraryLocked(romsDir)
@@ -215,7 +216,7 @@ func saveLibraryLocked(romsDir string, lib Library) error {
 		return fmt.Errorf("create ROM directory %s: %w", romsDir, err)
 	}
 	path := libraryPath(romsDir)
-	if err := platform.WriteFileAtomic(path, data, 0644); err != nil {
+	if err := settings.WriteFileAtomic(path, data, 0644); err != nil {
 		return fmt.Errorf("write game library %s: %w", path, err)
 	}
 	return nil
@@ -223,7 +224,7 @@ func saveLibraryLocked(romsDir string, lib Library) error {
 
 // LibraryRecord returns a game's persisted state. Missing records are pending.
 func LibraryRecord(romsDir, system, title string) Game {
-	lib, err := loadLibrary(romsDir)
+	lib, err := LoadLibrary(romsDir)
 	if err != nil {
 		return Game{System: system, Title: title, ScrapeStatus: ScrapeStatusPending}
 	}
@@ -234,7 +235,7 @@ func LibraryRecord(romsDir, system, title string) Game {
 }
 
 // libraryUpdate loads the file, applies fn to the game's record and saves it back. A no-op edit skips the write.
-func libraryUpdate(romsDir, system, title string, fn func(*Game)) error {
+func LibraryUpdate(romsDir, system, title string, fn func(*Game)) error {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
 
@@ -267,21 +268,21 @@ func libraryUpdate(romsDir, system, title string, fn func(*Game)) error {
 
 // LibrarySetVersion remembers the ROM selected for a game, relative to its system directory.
 func LibrarySetVersion(romsDir, system, title, version string) error {
-	return libraryUpdate(romsDir, system, title, func(record *Game) {
+	return LibraryUpdate(romsDir, system, title, func(record *Game) {
 		record.Version = version
 	})
 }
 
 // LibrarySetCore remembers the libretro core a game launches with.
 func LibrarySetCore(romsDir, system, title, core string) error {
-	return libraryUpdate(romsDir, system, title, func(record *Game) {
+	return LibraryUpdate(romsDir, system, title, func(record *Game) {
 		record.Core = core
 	})
 }
 
 // librarySetScrapeStatus persists the latest scraper result for a game.
 func librarySetScrapeStatus(romsDir, system, title string, status ScrapeStatus) error {
-	return libraryUpdate(romsDir, system, title, func(record *Game) {
+	return LibraryUpdate(romsDir, system, title, func(record *Game) {
 		record.ScrapeStatus = status
 	})
 }
@@ -307,7 +308,7 @@ func LibraryRemove(romsDir, system, title string) error {
 }
 
 // libraryReconcile makes the card's library contain exactly the games currently found on it, preserving per-game state and dropping versions that no longer exist. settings lets the removed-game cleanup clear the persisted last-game focus.
-func libraryReconcile(romsDir string, games []Game, settings *platform.SettingsStore) error {
+func libraryReconcile(romsDir string, games []Game, store *settings.SettingsStore) error {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
 
@@ -339,7 +340,7 @@ func libraryReconcile(romsDir string, games []Game, settings *platform.SettingsS
 	// Records left over in byKey are games deleted from the card: drop their
 	// entries and the scraped art they left behind.
 	for _, record := range byKey {
-		RemoveGameMedia(settings, romsDir, record.System, record.Title)
+		RemoveGameMedia(store, romsDir, record.System, record.Title)
 	}
 	slices.SortFunc(current, func(a, b Game) int {
 		if c := strings.Compare(a.System, b.System); c != 0 {
@@ -369,7 +370,7 @@ type GameLibrary struct {
 	scraper *Scraper
 	// settings lets reconcile clear the persisted last-game focus when its
 	// game disappears from the card.
-	settings *platform.SettingsStore
+	settings *settings.SettingsStore
 	stopCh   chan struct{}
 	wg       sync.WaitGroup
 	notify   func() // called after games or art change; the view marks itself dirty
@@ -463,7 +464,7 @@ func (l *GameLibrary) SetScraper(s *Scraper) {
 }
 
 // SetSettings attaches the settings store reconcile consults when a game's removal clears the persisted last-game focus.
-func (l *GameLibrary) SetSettings(s *platform.SettingsStore) {
+func (l *GameLibrary) SetSettings(s *settings.SettingsStore) {
 	l.mu.Lock()
 	l.settings = s
 	l.mu.Unlock()

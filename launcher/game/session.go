@@ -1,7 +1,6 @@
-// Package game runs libretro cores and owns the per-card game library. It has
-// two entry points, one for each half: NewGameSession loads a core and ROM and
-// drives them (session.go), and the Library/Game pair in library.go is the
-// on-card metadata every other screen reads from.
+// Package game runs libretro cores. NewGameSession loads a core and ROM and
+// drives them (session.go); the Game/Save records it runs and the library
+// metadata every other screen reads live in the library package.
 package game
 
 import (
@@ -20,7 +19,9 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/jheronimus/minime/launcher/library"
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -29,18 +30,18 @@ import (
 // Game carries the identity and the card: the ROM, the core, the system and the
 // saves all resolve from it, so the session re-derives none of them.
 type SessionConfig struct {
-	Game      Game // ROM and CorePath set by the launch flow
+	Game      library.Game // ROM and CorePath set by the launch flow
 	SystemDir string
 	Video     *platform.Video
 	Input     *platform.InputService
 	Audio     *platform.Audio
-	Settings  *platform.SettingsStore
+	Settings  *settings.SettingsStore
 }
 
 // GameSession coordinates execution of an active Libretro core and ROM.
 type GameSession struct {
-	game  Game   // the game being run: identity, card, saves and record
-	title string // storage key for savestates and screenshots
+	game  library.Game // the game being run: identity, card, saves and record
+	title string       // storage key for savestates and screenshots
 	core  *Core
 	video *platform.Video
 	input *platform.InputService
@@ -88,7 +89,7 @@ type GameSession struct {
 	optionHidden   map[string]bool
 	optionsChanged bool
 	coreName       string
-	settings       *platform.SettingsStore
+	settings       *settings.SettingsStore
 	// persistedOptions is the saved override snapshot for this core, captured
 	// before the core declares its options so load-time reads see user values.
 	persistedOptions map[string]string
@@ -177,12 +178,12 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 
 	game := cfg.Game
 	if game.Title == "" {
-		game.Title = ParseBaseTitle(filepath.Base(romPath))
+		game.Title = library.ParseBaseTitle(filepath.Base(romPath))
 	}
-	game.Saves = FindSavestates(game.SaveDir(), GameTitle(romPath))
+	game.Saves = library.FindSavestates(game.SaveDir(), library.GameTitle(romPath))
 	coreID := coreName(cfg.Game.CorePath)
 	s.game = game
-	s.title = GameTitle(romPath)
+	s.title = library.GameTitle(romPath)
 	s.tempDir = tempDir
 	s.coreName = coreID
 	s.settings = cfg.Settings
@@ -490,7 +491,7 @@ func (s *GameSession) Title() string {
 
 // Game returns the running game with its saves re-read from the card, so the
 // menu and the shortcuts never act on the list as it stood at launch.
-func (s *GameSession) Game() Game {
+func (s *GameSession) Game() library.Game {
 	game := s.game
 	game.Saves = s.Slots()
 	return game
@@ -668,13 +669,13 @@ const (
 )
 
 // persistedCoreOptions merges the overrides that apply when this game's core declares its options: per-core settings first, then this game's overrides on top. The game identity is the clean title, so every version resolves to the same record.
-func persistedCoreOptions(settings *platform.SettingsStore, romsDir, system, title, coreID string) map[string]string {
+func persistedCoreOptions(settings *settings.SettingsStore, romsDir, system, title, coreID string) map[string]string {
 	merged := make(map[string]string)
 	if settings != nil {
 		maps.Copy(merged, settings.Snapshot().CoreOptions[coreID])
 	}
 	if romsDir != "" && title != "" {
-		if lib, err := loadLibrary(romsDir); err == nil {
+		if lib, err := library.LoadLibrary(romsDir); err == nil {
 			if record, ok := lib.Game(system, title); ok {
 				maps.Copy(merged, record.CoreOptions[coreID])
 			}
@@ -721,7 +722,7 @@ func (s *GameSession) persistGameOptions(values map[string]string) error {
 	if s.game.Root == "" || s.game.Title == "" {
 		return errors.New("no game library to store settings in")
 	}
-	return libraryUpdate(s.game.RomsDir(), s.game.System, s.game.Title, func(record *Game) {
+	return library.LibraryUpdate(s.game.RomsDir(), s.game.System, s.game.Title, func(record *library.Game) {
 		if record.CoreOptions == nil {
 			record.CoreOptions = make(map[string]map[string]string)
 		}
@@ -737,7 +738,7 @@ func (s *GameSession) persistGameOptions(values map[string]string) error {
 // persistCoreOptions stores overrides in settings.json and removes the same keys from this game's record, so an earlier game-only choice cannot shadow the new always-on value.
 func (s *GameSession) persistCoreOptions(values map[string]string) error {
 	if s.settings != nil {
-		if err := s.settings.Update(func(cfg *platform.Settings) {
+		if err := s.settings.Update(func(cfg *settings.Settings) {
 			if cfg.CoreOptions == nil {
 				cfg.CoreOptions = make(map[string]map[string]string)
 			}
@@ -754,7 +755,7 @@ func (s *GameSession) persistCoreOptions(values map[string]string) error {
 	if s.game.Root == "" || s.game.Title == "" {
 		return nil
 	}
-	return libraryUpdate(s.game.RomsDir(), s.game.System, s.game.Title, func(record *Game) {
+	return library.LibraryUpdate(s.game.RomsDir(), s.game.System, s.game.Title, func(record *library.Game) {
 		options := record.CoreOptions[s.coreName]
 		if options == nil {
 			return
@@ -905,11 +906,6 @@ func (s *GameSession) SaveOnQuit() error {
 	s.Pause()
 	_, err := s.SaveState()
 	return err
-}
-
-// gameTitle derives the display and savestate-storage title from a ROM path.
-func GameTitle(romPath string) string {
-	return strings.TrimSuffix(filepath.Base(romPath), filepath.Ext(romPath))
 }
 
 // tempROMDirPrefix names the ROM extraction directories. The owner's pid is part

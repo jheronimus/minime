@@ -1,4 +1,4 @@
-package game
+package library
 
 import (
 	"encoding/json"
@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 func TestLibraryReconcilePreservesStatePerCard(t *testing.T) {
@@ -117,27 +117,27 @@ func TestLibraryReconcileCleansRemovedGameMedia(t *testing.T) {
 func TestLibraryReconcileClearsLastGame(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "roms")
 	cardRoot := filepath.Dir(root)
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	_ = settings.Update(func(s *platform.Settings) {
-		s.LastGame = &platform.LastGame{Root: cardRoot, System: "gb", Title: "Zelda"}
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	_ = store.Update(func(s *settings.Settings) {
+		s.LastGame = &settings.LastGame{Root: cardRoot, System: "gb", Title: "Zelda"}
 	})
 
 	zelda := Game{Root: cardRoot, System: "gb", Title: "Zelda"}
 	metroid := Game{Root: cardRoot, System: "gb", Title: "Metroid"}
-	if err := libraryReconcile(root, []Game{zelda, metroid}, settings); err != nil {
+	if err := libraryReconcile(root, []Game{zelda, metroid}, store); err != nil {
 		t.Fatalf("initial reconcile: %v", err)
 	}
 	// Removing a different game keeps the focus.
-	if err := libraryReconcile(root, []Game{zelda}, settings); err != nil {
+	if err := libraryReconcile(root, []Game{zelda}, store); err != nil {
 		t.Fatalf("reconcile without Metroid: %v", err)
 	}
-	if settings.Snapshot().LastGame == nil {
+	if store.Snapshot().LastGame == nil {
 		t.Fatal("last game cleared while its game remained")
 	}
-	if err := libraryReconcile(root, nil, settings); err != nil {
+	if err := libraryReconcile(root, nil, store); err != nil {
 		t.Fatalf("reconcile without Zelda: %v", err)
 	}
-	if got := settings.Snapshot().LastGame; got != nil {
+	if got := store.Snapshot().LastGame; got != nil {
 		t.Fatalf("last game = %+v, want nil", got)
 	}
 }
@@ -196,7 +196,7 @@ func TestLibraryCoreOptionsPersistAcrossReconcile(t *testing.T) {
 	if err := libraryReconcile(root, []Game{game}, nil); err != nil {
 		t.Fatalf("initial reconcile: %v", err)
 	}
-	if err := libraryUpdate(root, "gba", "Metroid Fusion", func(record *Game) {
+	if err := LibraryUpdate(root, "gba", "Metroid Fusion", func(record *Game) {
 		record.CoreOptions = map[string]map[string]string{"mgba": {"color": "auto", "region": "pal"}}
 	}); err != nil {
 		t.Fatalf("set options: %v", err)
@@ -229,12 +229,12 @@ func TestLibraryCoreOptionsPersistAcrossReconcile(t *testing.T) {
 // TestLibraryUpdateSavesInPlaceMapEdits pins the deep copy in libraryUpdate: promotion deletes keys from the nested map rather than replacing it.
 func TestLibraryUpdateSavesInPlaceMapEdits(t *testing.T) {
 	root := t.TempDir()
-	if err := libraryUpdate(root, "gba", "Game", func(record *Game) {
+	if err := LibraryUpdate(root, "gba", "Game", func(record *Game) {
 		record.CoreOptions = map[string]map[string]string{"mgba": {"color": "auto", "region": "pal"}}
 	}); err != nil {
 		t.Fatalf("seed options: %v", err)
 	}
-	if err := libraryUpdate(root, "gba", "Game", func(record *Game) {
+	if err := LibraryUpdate(root, "gba", "Game", func(record *Game) {
 		delete(record.CoreOptions["mgba"], "color")
 	}); err != nil {
 		t.Fatalf("promote: %v", err)
@@ -251,7 +251,7 @@ func TestLibraryUpdateSavesInPlaceMapEdits(t *testing.T) {
 
 func TestLibraryRemoveDropsCoreOptions(t *testing.T) {
 	root := t.TempDir()
-	if err := libraryUpdate(root, "gba", "Game", func(record *Game) {
+	if err := LibraryUpdate(root, "gba", "Game", func(record *Game) {
 		record.CoreOptions = map[string]map[string]string{"mgba": {"color": "auto"}}
 	}); err != nil {
 		t.Fatalf("set options: %v", err)

@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/game"
+	"github.com/jheronimus/minime/launcher/library"
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -171,7 +173,7 @@ type Menu struct {
 
 	// The running game drives the savestate strip through its Saves list,
 	// refreshed on open and after each edit. ssSlot is the previewed slot.
-	ssGame game.Game
+	ssGame library.Game
 	ssImgs map[int]*ebiten.Image
 	ssSlot int
 
@@ -180,8 +182,8 @@ type Menu struct {
 	ssCompact bool
 
 	// settings and scraper back the ScreenScraper account page; nil until bound.
-	settings *platform.SettingsStore
-	scraper  *game.Scraper
+	settings *settings.SettingsStore
+	scraper  *library.Scraper
 	sfx      *SoundEffects
 
 	open   bool
@@ -228,10 +230,10 @@ type runBackend interface {
 	EffectOptions() []game.CoreOption
 	SetEffect(key, value string)
 	// Game is the running game, its Saves refreshed from the card.
-	Game() game.Game
+	Game() library.Game
 	SaveStateSlot(slot int) error
 	ActiveStateSlot() int
-	Slots() []game.Save
+	Slots() []library.Save
 	LoadState(slot int) error
 	DeleteState(slot int) error
 	// CompactSlots renumbers the existing slots to fill the gaps left by
@@ -260,10 +262,10 @@ func (nopRun) Options() []game.CoreOption                                 { retu
 func (nopRun) ApplyOptions(map[string]string, game.CoreOptionScope) error { return nil }
 func (nopRun) EffectOptions() []game.CoreOption                           { return nil }
 func (nopRun) SetEffect(string, string)                                   {}
-func (nopRun) Game() game.Game                                            { return game.Game{} }
+func (nopRun) Game() library.Game                                         { return library.Game{} }
 func (nopRun) SaveStateSlot(int) error                                    { return errNoGameBackend }
 func (nopRun) ActiveStateSlot() int                                       { return 0 }
-func (nopRun) Slots() []game.Save                                         { return nil }
+func (nopRun) Slots() []library.Save                                      { return nil }
 func (nopRun) LoadState(int) error                                        { return errNoGameBackend }
 func (nopRun) DeleteState(int) error                                      { return errNoGameBackend }
 func (nopRun) CompactSlots() error                                        { return nil }
@@ -272,7 +274,7 @@ func (nopRun) CurrentDisk() int                                           { retu
 func (nopRun) SwapDisk(int) error                                         { return errNoGameBackend }
 
 // NewMenu constructs the unified menu controller.
-func NewMenu(input *platform.InputService, wifi platform.WiFiBackend, bt platform.BluetoothBackend, settings *platform.SettingsStore, scraper *game.Scraper, sounds *SoundEffects, newUpdater func(onMain func(fn func()), setStatus func(string), setBusy func(bool)) Updater) *Menu {
+func NewMenu(input *platform.InputService, wifi platform.WiFiBackend, bt platform.BluetoothBackend, settings *settings.SettingsStore, scraper *library.Scraper, sounds *SoundEffects, newUpdater func(onMain func(fn func()), setStatus func(string), setBusy func(bool)) Updater) *Menu {
 	titles := make([]string, pageCount)
 	for i := range menus {
 		titles[i] = menus[i].title
@@ -377,7 +379,7 @@ func (m *Menu) backToParent() {
 }
 
 // persistSetting saves one settings mutation; the radio backends apply the power toggle themselves.
-func (m *Menu) persistSetting(update func(*platform.Settings)) {
+func (m *Menu) persistSetting(update func(*settings.Settings)) {
 	if m.settings == nil {
 		return
 	}
@@ -557,7 +559,7 @@ func (m *Menu) wifiPageItems() []row {
 		target := !st.Powered
 		m.wifiScan.Reset()
 		m.wifiScan.Kick()
-		m.persistSetting(func(cfg *platform.Settings) { cfg.WiFiEnabled = new(target) })
+		m.persistSetting(func(cfg *settings.Settings) { cfg.WiFiEnabled = new(target) })
 		m.wifi.SetPoweredAsync(target)
 	}
 	items := []row{powerToggleItem("Wi-Fi", st.Powered, st.Scanning, toggle)}
@@ -652,7 +654,7 @@ func (m *Menu) btPageItems() []row {
 	st := m.bt.State()
 	toggle := func() {
 		target := !st.Powered
-		m.persistSetting(func(cfg *platform.Settings) { cfg.BluetoothEnabled = new(target) })
+		m.persistSetting(func(cfg *settings.Settings) { cfg.BluetoothEnabled = new(target) })
 		m.bt.SetPoweredAsync(target)
 	}
 	items := []row{powerToggleItem("Bluetooth", st.Powered, st.Discovering, toggle)}
@@ -742,7 +744,7 @@ func (m *Menu) slotPositions(save bool) []int {
 		after = s.Slot
 	}
 	if save {
-		positions = append(positions, game.NextEmptySlot(saves, after))
+		positions = append(positions, library.NextEmptySlot(saves, after))
 	}
 	return positions
 }
@@ -907,7 +909,7 @@ func (m *Menu) deleteState(slot int) {
 		m.ssCompact = true
 	}
 	m.refreshSavestates()
-	m.ssSlot = game.PreviousSlot(m.ssGame.Saves, slot)
+	m.ssSlot = library.PreviousSlot(m.ssGame.Saves, slot)
 }
 
 // refreshSavestates re-snapshots the slots and clears cached thumbnails.
@@ -934,7 +936,7 @@ func (m *Menu) stateThumb(slot int) *ebiten.Image {
 		return img
 	}
 	var img *ebiten.Image
-	if src, err := game.DecodeImageFile(save.Thumbnail); err == nil {
+	if src, err := library.DecodeImageFile(save.Thumbnail); err == nil {
 		img = ebiten.NewImageFromImage(src)
 	}
 	m.ssImgs[slot] = img
@@ -960,7 +962,7 @@ func (m *Menu) drawSlotPreview(dst *ebiten.Image, content image.Rectangle, save 
 
 	caption := fmt.Sprintf("Slot %d · Empty", m.ssSlot+1)
 	if info, exists := m.ssGame.Save(m.ssSlot); exists {
-		caption = fmt.Sprintf("Slot %d · %s ago", m.ssSlot+1, platform.DescribeAge(time.Since(info.ModTime)))
+		caption = fmt.Sprintf("Slot %d · %s ago", m.ssSlot+1, settings.DescribeAge(time.Since(info.ModTime)))
 	}
 	// A slot with no thumbnail still occupies the card's box, so the preview
 	// keeps its geometry and the caption reads as the title.
@@ -1007,7 +1009,7 @@ func (m *Menu) toggleInterfaceSounds() {
 		return
 	}
 	next := !m.settings.Snapshot().SoundsEnabled()
-	_ = m.settings.Update(func(cfg *platform.Settings) { cfg.InterfaceSounds = &next })
+	_ = m.settings.Update(func(cfg *settings.Settings) { cfg.InterfaceSounds = &next })
 	m.sfx.PlayNav()
 }
 
@@ -1026,7 +1028,7 @@ func (m *Menu) interfaceItems() []row {
 // clockText formats t for the status tray and the Time page: the stored UTC
 // offset shifts the clock the user reads, and the format picks 12- or
 // 24-hour time.
-func clockText(cfg platform.ClockConfig, t time.Time) string {
+func clockText(cfg settings.ClockConfig, t time.Time) string {
 	t = t.UTC().Add(time.Duration(cfg.Zone) * time.Hour)
 	if cfg.TwelveHour() {
 		return t.Format("3:04 PM")
@@ -1035,15 +1037,15 @@ func clockText(cfg platform.ClockConfig, t time.Time) string {
 }
 
 // setClock persists one Time page preference.
-func (m *Menu) setClock(change func(*platform.ClockConfig)) {
-	m.persistSetting(func(cfg *platform.Settings) { change(&cfg.Clock) })
+func (m *Menu) setClock(change func(*settings.ClockConfig)) {
+	m.persistSetting(func(cfg *settings.Settings) { change(&cfg.Clock) })
 	m.sfx.PlayNav()
 }
 
 // timeItems builds the Time page rows: the tray clock's visibility, its
 // format and the UTC offset it applies.
 func (m *Menu) timeItems() []row {
-	clock := platform.ClockConfig{}
+	clock := settings.ClockConfig{}
 	if m.settings != nil {
 		clock = m.settings.Snapshot().Clock
 	}
@@ -1053,18 +1055,18 @@ func (m *Menu) timeItems() []row {
 	}
 	flipShow := func() {
 		next := !clock.ShowTime()
-		m.setClock(func(c *platform.ClockConfig) { c.Show = new(next) })
+		m.setClock(func(c *settings.ClockConfig) { c.Show = new(next) })
 	}
 	flipFormat := func() {
 		next := !clock.TwelveHour()
-		m.setClock(func(c *platform.ClockConfig) { c.Hour12 = new(next) })
+		m.setClock(func(c *settings.ClockConfig) { c.Hour12 = new(next) })
 	}
 	stepZone := func(dir int) {
 		zone := clock.Zone + dir
 		if zone < -12 || zone > 14 {
 			return
 		}
-		m.setClock(func(c *platform.ClockConfig) { c.Zone = zone })
+		m.setClock(func(c *settings.ClockConfig) { c.Zone = zone })
 	}
 	zoneLabel := "UTC"
 	if clock.Zone != 0 {
@@ -1080,17 +1082,17 @@ func (m *Menu) timeItems() []row {
 // --- Power page ---
 
 // powerConfig returns the stored Power page settings, defaults included.
-func (m *Menu) powerConfig() platform.PowerConfig {
+func (m *Menu) powerConfig() settings.PowerConfig {
 	if m.settings == nil {
-		return platform.PowerConfig{}
+		return settings.PowerConfig{}
 	}
 	return m.settings.Snapshot().Power
 }
 
 // powerToggle builds an on/off row for one Power flag.
-func (m *Menu) powerToggle(name string, on bool, set func(*platform.PowerConfig, *bool)) row {
+func (m *Menu) powerToggle(name string, on bool, set func(*settings.PowerConfig, *bool)) row {
 	return toggleRow(name, on, func() {
-		m.persistSetting(func(cfg *platform.Settings) { set(&cfg.Power, new(!on)) })
+		m.persistSetting(func(cfg *settings.Settings) { set(&cfg.Power, new(!on)) })
 		m.sfx.PlayNav()
 	})
 }
@@ -1101,15 +1103,15 @@ func (m *Menu) powerToggle(name string, on bool, set func(*platform.PowerConfig,
 func (m *Menu) powerItems() []row {
 	power := m.powerConfig()
 	rows := []row{m.powerToggle("Power saving", power.SavesPower(),
-		func(c *platform.PowerConfig, v *bool) { c.PowerSaving = v })}
+		func(c *settings.PowerConfig, v *bool) { c.PowerSaving = v })}
 	if !power.SavesPower() {
 		return rows
 	}
 	return append(rows,
 		m.powerToggle("Ignore on HDMI", power.IgnoreOnHDMI(),
-			func(c *platform.PowerConfig, v *bool) { c.IgnoreHDMI = v }),
+			func(c *settings.PowerConfig, v *bool) { c.IgnoreHDMI = v }),
 		m.powerToggle("Strict mode", power.Strict(),
-			func(c *platform.PowerConfig, v *bool) { c.StrictMode = v }),
+			func(c *settings.PowerConfig, v *bool) { c.StrictMode = v }),
 	)
 }
 
@@ -1190,10 +1192,10 @@ func (m *Menu) screenScraperItems() []row {
 func (m *Menu) askScraperCredential(password bool) {
 	st := m.settings.Snapshot()
 	field, stored := "Login", st.ScreenscraperUser
-	set := func(cfg *platform.Settings, v string) { cfg.ScreenscraperUser = stringPtr(v) }
+	set := func(cfg *settings.Settings, v string) { cfg.ScreenscraperUser = stringPtr(v) }
 	if password {
 		field, stored = "Password", st.ScreenscraperPassword
-		set = func(cfg *platform.Settings, v string) { cfg.ScreenscraperPassword = stringPtr(v) }
+		set = func(cfg *settings.Settings, v string) { cfg.ScreenscraperPassword = stringPtr(v) }
 	}
 	// The keyboard has no masked-field prefill, so it says in words whether a
 	// value is stored instead of reproducing it.
@@ -1206,7 +1208,7 @@ func (m *Menu) askScraperCredential(password bool) {
 		hint:    field + " is " + state + " · type to replace it",
 		masked:  password,
 		submit: func(v string) {
-			if err := m.settings.Update(func(cfg *platform.Settings) { set(cfg, v) }); err != nil {
+			if err := m.settings.Update(func(cfg *settings.Settings) { set(cfg, v) }); err != nil {
 				m.setStatus("Save failed: " + err.Error())
 				return
 			}
@@ -1511,7 +1513,7 @@ func (m *Menu) Draw(dst *ebiten.Image) {
 			l.footer = m.optionHelp(l)
 		case m.page == int(pageScreenScraper):
 			l.footer = TextBlock{Text: "Game art is scraped automatically while online."}
-			if m.scraper == nil || !game.ScraperSupported() {
+			if m.scraper == nil || !library.ScraperSupported() {
 				l.footer = TextBlock{Text: "Unavailable in this build: no developer credentials."}
 			}
 		case m.page == int(pagePower):

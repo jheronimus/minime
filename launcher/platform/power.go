@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 // BatteryState reports current battery capacity and charging status.
@@ -23,7 +25,7 @@ type BatteryState struct {
 // when, the app owns how. Every field is optional; a nil hook is skipped.
 type PowerDeps struct {
 	// Settings persists brightness changes and restores the saved level.
-	Settings *SettingsStore
+	Settings *settings.SettingsStore
 	// HDMIActive reports that the TV, not the panel, is the display.
 	HDMIActive func() bool
 	// OnMain runs fn on the launcher's main goroutine.
@@ -99,17 +101,13 @@ func NewPower(deps PowerDeps) *Power {
 		stopCh:        make(chan struct{}),
 	}
 
-	// Probe before restoring: the backlight's own level and maximum are what
-	// the saved level has to be clamped against, and probing after the restore
+	// Probe before the caller restores the saved brightness through
+	// settings.Restore: the backlight's own level and maximum are what the
+	// saved level has to be clamped against, and probing after the restore
 	// would overwrite it with whatever the kernel happens to report.
 	p.battery.Percent = -1
 	p.probeBacklight()
 	p.probeBattery()
-	if deps.Settings != nil {
-		if b := deps.Settings.Snapshot().Brightness; b != nil {
-			_ = p.SetBrightness(*b)
-		}
-	}
 
 	go p.loop()
 	return p
@@ -163,7 +161,7 @@ func (p *Power) SetBrightness(val int) error {
 
 	if p.deps.Settings != nil {
 		v := val
-		_ = p.deps.Settings.Update(func(s *Settings) {
+		_ = p.deps.Settings.Update(func(s *settings.Settings) {
 			s.Brightness = new(v)
 		})
 	}

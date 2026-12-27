@@ -8,13 +8,14 @@ import (
 
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/platform/platformtest"
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 // newSettingsMenu builds a launcher menu backed by a real settings store.
-func newSettingsMenu(t *testing.T) (*Menu, *platform.SettingsStore) {
+func newSettingsMenu(t *testing.T) (*Menu, *settings.SettingsStore) {
 	t.Helper()
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	return NewMenu(nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), settings, nil, nil, nil), settings
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	return NewMenu(nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), store, nil, nil, nil), store
 }
 
 func TestMenuTitleIsSettings(t *testing.T) {
@@ -85,13 +86,13 @@ func TestClockText(t *testing.T) {
 	twelve := true
 	cases := []struct {
 		name string
-		cfg  platform.ClockConfig
+		cfg  settings.ClockConfig
 		want string
 	}{
-		{"24h utc", platform.ClockConfig{}, "21:05"},
-		{"12h utc", platform.ClockConfig{Hour12: &twelve}, "9:05 PM"},
-		{"12h east", platform.ClockConfig{Hour12: &twelve, Zone: 3}, "12:05 AM"},
-		{"24h west", platform.ClockConfig{Zone: -5}, "16:05"},
+		{"24h utc", settings.ClockConfig{}, "21:05"},
+		{"12h utc", settings.ClockConfig{Hour12: &twelve}, "9:05 PM"},
+		{"12h east", settings.ClockConfig{Hour12: &twelve, Zone: 3}, "12:05 AM"},
+		{"24h west", settings.ClockConfig{Zone: -5}, "16:05"},
 	}
 	for _, c := range cases {
 		if got := clockText(c.cfg, utc); got != c.want {

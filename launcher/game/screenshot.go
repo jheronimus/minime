@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/jheronimus/minime/launcher/library"
 )
 
 // Screenshots live in a screenshots/ directory at the card root. System screenshots (launcher and menus) go to the boot card's directory only; game screenshots go under screenshots/<rom title>/ on the card the game came from. The archive form is systemN.png, numbered independently per directory.
@@ -72,7 +74,7 @@ func (s *GameSession) Screenshot() (string, error) {
 	if frame.RGBA == nil {
 		return "", errors.New("no frame to capture")
 	}
-	dir := filepath.Join(ScreenshotRoot(filepath.Dir(s.game.SaveDir())), GameTitle(s.title))
+	dir := filepath.Join(ScreenshotRoot(filepath.Dir(s.game.SaveDir())), library.GameTitle(s.title))
 	path, err := NextScreenshotPath(dir)
 	if err != nil {
 		return "", err

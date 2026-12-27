@@ -10,6 +10,7 @@ import (
 	"github.com/jheronimus/minime/launcher/platform/platformtest"
 
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/jheronimus/minime/launcher/library"
 )
 
 // TestChromeDrivesPresentOnChange pins the rule that replaced the domains'
@@ -59,7 +60,7 @@ func TestMenuDrawsEveryPage(t *testing.T) {
 				Choices: []game.CoreOptionChoice{{Value: "auto", Label: "Auto"}, {Value: "pal", Label: "PAL"}}},
 		},
 		effects: game.NewScreen(nil, "gba", 640, 480, true),
-		slots:   []game.Save{{Slot: 0}},
+		slots:   []library.Save{{Slot: 0}},
 		discs:   2,
 	}
 	m := NewMenu(nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), nil, nil, nil, nil)
@@ -91,7 +92,7 @@ func TestMenuDrawsEveryPage(t *testing.T) {
 	list := NewGameList(GameListConfig{Root: t.TempDir()})
 	defer func() { _ = list.Close() }()
 	list.Draw(dst, true)
-	list.games = []game.Game{{Title: "Sonic", System: "gba"}}
+	list.games = []library.Game{{Title: "Sonic", System: "gba"}}
 	if !list.Draw(dst, true) {
 		t.Fatal("a populated list must paint")
 	}

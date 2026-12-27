@@ -13,14 +13,12 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
+	"github.com/jheronimus/minime/launcher/library"
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 
 	"github.com/pierrec/lz4/v4"
 	xdraw "golang.org/x/image/draw"
@@ -546,158 +544,6 @@ const (
 // Savestate files are a fixed 16-byte header followed by one LZ4 block:
 // magic "MNST", version byte, 3 reserved bytes, LE u32 raw size, 4 reserved.
 
-// gameSaveDir is the folder holding one game's savestates. Keeping them apart rather than side by side in saves/ keeps games (and different versions of one game) from ever picking up each other's states.
-func gameSaveDir(saveDir, title string) string {
-	return filepath.Join(saveDir, title)
-}
-
-func stateFilePath(saveDir, title string, slot int) string {
-	return filepath.Join(gameSaveDir(saveDir, title), fmt.Sprintf("st%d", slot))
-}
-
-func thumbnailPath(saveDir, title string, slot int) string {
-	return filepath.Join(gameSaveDir(saveDir, title), fmt.Sprintf("st%d.png", slot))
-}
-
-func allDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-// FindSavestates scans the game's save folder for its savestates, lowest slot
-// first. Only occupied slots are returned, so a save's position carries no
-// meaning and a hole left by a delete is a gap in the list. Files are matched
-// by their exact "st<N>" name rather than globbed: titles routinely contain
-// glob metacharacters, and a half-written "st2.tmp" must not count.
-func FindSavestates(saveDir, title string) []Save {
-	entries, err := os.ReadDir(gameSaveDir(saveDir, title))
-	if err != nil {
-		return nil
-	}
-	type found struct {
-		thumb   bool
-		modTime time.Time
-	}
-	bySlot := make(map[int]found)
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		isThumb := strings.HasSuffix(name, ".png")
-		num := strings.TrimSuffix(name, ".png")
-		if !strings.HasPrefix(num, "st") {
-			continue
-		}
-		num = num[len("st"):]
-		if !allDigits(num) {
-			continue
-		}
-		slot, err := strconv.Atoi(num)
-		if err != nil {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		entry := bySlot[slot]
-		if isThumb {
-			entry.thumb = true
-		} else {
-			entry.modTime = info.ModTime()
-		}
-		bySlot[slot] = entry
-	}
-	saves := make([]Save, 0, len(bySlot))
-	for slot, entry := range bySlot {
-		save := Save{Slot: slot, ModTime: entry.modTime}
-		if entry.thumb {
-			save.Thumbnail = thumbnailPath(saveDir, title, slot)
-		}
-		saves = append(saves, save)
-	}
-	slices.SortFunc(saves, func(a, b Save) int { return a.Slot - b.Slot })
-	return saves
-}
-
-// NextEmptySlot returns the first slot after the given one that no save
-// occupies, extending the unlimited slot list by one when the tail is full.
-// 'after' may be -1 for "before the first slot".
-func NextEmptySlot(saves []Save, after int) int {
-	next := max(after+1, 0)
-	for _, save := range saves {
-		if save.Slot == next {
-			next++
-		}
-	}
-	return next
-}
-
-// PreviousSlot picks the slot to show after deleting one: the nearest lower
-// slot still present, else the newest survivor, or -1 when none are left.
-func PreviousSlot(saves []Save, deleted int) int {
-	prev := -1
-	for _, save := range saves {
-		if save.Slot < deleted && save.Slot > prev {
-			prev = save.Slot
-		}
-	}
-	if prev >= 0 {
-		return prev
-	}
-	var newest *Save
-	for i := range saves {
-		if newest == nil || saves[i].ModTime.After(newest.ModTime) {
-			newest = &saves[i]
-		}
-	}
-	if newest == nil {
-		return -1
-	}
-	return newest.Slot
-}
-
-// savestateThumbnailCandidates lists available game-version thumbnails, newest first, so cards can fall back past black or unreadable captures.
-func savestateThumbnailCandidates(g Game) []string {
-	type candidate struct {
-		path    string
-		modTime time.Time
-	}
-	var candidates []candidate
-	seen := make(map[string]bool)
-	for _, version := range g.Versions {
-		if version.Path == "" {
-			continue
-		}
-		for _, save := range FindSavestates(g.SaveDir(), GameTitle(version.Path)) {
-			if save.Thumbnail == "" || seen[save.Thumbnail] {
-				continue
-			}
-			seen[save.Thumbnail] = true
-			candidates = append(candidates, candidate{path: save.Thumbnail, modTime: save.ModTime})
-		}
-	}
-	slices.SortFunc(candidates, func(a, b candidate) int {
-		if c := b.modTime.Compare(a.modTime); c != 0 {
-			return c
-		}
-		return strings.Compare(a.path, b.path)
-	})
-	paths := make([]string, len(candidates))
-	for i, candidate := range candidates {
-		paths[i] = candidate.path
-	}
-	return paths
-}
-
 // writeStateFile stores a serialized core state compressed behind the header, written to a temp file and renamed for crash-safe commits.
 func writeStateFile(path string, raw []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -713,7 +559,7 @@ func writeStateFile(path string, raw []byte) error {
 	payload[4] = stateVersion
 	binary.LittleEndian.PutUint32(payload[8:12], uint32(len(raw)))
 
-	if err := platform.WriteFileAtomic(path, payload[:stateHeaderSize+n], 0644); err != nil {
+	if err := settings.WriteFileAtomic(path, payload[:stateHeaderSize+n], 0644); err != nil {
 		return fmt.Errorf("write state %s: %w", path, err)
 	}
 	return nil
@@ -779,7 +625,7 @@ func writeThumbnail(path string, f Frame) error {
 	if err := png.Encode(&buf, img); err != nil {
 		return fmt.Errorf("encode thumbnail: %w", err)
 	}
-	if err := platform.WriteFileAtomic(path, buf.Bytes(), 0644); err != nil {
+	if err := settings.WriteFileAtomic(path, buf.Bytes(), 0644); err != nil {
 		return fmt.Errorf("write thumbnail %s: %w", path, err)
 	}
 	return nil
@@ -861,10 +707,10 @@ func NewFrameController(cfg FrameConfig) *FrameController {
 	// states instead of overwriting one that already exists.
 	saves := fc.Slots()
 	after := -1
-	if newest := newestSave(saves); newest != nil {
+	if newest := library.NewestSave(saves); newest != nil {
 		after = newest.Slot
 	}
-	fc.activeSlot = NextEmptySlot(saves, after)
+	fc.activeSlot = library.NextEmptySlot(saves, after)
 	return fc
 }
 
@@ -1064,7 +910,7 @@ func (fc *FrameController) ActiveStateSlot() int {
 	// move it to the first free slot so a save never overwrites a state.
 	for _, s := range saves {
 		if s.Slot == fc.activeSlot {
-			return NextEmptySlot(saves, fc.activeSlot)
+			return library.NextEmptySlot(saves, fc.activeSlot)
 		}
 	}
 	return fc.activeSlot
@@ -1075,7 +921,7 @@ func (fc *FrameController) SetActiveStateSlot(slot int) { fc.activeSlot = slot }
 
 // NewestStateSlot returns the most recently written existing slot, or -1 when the game has no savestates. platform.Shortcut load restores it.
 func (fc *FrameController) NewestStateSlot() int {
-	if newest := newestSave(fc.Slots()); newest != nil {
+	if newest := library.NewestSave(fc.Slots()); newest != nil {
 		return newest.Slot
 	}
 	return -1
@@ -1093,23 +939,23 @@ func (fc *FrameController) SaveStateSlot(slot int) error {
 	if err := fc.core.SerializeInto(raw); err != nil {
 		return fmt.Errorf("serialize state: %w", err)
 	}
-	if err := writeStateFile(stateFilePath(fc.saveDir, fc.title, slot), raw); err != nil {
+	if err := writeStateFile(library.StatePath(fc.saveDir, fc.title, slot), raw); err != nil {
 		return err
 	}
 	if fc.snapshot != nil {
-		if err := writeThumbnail(thumbnailPath(fc.saveDir, fc.title, slot), fc.snapshot()); err != nil {
+		if err := writeThumbnail(library.ThumbnailPath(fc.saveDir, fc.title, slot), fc.snapshot()); err != nil {
 			return fmt.Errorf("capture thumbnail: %w", err)
 		}
 	}
 	// Whatever slot was written becomes the last used one, so the next save
 	// goes into the first empty slot after it.
-	fc.activeSlot = NextEmptySlot(fc.Slots(), slot)
+	fc.activeSlot = library.NextEmptySlot(fc.Slots(), slot)
 	return nil
 }
 
 // LoadState restores a slot into the core and resets the rewind buffer.
 func (fc *FrameController) LoadState(slot int) error {
-	raw, err := readStateFile(stateFilePath(fc.saveDir, fc.title, slot))
+	raw, err := readStateFile(library.StatePath(fc.saveDir, fc.title, slot))
 	if err != nil {
 		return err
 	}
@@ -1144,8 +990,8 @@ func (fc *FrameController) LoadState(slot int) error {
 // DeleteState removes a slot's state and thumbnail.
 func (fc *FrameController) DeleteState(slot int) error {
 	for _, path := range []string{
-		stateFilePath(fc.saveDir, fc.title, slot),
-		thumbnailPath(fc.saveDir, fc.title, slot),
+		library.StatePath(fc.saveDir, fc.title, slot),
+		library.ThumbnailPath(fc.saveDir, fc.title, slot),
 	} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("delete %s: %w", path, err)
@@ -1153,7 +999,7 @@ func (fc *FrameController) DeleteState(slot int) error {
 	}
 	// Drop the game's folder once its last state is gone; Remove refuses a
 	// folder that still holds a battery save or another slot.
-	_ = os.Remove(gameSaveDir(fc.saveDir, fc.title))
+	_ = os.Remove(library.GameSaveDir(fc.saveDir, fc.title))
 	return nil
 }
 
@@ -1163,7 +1009,7 @@ func (fc *FrameController) DeleteState(slot int) error {
 // state stays visible while the menu is open.
 func (fc *FrameController) CompactSlots() error {
 	next := 0
-	for _, save := range FindSavestates(fc.saveDir, fc.title) {
+	for _, save := range library.FindSavestates(fc.saveDir, fc.title) {
 		if save.Slot != next {
 			if err := moveSavestate(fc.saveDir, fc.title, save.Slot, next); err != nil {
 				return err
@@ -1179,8 +1025,8 @@ func (fc *FrameController) CompactSlots() error {
 // moveSavestate renames a slot's state and thumbnail files to another slot.
 func moveSavestate(saveDir, title string, from, to int) error {
 	pairs := [][2]string{
-		{stateFilePath(saveDir, title, from), stateFilePath(saveDir, title, to)},
-		{thumbnailPath(saveDir, title, from), thumbnailPath(saveDir, title, to)},
+		{library.StatePath(saveDir, title, from), library.StatePath(saveDir, title, to)},
+		{library.ThumbnailPath(saveDir, title, from), library.ThumbnailPath(saveDir, title, to)},
 	}
 	for _, p := range pairs {
 		if _, err := os.Stat(p[0]); err != nil {
@@ -1197,17 +1043,6 @@ func moveSavestate(saveDir, title string, from, to int) error {
 }
 
 // Slots reports the savestates of the running game.
-func (fc *FrameController) Slots() []Save {
-	return FindSavestates(fc.saveDir, fc.title)
-}
-
-// newestSave returns the most recently written save, nil when there are none.
-func newestSave(saves []Save) *Save {
-	var newest *Save
-	for i := range saves {
-		if newest == nil || saves[i].ModTime.After(newest.ModTime) {
-			newest = &saves[i]
-		}
-	}
-	return newest
+func (fc *FrameController) Slots() []library.Save {
+	return library.FindSavestates(fc.saveDir, fc.title)
 }

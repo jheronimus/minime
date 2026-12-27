@@ -15,6 +15,7 @@ import (
 	"github.com/ebitengine/oto/v3"
 	"github.com/jfreymuth/pulse"
 	"github.com/jfreymuth/pulse/proto"
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 const (
@@ -150,7 +151,7 @@ type Audio struct {
 	mu           sync.RWMutex
 	volumeLevel  int
 	mixerControl string
-	settings     *SettingsStore
+	settings     *settings.SettingsStore
 	stopCh       chan struct{}
 	closeOnce    sync.Once
 	volCh        chan int
@@ -191,7 +192,7 @@ type Audio struct {
 }
 
 // NewAudio initializes the audio output device, the mixer and the persisted volume level. The launcher may start before PipeWire, so callers retry when this fails instead of failing the whole boot.
-func NewAudio(settings *SettingsStore, notify func(Notice)) (*Audio, error) {
+func NewAudio(settings *settings.SettingsStore, notify func(Notice)) (*Audio, error) {
 	a := &Audio{
 		stopCh:      make(chan struct{}),
 		volCh:       make(chan int, 1),
@@ -214,7 +215,6 @@ func NewAudio(settings *SettingsStore, notify func(Notice)) (*Audio, error) {
 	a.hpSignal.Store(-1)
 
 	a.probeAudioMixer()
-	a.loadSavedVolume()
 	// The worker is what applies levels to the sink, which is the only stage
 	// that exists on a Pulse route. Gating it on an amixer control would leave
 	// boards without one, and every HDMI route, unable to set a level at all.
@@ -245,17 +245,13 @@ func (a *Audio) Close() error {
 // SetNotify wires the OSD hook for route-change toasts. It runs before the monitor starts, so Route never races it.
 func (a *Audio) SetNotify(f func(Notice)) { a.notify = f }
 
-// loadSavedVolume reads the persisted user level once at boot, leaving the
-// sink write to route application. With no saved level the default is 100%.
-func (a *Audio) loadSavedVolume() {
-	if a.settings == nil {
-		return
-	}
-	if v := a.settings.Snapshot().Volume; v != nil {
-		a.mu.Lock()
-		a.volumeLevel = max(0, min(100, *v))
-		a.mu.Unlock()
-	}
+// RestoreVolume applies the persisted level once at boot, leaving the sink
+// write to route application. With no saved level the default is 100%. Unlike
+// setVolume it writes neither the store nor an OSD: boot restore stays silent.
+func (a *Audio) RestoreVolume(level int) {
+	a.mu.Lock()
+	a.volumeLevel = max(0, min(100, level))
+	a.mu.Unlock()
 }
 
 // openAudioContext creates the process's single oto context. The application name is how the PipeWire routing code finds this process's sink inputs.
@@ -346,12 +342,12 @@ func (a *Audio) setVolume(val int, announce bool) bool {
 	a.mu.Lock()
 	changed := a.volumeLevel != val
 	a.volumeLevel = val
-	settings := a.settings
+	store := a.settings
 	a.queueLevel(val)
 	a.mu.Unlock()
 
-	if settings != nil {
-		_ = settings.Update(func(s *Settings) {
+	if store != nil {
+		_ = store.Update(func(s *settings.Settings) {
 			s.Volume = new(val)
 		})
 	}

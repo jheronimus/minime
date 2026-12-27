@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/game"
+	"github.com/jheronimus/minime/launcher/library"
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -35,7 +37,7 @@ type SplashScreen interface {
 type Config struct {
 	Stop       context.Context
 	Cards      *platform.CardManager
-	Settings   *platform.SettingsStore
+	Settings   *settings.SettingsStore
 	AudioWait  func() (*platform.Audio, *SoundEffects, error)
 	Splash     SplashScreen
 	SplashStop chan struct{}
@@ -53,11 +55,11 @@ type Shell struct {
 	audio    *platform.Audio
 	browser  *GameList
 	menu     *Menu
-	scraper  *game.Scraper
+	scraper  *library.Scraper
 	wifi     platform.WiFiBackend
 	bt       platform.BluetoothBackend
 	session  *game.GameSession
-	settings *platform.SettingsStore
+	settings *settings.SettingsStore
 	sfx      *SoundEffects
 	splash   SplashScreen
 	uiPoll   platform.PadState
@@ -77,12 +79,12 @@ type Shell struct {
 	restartForDisplay bool
 	// currentLaunch is the game that started the running session, used to
 	// resume it after that re-exec.
-	currentLaunch *game.Game
+	currentLaunch *library.Game
 
 	// Second-card handling: the slot is polled while the launcher is idle and
 	// any prompt waits until no game is running.
 	cards                   *platform.CardManager
-	replica                 *platform.SettingsReplica
+	replica                 *settings.SettingsReplica
 	dialog                  *Dialog
 	cardPrompted            bool
 	firstFrameLogged        bool
@@ -160,7 +162,7 @@ func NewShell(cfg Config) *Shell {
 	}
 	// The replica owns when the data card's settings mirror is pushed or
 	// adopted; the shell only supplies the dialogs and status line it needs.
-	s.replica = platform.NewSettingsReplica(cfg.Cards, cfg.Settings)
+	s.replica = settings.NewSettingsReplica(cfg.Cards, cfg.Settings)
 	s.replica.Prompt = s.promptSettingsSync
 	s.replica.Status = func(msg string) { s.dispatch.Post(func() { s.browser.SetStatus(msg) }) }
 	s.replica.Adopted = func() { s.dispatch.Post(s.confirmSettingsAdoption) }
@@ -192,6 +194,9 @@ func NewShell(cfg Config) *Shell {
 		Notify:          s.notify,
 		PowerOffRequest: s.requestPowerOff,
 	})
+	// The persisted backlight level is restored once the probes inside
+	// NewPower have clamped its range; power is the first service boot needs.
+	cfg.Settings.Restore(settings.BootSinks{Brightness: s.power.SetBrightness})
 	// NewVideo ran before Power existed, so its boot-time panel switch had no
 	// receiver. Applying the current HDMI state now is what actually blanks the
 	// handheld panel when the launcher starts on a TV.
@@ -289,15 +294,9 @@ func (s *Shell) initServices() {
 	}
 
 	wifi := platform.NewWiFiService(s.notify)
-	if snap := s.settings.Snapshot(); snap.WiFiEnabled != nil {
-		_ = wifi.SetPowered(*snap.WiFiEnabled)
-	}
-	wifi.PrewarmScan()
-
 	bt := platform.NewBluetoothService(s.notify)
-	if snap := s.settings.Snapshot(); snap.BluetoothEnabled != nil {
-		_ = bt.SetPowered(*snap.BluetoothEnabled)
-	}
+	s.settings.Restore(settings.BootSinks{WiFi: wifi, Bluetooth: bt})
+	wifi.PrewarmScan()
 
 	input := platform.NewInputService(s.notify)
 
@@ -351,7 +350,7 @@ func (s *Shell) initServices() {
 		Settings: s.settings,
 		WiFi:     wifi,
 	})
-	scraper := game.NewScraper(s.settings, wifi, s.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
+	scraper := library.NewScraper(s.settings, wifi, s.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
 	browser.SetScraper(scraper)
 
 	menu := NewMenu(input, wifi, bt, s.settings, scraper, sfx, s.newUpdater)
@@ -375,6 +374,9 @@ func (s *Shell) initServices() {
 	if s.video.HDMI() {
 		s.browser.SetHDMIMode(true)
 	}
+	// The persisted last game seeds the browser cursor; the scan may still be
+	// running, in which case the focus lands when it completes.
+	s.settings.Restore(settings.BootSinks{LastGame: browser.FocusLastGame})
 	close(s.ready)
 }
 
@@ -415,7 +417,7 @@ func (s *Shell) RestartForDisplay() bool { return s.restartForDisplay }
 func (s *Shell) Session() *game.GameSession { return s.session }
 
 // CurrentLaunch returns the game that started the running session.
-func (s *Shell) CurrentLaunch() *game.Game { return s.currentLaunch }
+func (s *Shell) CurrentLaunch() *library.Game { return s.currentLaunch }
 
 // Close shuts the services down in reverse boot order, after banking the running game's state.
 func (s *Shell) Close() {
@@ -481,7 +483,7 @@ func (s *Shell) LaunchFromEnv() {
 	corePath := os.Getenv("MINIME_LAUNCH_CORE")
 	if corePath == "" {
 		var err error
-		corePath, err = game.ResolveCorePath(os.Getenv("MINIME_LAUNCH_SYSTEM"))
+		corePath, err = library.ResolveCorePath(os.Getenv("MINIME_LAUNCH_SYSTEM"))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, fmt.Errorf("launch: %w", err))
 			os.Exit(1)
@@ -495,7 +497,7 @@ func (s *Shell) LaunchFromEnv() {
 			slot = n
 		}
 	}
-	launch := game.Game{System: os.Getenv("MINIME_LAUNCH_SYSTEM"), Title: os.Getenv("MINIME_LAUNCH_TITLE")}
+	launch := library.Game{System: os.Getenv("MINIME_LAUNCH_SYSTEM"), Title: os.Getenv("MINIME_LAUNCH_TITLE")}
 	s.launch(launch.Launch(corePath, rom, slot))
 	if s.session == nil {
 		os.Exit(1)
@@ -503,7 +505,7 @@ func (s *Shell) LaunchFromEnv() {
 }
 
 // launch creates the game session for g, resuming its savestate slot when one is set.
-func (s *Shell) launch(g game.Game) {
+func (s *Shell) launch(g library.Game) {
 	// The data card's BIOS files are merged into the boot card's bios/ when the
 	// card mounts, so the cores keep one real system directory.
 	sysDir, _ := filepath.Abs("bios")
@@ -560,10 +562,10 @@ func (s *Shell) closeSession() {
 	if last := s.currentLaunch; last != nil && last.Title != "" {
 		root := last.Root
 		if root == "" {
-			root = platform.AppRoot()
+			root = settings.AppRoot()
 		}
-		focus := platform.LastGame{Root: root, System: last.System, Title: last.Title}
-		if err := s.settings.Update(func(cfg *platform.Settings) { cfg.LastGame = &focus }); err == nil && s.browser != nil {
+		focus := settings.LastGame{Root: root, System: last.System, Title: last.Title}
+		if err := s.settings.Update(func(cfg *settings.Settings) { cfg.LastGame = &focus }); err == nil && s.browser != nil {
 			s.browser.SetSettings(s.settings)
 		}
 	}
@@ -739,7 +741,7 @@ func (s *Shell) bankStateForPowerOff() string {
 	subtitle := "Powering off..."
 	if s.session != nil {
 		s.session.Pause()
-		slot := game.NextEmptySlot(s.session.Slots(), s.session.ActiveStateSlot())
+		slot := library.NextEmptySlot(s.session.Slots(), s.session.ActiveStateSlot())
 		err := s.pausedForTouch(func() error { return s.session.SaveStateSlot(slot) })
 		if err != nil {
 			subtitle = "Could not save state. Powering off..."
@@ -1079,7 +1081,7 @@ func (s *Shell) captureSystemScreenshot(screen *ebiten.Image) {
 	}
 	pixels := make([]byte, w*h*4)
 	screen.ReadPixels(pixels)
-	path, err := game.NextScreenshotPath(game.ScreenshotRoot(platform.AppRoot()))
+	path, err := game.NextScreenshotPath(game.ScreenshotRoot(settings.AppRoot()))
 	if err == nil {
 		err = game.WriteScreenshotPNG(path, game.Frame{Width: w, Height: h, RGBA: pixels})
 	}
@@ -1121,7 +1123,7 @@ func (s *Shell) raiseFormatPrompt() {
 
 // promptSettingsSync asks whether to adopt the data card's settings. It blocks
 // until the user has answered, so it runs on the replica's sync goroutine.
-func (s *Shell) promptSettingsSync(d platform.SyncDecision) bool {
+func (s *Shell) promptSettingsSync(d settings.SyncDecision) bool {
 	answer := make(chan int, 1)
 	s.dispatch.Post(func() {
 		s.cardPrompted = true

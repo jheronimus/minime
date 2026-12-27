@@ -14,9 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jheronimus/minime/launcher/game"
+	"github.com/jheronimus/minime/launcher/library"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/platform/platformtest"
+	"github.com/jheronimus/minime/launcher/settings"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -78,7 +79,7 @@ func TestScanROMsCollapsingAndSorting(t *testing.T) {
 	mustWriteFile(t, filepath.Join(roms, "psx", "Metal Gear (USA) (Disc 1).chd"), "")
 	mustWriteFile(t, filepath.Join(roms, "psx", "Metal Gear (USA) (Disc 2).chd"), "")
 
-	games, err := game.ScanROMs(roms)
+	games, err := library.ScanROMs(roms)
 	if err != nil {
 		t.Fatalf("ScanROMs: %v", err)
 	}
@@ -144,27 +145,29 @@ func TestListFocusesLastGame(t *testing.T) {
 	mustWriteFile(t, filepath.Join(roms, "gb", "Alpha.gb"), "")
 	mustWriteFile(t, filepath.Join(roms, "gb", "Beta.gb"), "")
 
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	setLast := func(g *platform.LastGame) {
-		_ = settings.Update(func(cfg *platform.Settings) { cfg.LastGame = g })
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	setLast := func(g *settings.LastGame) {
+		_ = store.Update(func(cfg *settings.Settings) { cfg.LastGame = g })
 	}
 	b := NewGameList(GameListConfig{Root: roms})
 	defer func() { _ = b.Close() }()
+	restore := func() { store.Restore(settings.BootSinks{LastGame: b.FocusLastGame}) }
 	focusedTitle := func() string {
 		b.mu.RLock()
 		defer b.mu.RUnlock()
 		return b.games[b.sel].Title
 	}
 
-	setLast(&platform.LastGame{Root: cardRoot, System: "gb", Title: "Beta"})
-	b.SetSettings(settings)
+	setLast(&settings.LastGame{Root: cardRoot, System: "gb", Title: "Beta"})
+	b.SetSettings(store)
+	restore()
 	if got := focusedTitle(); got != "Beta" {
 		t.Fatalf("boot focus = %q, want Beta", got)
 	}
 
 	// A last game missing from the scan leaves the cursor where it is until the game appears.
-	setLast(&platform.LastGame{Root: cardRoot, System: "sfc", Title: "Gamma"})
-	b.SetSettings(settings)
+	setLast(&settings.LastGame{Root: cardRoot, System: "sfc", Title: "Gamma"})
+	restore()
 	if got := focusedTitle(); got != "Beta" {
 		t.Fatalf("focus before Gamma appears = %q, want Beta", got)
 	}
@@ -205,9 +208,9 @@ func TestListUpdatePressedInput(t *testing.T) {
 	mustWriteFile(t, filepath.Join(roms, "Sonic (USA).gba"), "")
 
 	core := t.TempDir()
-	oldCoreDir := game.CoreDir
-	game.CoreDir = core
-	t.Cleanup(func() { game.CoreDir = oldCoreDir })
+	oldCoreDir := library.CoreDir
+	library.CoreDir = core
+	t.Cleanup(func() { library.CoreDir = oldCoreDir })
 	mustWriteFile(t, filepath.Join(core, "mgba_libretro.so"), "")
 
 	b := NewGameList(GameListConfig{Root: filepath.Join(root, "roms")})
@@ -234,14 +237,14 @@ func gameEditFixture(t *testing.T) (*GameList, *gameEdit, string) {
 	}
 
 	core := t.TempDir()
-	oldCoreDir := game.CoreDir
-	game.CoreDir = core
-	t.Cleanup(func() { game.CoreDir = oldCoreDir })
+	oldCoreDir := library.CoreDir
+	library.CoreDir = core
+	t.Cleanup(func() { library.CoreDir = oldCoreDir })
 	for _, name := range []string{"mgba_libretro", "gpsp_libretro"} {
 		mustWriteFile(t, filepath.Join(core, name+".so"), "")
 	}
 
-	games, err := game.ScanROMs(filepath.Join(root, "roms"))
+	games, err := library.ScanROMs(filepath.Join(root, "roms"))
 	if err != nil {
 		t.Fatalf("ScanROMs: %v", err)
 	}
@@ -285,7 +288,7 @@ func TestGameEditVersionAndCore(t *testing.T) {
 		t.Fatalf("page = %v, want geScreenEdit after pick", ge.page)
 	}
 	want := ge.game.Versions[1].RelPath
-	if got := game.LibraryRecord(roms, "gba", "Sonic").Version; got != want {
+	if got := library.LibraryRecord(roms, "gba", "Sonic").Version; got != want {
 		t.Fatalf("version = %q, want %q", got, want)
 	}
 
@@ -297,7 +300,7 @@ func TestGameEditVersionAndCore(t *testing.T) {
 	}
 	ge.update(b, press(platform.DeviceIDJoypadDown))
 	ge.update(b, press(platform.DeviceIDJoypadA))
-	if got := game.LibraryRecord(roms, "gba", "Sonic").Core; got != "gpsp_libretro" {
+	if got := library.LibraryRecord(roms, "gba", "Sonic").Core; got != "gpsp_libretro" {
 		t.Fatalf("core = %q, want gpsp_libretro", got)
 	}
 
@@ -319,7 +322,7 @@ func TestListLaunchVersionDefaults(t *testing.T) {
 		t.Fatalf("default launch = %+v, want the original version", req)
 	}
 
-	if err := game.LibrarySetVersion(roms, g.System, g.Title, g.Versions[1].RelPath); err != nil {
+	if err := library.LibrarySetVersion(roms, g.System, g.Title, g.Versions[1].RelPath); err != nil {
 		t.Fatalf("set version: %v", err)
 	}
 	req = b.launchOrPick(g)
@@ -332,7 +335,7 @@ func TestListLaunchVersionDefaults(t *testing.T) {
 // options menu, A still launches.
 func TestListSelectOpensOptions(t *testing.T) {
 	b, ge, _ := gameEditFixture(t)
-	b.games = []game.Game{ge.game}
+	b.games = []library.Game{ge.game}
 	b.edit = nil // drive the list directly, not the open flow
 
 	// A launches.
@@ -405,13 +408,13 @@ func TestGameEditRescrapeFlow(t *testing.T) {
 		drainDispatch(b)
 		return ge.page == geScreenEdit
 	})
-	mediaDir := game.SSMediaDir(roms, ge.game.System)
+	mediaDir := library.SSMediaDir(roms, ge.game.System)
 	for _, name := range []string{"Sonic.png", "Sonic_wheel.png"} {
-		if !platform.FileExists(filepath.Join(mediaDir, name)) {
+		if !settings.FileExists(filepath.Join(mediaDir, name)) {
 			t.Fatalf("%s was not applied", name)
 		}
 	}
-	if got := game.LibraryRecord(roms, ge.game.System, ge.game.Title).ScrapeStatus; got != game.ScrapeStatusScraped {
+	if got := library.LibraryRecord(roms, ge.game.System, ge.game.Title).ScrapeStatus; got != library.ScrapeStatusScraped {
 		t.Fatalf("scrape status = %q, want scraped", got)
 	}
 }
@@ -473,9 +476,9 @@ func TestGameEditRescrapeRequiresSetup(t *testing.T) {
 
 	// With developer credentials in the build but no account entered, the
 	// prompt still names the credentials page, now for the missing login.
-	restore := game.StubScraperEnv("http://127.0.0.1", "http://127.0.0.1")
+	restore := library.StubScraperEnv("http://127.0.0.1", "http://127.0.0.1")
 	defer restore()
-	scraper := game.NewScraper(platform.NewSettingsStore(filepath.Join(t.TempDir(), "s.json")),
+	scraper := library.NewScraper(settings.NewSettingsStore(filepath.Join(t.TempDir(), "s.json")),
 		platformtest.NewWiFi(), roms, nil, nil)
 	defer func() { _ = scraper.Close() }()
 	ge.scraper = scraper
@@ -527,10 +530,10 @@ func TestGameOptionsDelete(t *testing.T) {
 	mustWriteFile(t, filepath.Join(psx, "Game (Disc 1).bin"), "data")
 	mustWriteFile(t, filepath.Join(psx, "Game (Disc 2).cue"), "FILE \"Game (Disc 2).bin\" BINARY\n")
 	mustWriteFile(t, filepath.Join(psx, "Game (Disc 2).bin"), "data")
-	mustWriteFile(t, filepath.Join(game.SSMediaDir(roms, "psx"), "Game.png"), "art")
+	mustWriteFile(t, filepath.Join(library.SSMediaDir(roms, "psx"), "Game.png"), "art")
 	mustWriteFile(t, filepath.Join(root, "saves", "Game", "Game.st0"), "state")
 
-	games, err := game.ScanROMs(roms)
+	games, err := library.ScanROMs(roms)
 	if err != nil {
 		t.Fatalf("ScanROMs: %v", err)
 	}
@@ -554,7 +557,7 @@ func TestGameOptionsDelete(t *testing.T) {
 	if ge.page != geScreenEdit {
 		t.Fatalf("page = %v, want geScreenEdit after cancel", ge.page)
 	}
-	if !platform.FileExists(filepath.Join(psx, "Game (Disc 1).cue")) {
+	if !settings.FileExists(filepath.Join(psx, "Game (Disc 1).cue")) {
 		t.Fatal("cancel deleted the game")
 	}
 
@@ -572,11 +575,11 @@ func TestGameOptionsDelete(t *testing.T) {
 		"Game (Disc 1).cue", "Game (Disc 1).bin", "Game (Disc 2).cue", "Game (Disc 2).bin",
 		filepath.Join(".info", "media", "Game.png"),
 	} {
-		if platform.FileExists(filepath.Join(psx, name)) {
+		if settings.FileExists(filepath.Join(psx, name)) {
 			t.Errorf("%s survived deletion", name)
 		}
 	}
-	if !platform.FileExists(filepath.Join(root, "saves", "Game", "Game.st0")) {
+	if !settings.FileExists(filepath.Join(root, "saves", "Game", "Game.st0")) {
 		t.Error("savestate was deleted")
 	}
 
@@ -591,7 +594,7 @@ func TestGameOptionsDelete(t *testing.T) {
 
 // rescrapeStub builds a scraper pointed at a stub ScreenScraper server whose
 // search finds two matches and whose jeuInfos serves png art for the first.
-func rescrapeStub(t *testing.T, romsDir string) *game.Scraper {
+func rescrapeStub(t *testing.T, romsDir string) *library.Scraper {
 	t.Helper()
 	var srvURL string
 	mux := http.NewServeMux()
@@ -615,14 +618,14 @@ func rescrapeStub(t *testing.T, romsDir string) *game.Scraper {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	srvURL = srv.URL
-	t.Cleanup(game.StubScraperEnv(srvURL+"/api2/jeuInfos.php", srvURL+"/api2/jeuRecherche.php"))
+	t.Cleanup(library.StubScraperEnv(srvURL+"/api2/jeuInfos.php", srvURL+"/api2/jeuRecherche.php"))
 
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	_ = settings.Update(func(s *platform.Settings) {
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	_ = store.Update(func(s *settings.Settings) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	return game.NewScraper(settings, platformtest.NewWiFi(), romsDir, nil, nil)
+	return library.NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil)
 }
 
 func waitFor(t *testing.T, d time.Duration, cond func() bool) {

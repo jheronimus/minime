@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jheronimus/minime/launcher/game"
+	"github.com/jheronimus/minime/launcher/library"
 	"github.com/jheronimus/minime/launcher/platform"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -159,10 +159,10 @@ func TestDecodeFirstImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := game.DecodeFirstImage([]string{garbage, filepath.Join(dir, "missing.png"), valid}); got == nil {
+	if got := library.DecodeFirstImage([]string{garbage, filepath.Join(dir, "missing.png"), valid}); got == nil {
 		t.Fatal("valid PNG after failures not decoded")
 	}
-	if got := game.DecodeFirstImage([]string{filepath.Join(dir, "missing.png")}); got != nil {
+	if got := library.DecodeFirstImage([]string{filepath.Join(dir, "missing.png")}); got != nil {
 		t.Fatal("missing file returned an image")
 	}
 }

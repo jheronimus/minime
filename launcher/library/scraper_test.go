@@ -1,4 +1,4 @@
-package game
+package library
 
 import (
 	"archive/zip"
@@ -27,8 +27,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/platform/platformtest"
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 // ssGameInfo queries ScreenScraper for the game matching a local ROM file by hash and returns its available media entries.
@@ -313,15 +313,15 @@ func scraperHarness(t *testing.T, romsDir string) (*Scraper, *atomic.Int32, *ato
 	stubScraperEnv(t, srvURL+"/api2/jeuInfos.php")
 	t.Cleanup(srv.Close)
 
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	_ = settings.Update(func(s *platform.Settings) {
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	_ = store.Update(func(s *settings.Settings) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
 
 	var mu sync.Mutex
 	var artEvents, statusEvents []string
-	s := NewScraper(settings, platformtest.NewWiFi(), romsDir,
+	s := NewScraper(store, platformtest.NewWiFi(), romsDir,
 		func(system, title string) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -427,19 +427,19 @@ func TestScraperNameFallback(t *testing.T) {
 	defer srv.Close()
 	stubScraperEnv(t, srvURL+"/api2/jeuInfos.php")
 
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	_ = settings.Update(func(s *platform.Settings) {
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	_ = store.Update(func(s *settings.Settings) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	s := NewScraper(settings, platformtest.NewWiFi(), romsDir, nil, nil)
+	s := NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	s.Enqueue([]Game{{Title: "Super Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}})
 	mediaDir := filepath.Join(romsDir, "sfc", ".info", "media")
 	waitFor(t, 5*time.Second, func() bool {
-		return platform.FileExists(filepath.Join(mediaDir, "Super Game.png")) &&
-			platform.FileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
+		return settings.FileExists(filepath.Join(mediaDir, "Super Game.png")) &&
+			settings.FileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
 	})
 	if hashHits.Load() != 1 || nameHits.Load() != 1 {
 		t.Errorf("hash hits = %d, name hits = %d, want 1/1", hashHits.Load(), nameHits.Load())
@@ -469,7 +469,7 @@ func TestScraperBackfillsWheel(t *testing.T) {
 	s.Enqueue([]Game{game})
 
 	waitFor(t, 5*time.Second, func() bool {
-		return platform.FileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
+		return settings.FileExists(filepath.Join(mediaDir, "Super Game_wheel.png"))
 	})
 	if n := infoHits.Load(); n != 1 {
 		t.Fatalf("info requests = %d, want 1", n)
@@ -492,9 +492,9 @@ func TestScraperDisabledWithoutCredentials(t *testing.T) {
 	defer srv.Close()
 	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
 
-	// platform.Settings without a ScreenScraper account.
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	s := NewScraper(settings, platformtest.NewWiFi(), romsDir, nil, nil)
+	// settings.Settings without a ScreenScraper account.
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	s := NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	s.Enqueue([]Game{{Title: "Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: "x"}}}})
@@ -522,12 +522,12 @@ func TestScraperPersistsUnmatchedStatus(t *testing.T) {
 	defer srv.Close()
 	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
 
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	_ = settings.Update(func(s *platform.Settings) {
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	_ = store.Update(func(s *settings.Settings) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	s := NewScraper(settings, platformtest.NewWiFi(), romsDir, nil, nil)
+	s := NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := Game{Title: "Obscure", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}
@@ -588,15 +588,15 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 	defer srv.Close()
 	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
 
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	_ = settings.Update(func(s *platform.Settings) {
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	_ = store.Update(func(s *settings.Settings) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
 
 	wifi := platformtest.NewWiFi()
 	_ = wifi.SetPowered(false) // no ConnectedSSID anymore
-	s := NewScraper(settings, wifi, romsDir, nil, nil)
+	s := NewScraper(store, wifi, romsDir, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := Game{Title: "Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}
@@ -674,13 +674,13 @@ func TestScraperInteractiveRescrape(t *testing.T) {
 	srvURL = srv.URL
 	stubScraperEnv(t, srvURL+"/api2/jeuInfos.php")
 
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	_ = settings.Update(func(s *platform.Settings) {
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	_ = store.Update(func(s *settings.Settings) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
 	var artEvents []string
-	s := NewScraper(settings, platformtest.NewWiFi(), romsDir, func(system, title string) {
+	s := NewScraper(store, platformtest.NewWiFi(), romsDir, func(system, title string) {
 		artEvents = append(artEvents, system+"/"+title)
 	}, nil)
 	defer func() { _ = s.Close() }()
@@ -712,7 +712,7 @@ func TestScraperInteractiveRescrape(t *testing.T) {
 			t.Fatalf("%s missing or wrong content: %v", name, err)
 		}
 	}
-	if platform.FileExists(filepath.Join(mediaDir, "Sonic.jpg")) {
+	if settings.FileExists(filepath.Join(mediaDir, "Sonic.jpg")) {
 		t.Error("stale jpg art survived apply")
 	}
 	if got := LibraryRecord(romsDir, "md", "Sonic").ScrapeStatus; got != ScrapeStatusScraped {

@@ -3,7 +3,6 @@ package game
 import (
 	"encoding/binary"
 
-	"image"
 	"image/color"
 	"image/png"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jheronimus/minime/launcher/library"
 	"github.com/jheronimus/minime/launcher/platform"
 
 	"github.com/pierrec/lz4/v4"
@@ -395,7 +395,7 @@ func TestStateFileRoundTrip(t *testing.T) {
 func TestFindSavestates(t *testing.T) {
 	dir := t.TempDir()
 	title := "[Gambette] (Europe) v1.0" // glob metacharacters must not matter
-	gameDir := gameSaveDir(dir, title)
+	gameDir := library.GameSaveDir(dir, title)
 	if err := os.MkdirAll(gameDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -413,14 +413,14 @@ func TestFindSavestates(t *testing.T) {
 		}
 	}
 	// A different game's folder must not leak into this game's slots.
-	if err := os.MkdirAll(gameSaveDir(dir, "other"), 0o755); err != nil {
+	if err := os.MkdirAll(library.GameSaveDir(dir, "other"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(stateFilePath(dir, "other", 1), []byte("x"), 0644); err != nil {
+	if err := os.WriteFile(library.StatePath(dir, "other", 1), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	saves := FindSavestates(dir, title)
+	saves := library.FindSavestates(dir, title)
 	// Only occupied slots are listed: 2, 5 and 99. A title with a literal "st"
 	// is not a slot, and neither is another game's folder.
 	want := []int{2, 5, 99}
@@ -435,7 +435,7 @@ func TestFindSavestates(t *testing.T) {
 	if saves[0].Thumbnail != "" {
 		t.Errorf("slot 2 has no thumbnail, got %q", saves[0].Thumbnail)
 	}
-	if saves[1].Thumbnail != thumbnailPath(dir, title, 5) {
+	if saves[1].Thumbnail != library.ThumbnailPath(dir, title, 5) {
 		t.Errorf("slot 5 thumbnail = %q", saves[1].Thumbnail)
 	}
 
@@ -443,12 +443,12 @@ func TestFindSavestates(t *testing.T) {
 	// win the newest-state check.
 	old := time.Now().Add(-time.Minute)
 	for _, slot := range []int{2, 99} {
-		if err := os.Chtimes(stateFilePath(dir, title, slot), old, old); err != nil {
+		if err := os.Chtimes(library.StatePath(dir, title, slot), old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
-	saves = FindSavestates(dir, title)
-	if newest := newestSave(saves); newest == nil || newest.Slot != 5 {
+	saves = library.FindSavestates(dir, title)
+	if newest := library.NewestSave(saves); newest == nil || newest.Slot != 5 {
 		t.Fatalf("expected newest slot 5, got %+v", newest)
 	}
 }
@@ -459,13 +459,13 @@ func TestCompactSlots(t *testing.T) {
 	dir := t.TempDir()
 	title := "Stack Game"
 	for slot := range 4 {
-		if err := os.MkdirAll(gameSaveDir(dir, title), 0o755); err != nil {
+		if err := os.MkdirAll(library.GameSaveDir(dir, title), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeStateFile(stateFilePath(dir, title, slot), []byte{byte(slot)}); err != nil {
+		if err := writeStateFile(library.StatePath(dir, title, slot), []byte{byte(slot)}); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(thumbnailPath(dir, title, slot), []byte{byte(slot)}, 0o644); err != nil {
+		if err := os.WriteFile(library.ThumbnailPath(dir, title, slot), []byte{byte(slot)}, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -475,27 +475,27 @@ func TestCompactSlots(t *testing.T) {
 	if err := fc.DeleteState(2); err != nil {
 		t.Fatalf("DeleteState: %v", err)
 	}
-	if slots := FindSavestates(dir, title); len(slots) != 3 || slots[2].Slot != 3 {
+	if slots := library.FindSavestates(dir, title); len(slots) != 3 || slots[2].Slot != 3 {
 		t.Fatalf("expected the hole to stay while the menu is open: %+v", slots)
 	}
 
 	if err := fc.CompactSlots(); err != nil {
 		t.Fatalf("CompactSlots: %v", err)
 	}
-	slots := FindSavestates(dir, title)
+	slots := library.FindSavestates(dir, title)
 	if len(slots) != 3 {
 		t.Fatalf("expected 3 slots after compaction, got %d", len(slots))
 	}
 	for slot, want := range []byte{0, 1, 3} {
-		raw, err := readStateFile(stateFilePath(dir, title, slot))
+		raw, err := readStateFile(library.StatePath(dir, title, slot))
 		if err != nil || len(raw) != 1 || raw[0] != want {
 			t.Fatalf("slot %d holds %q (err=%v), want %d", slot, raw, err, want)
 		}
-		if _, err := os.Stat(thumbnailPath(dir, title, slot)); err != nil {
+		if _, err := os.Stat(library.ThumbnailPath(dir, title, slot)); err != nil {
 			t.Fatalf("thumbnail for slot %d missing: %v", slot, err)
 		}
 	}
-	if _, err := os.Stat(stateFilePath(dir, title, 3)); !os.IsNotExist(err) {
+	if _, err := os.Stat(library.StatePath(dir, title, 3)); !os.IsNotExist(err) {
 		t.Fatalf("slot 3 must be gone after compaction")
 	}
 	if fc.activeSlot != 3 {
@@ -515,14 +515,14 @@ func TestSavestateSlotRotation(t *testing.T) {
 	}
 	// Pre-existing states: st3 older, st5 newest. They are written before the
 	// controller is built, which is when it picks the active (empty) slot.
-	old := stateFilePath(dir, "Rotation Game", 3)
+	old := library.StatePath(dir, "Rotation Game", 3)
 	if err := writeStateFile(old, []byte{9, 9}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(old, time.Now().Add(-time.Hour), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeStateFile(stateFilePath(dir, "Rotation Game", 5), core.state); err != nil {
+	if err := writeStateFile(library.StatePath(dir, "Rotation Game", 5), core.state); err != nil {
 		t.Fatal(err)
 	}
 
@@ -541,10 +541,10 @@ func TestSavestateSlotRotation(t *testing.T) {
 	if slot != 6 {
 		t.Fatalf("expected auto slot 6 after newest st5, got %d", slot)
 	}
-	if _, err := os.Stat(stateFilePath(dir, "Rotation Game", 6)); err != nil {
+	if _, err := os.Stat(library.StatePath(dir, "Rotation Game", 6)); err != nil {
 		t.Fatalf("state file missing: %v", err)
 	}
-	if _, err := os.Stat(thumbnailPath(dir, "Rotation Game", 6)); err != nil {
+	if _, err := os.Stat(library.ThumbnailPath(dir, "Rotation Game", 6)); err != nil {
 		t.Fatalf("thumbnail missing: %v", err)
 	}
 
@@ -571,10 +571,10 @@ func TestSavestateSlotRotation(t *testing.T) {
 	if err := fc.DeleteState(6); err != nil {
 		t.Fatalf("DeleteState: %v", err)
 	}
-	if _, err := os.Stat(stateFilePath(dir, "Rotation Game", 6)); !os.IsNotExist(err) {
+	if _, err := os.Stat(library.StatePath(dir, "Rotation Game", 6)); !os.IsNotExist(err) {
 		t.Fatal("state file still present after delete")
 	}
-	if _, err := os.Stat(thumbnailPath(dir, "Rotation Game", 6)); !os.IsNotExist(err) {
+	if _, err := os.Stat(library.ThumbnailPath(dir, "Rotation Game", 6)); !os.IsNotExist(err) {
 		t.Fatal("thumbnail still present after delete")
 	}
 }
@@ -585,7 +585,7 @@ func TestLoadStateSizeTolerance(t *testing.T) {
 	// A short state is padded up to the core's size and handed over intact.
 	//nolint:modernize // embedded fields have no elided form in struct literals
 	short := &recordingCore{stubCore: stubCore{state: make([]byte, 8)}, got: nil}
-	if err := writeStateFile(stateFilePath(dir, "Big Game", 1), []byte{1, 2, 3, 4}); err != nil {
+	if err := writeStateFile(library.StatePath(dir, "Big Game", 1), []byte{1, 2, 3, 4}); err != nil {
 		t.Fatal(err)
 	}
 	fc := NewFrameController(FrameConfig{Core: short, Title: "Big Game", SaveDir: dir})
@@ -608,7 +608,7 @@ func TestLoadStateSizeTolerance(t *testing.T) {
 	// A larger state means a newer layout this core cannot represent.
 	dir2 := t.TempDir()
 	core := &stubCore{state: []byte{1, 2, 3, 4}}
-	if err := writeStateFile(stateFilePath(dir2, "Big Game", 1), make([]byte, 8)); err != nil {
+	if err := writeStateFile(library.StatePath(dir2, "Big Game", 1), make([]byte, 8)); err != nil {
 		t.Fatal(err)
 	}
 	fc2 := NewFrameController(FrameConfig{Core: core, Title: "Big Game", SaveDir: dir2})
@@ -668,7 +668,7 @@ func TestThumbnailEncodeDecode(t *testing.T) {
 	if err := writeThumbnail(path, frame); err != nil {
 		t.Fatalf("writeThumbnail: %v", err)
 	}
-	img, err := DecodeImageFile(path)
+	img, err := library.DecodeImageFile(path)
 	if err != nil {
 		t.Fatalf("decodeImageFile: %v", err)
 	}
@@ -684,62 +684,6 @@ func TestThumbnailEncodeDecode(t *testing.T) {
 	defer func() { _ = f.Close() }()
 	if _, err := png.Decode(f); err != nil {
 		t.Fatalf("png.Decode: %v", err)
-	}
-}
-
-func TestUnmatchedScreenshotUsesNewestNonBlackSavestate(t *testing.T) {
-	root := t.TempDir()
-	saveDir := filepath.Join(root, "saves")
-	romPath := filepath.Join(root, "roms", "gb", "Adventure (USA).gb")
-	game := Game{Root: root, System: "gb", Title: "Adventure", Versions: []struct{ Label, Path, RelPath string }{{Path: romPath}}}
-	title := GameTitle(romPath)
-	oldState := stateFilePath(saveDir, title, 0)
-	newState := stateFilePath(saveDir, title, 1)
-	mustWriteFile(t, oldState, "old state")
-	mustWriteFile(t, newState, "new state")
-
-	writeSolidPNG := func(path string, clr color.RGBA) {
-		t.Helper()
-		img := image.NewRGBA(image.Rect(0, 0, 2, 2))
-		for y := range 2 {
-			for x := range 2 {
-				img.SetRGBA(x, y, clr)
-			}
-		}
-		f, err := os.Create(path)
-		if err != nil {
-			t.Fatalf("create screenshot: %v", err)
-		}
-		if err := png.Encode(f, img); err != nil {
-			t.Fatalf("encode screenshot: %v", err)
-		}
-		if err := f.Close(); err != nil {
-			t.Fatalf("close screenshot: %v", err)
-		}
-	}
-	writeSolidPNG(thumbnailPath(saveDir, title, 0), color.RGBA{R: 12, G: 34, B: 56, A: 255})
-	writeSolidPNG(thumbnailPath(saveDir, title, 1), color.RGBA{A: 255})
-
-	older := time.Now().Add(-time.Hour)
-	newer := time.Now()
-	if err := os.Chtimes(oldState, older, older); err != nil {
-		t.Fatalf("set old state time: %v", err)
-	}
-	if err := os.Chtimes(newState, newer, newer); err != nil {
-		t.Fatalf("set new state time: %v", err)
-	}
-
-	candidates := savestateThumbnailCandidates(game)
-	if len(candidates) != 2 || candidates[0] != thumbnailPath(saveDir, title, 1) {
-		t.Fatalf("thumbnail candidates = %v, want newest first", candidates)
-	}
-	img := decodeFirstCached(candidates, 0, 0, true)
-	if img == nil {
-		t.Fatal("expected an older non-black screenshot")
-	}
-	r, g, b, _ := img.At(0, 0).RGBA()
-	if r>>8 != 12 || g>>8 != 34 || b>>8 != 56 {
-		t.Fatalf("selected screenshot pixel = %d,%d,%d, want 12,34,56", r>>8, g>>8, b>>8)
 	}
 }
 

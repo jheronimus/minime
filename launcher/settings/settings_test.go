@@ -1,4 +1,4 @@
-package platform
+package settings
 
 import (
 	"bytes"
@@ -121,8 +121,6 @@ func TestSettingsRecreate(t *testing.T) {
 func TestSyncSettingsCardReplica(t *testing.T) {
 	boot := t.TempDir()
 	data := t.TempDir()
-	sys := Card{Root: boot}
-	dc := Card{Root: data, Data: true}
 	bootConfig := filepath.Join(boot, ".minime", "config")
 	dataConfig := filepath.Join(data, ".minime", "config")
 	bootSettings := filepath.Join(bootConfig, "settings.json")
@@ -149,11 +147,11 @@ func TestSyncSettingsCardReplica(t *testing.T) {
 
 	// An empty data card receives the boot card's settings without prompting.
 	mustWriteFile(t, bootSettings, "{}\n")
-	if adopted, err := SyncSettings(sys, dc, noPrompt); adopted || err != nil {
+	if adopted, err := SyncSettings(bootConfig, dataConfig, noPrompt); adopted || err != nil {
 		t.Fatalf("empty card sync = adopted=%v err=%v, want a silent push", adopted, err)
 	}
-	if _, err := os.Stat(dataSettings); err != nil || !isReplica(dc) {
-		t.Fatalf("empty card not mirrored: replica=%v err=%v", isReplica(dc), err)
+	if _, err := os.Stat(dataSettings); err != nil || !isReplica(dataConfig) {
+		t.Fatalf("empty card not mirrored: replica=%v err=%v", isReplica(dataConfig), err)
 	}
 
 	// A card from another system also carries a .minime/config; without the
@@ -164,7 +162,7 @@ func TestSyncSettingsCardReplica(t *testing.T) {
 		}
 	}
 	mustWriteFile(t, dataSettings, "{\"wifi_enabled\":false}\n")
-	if adopted, err := SyncSettings(sys, dc, noPrompt); adopted || err != nil {
+	if adopted, err := SyncSettings(bootConfig, dataConfig, noPrompt); adopted || err != nil {
 		t.Fatalf("foreign card sync = adopted=%v err=%v, want a no-op", adopted, err)
 	}
 	if raw, _ := os.ReadFile(bootSettings); string(raw) != "{}\n" {
@@ -174,13 +172,13 @@ func TestSyncSettingsCardReplica(t *testing.T) {
 	// A newer replica on a marked card is offered. Declining mirrors the boot
 	// card onto the replica: "Keep TF1's" resolves the divergence instead of
 	// re-asking on every boot.
-	if err := writeMarker(dc, replicaMarker); err != nil {
+	if err := writeMarker(dataConfig, replicaMarker); err != nil {
 		t.Fatalf("writeMarker replica: %v", err)
 	}
 	backdate(dataConfig, 72*time.Hour)
 	backdate(bootConfig, 73*time.Hour)
 	declined := false
-	adopted, err := SyncSettings(sys, dc, func(d SyncDecision) bool {
+	adopted, err := SyncSettings(bootConfig, dataConfig, func(d SyncDecision) bool {
 		if d.Fresh {
 			t.Errorf("synced boot card reported Fresh=true: %+v", d)
 		}
@@ -199,7 +197,7 @@ func TestSyncSettingsCardReplica(t *testing.T) {
 	}
 
 	// With the replica mirrored, a nil prompt stays a silent push.
-	if adopted, err := SyncSettings(sys, dc, nil); adopted || err != nil {
+	if adopted, err := SyncSettings(bootConfig, dataConfig, nil); adopted || err != nil {
 		t.Fatalf("nil prompt = adopted=%v err=%v, want no adoption", adopted, err)
 	}
 
@@ -207,7 +205,7 @@ func TestSyncSettingsCardReplica(t *testing.T) {
 	mustWriteFile(t, dataSettings, "{\"volume\":40}\n")
 	backdate(dataConfig, time.Hour)
 	backdate(bootConfig, 2*time.Hour)
-	if adopted, err := SyncSettings(sys, dc, func(SyncDecision) bool { return true }); !adopted || err != nil {
+	if adopted, err := SyncSettings(bootConfig, dataConfig, func(SyncDecision) bool { return true }); !adopted || err != nil {
 		t.Fatalf("accepted replica = adopted=%v err=%v, want adoption", adopted, err)
 	}
 	if raw, _ := os.ReadFile(bootSettings); string(raw) != "{\"volume\":40}\n" {
@@ -223,7 +221,7 @@ func TestSyncSettingsCardReplica(t *testing.T) {
 	mustWriteFile(t, dataSettings, "{\"volume\":20}\n")
 	backdate(dataConfig, time.Hour)
 	sawFresh := false
-	if adopted, err := SyncSettings(sys, dc, func(d SyncDecision) bool {
+	if adopted, err := SyncSettings(bootConfig, dataConfig, func(d SyncDecision) bool {
 		sawFresh = d.Fresh
 		return false
 	}); adopted || err != nil || !sawFresh {
@@ -243,8 +241,6 @@ func TestSyncSettingsCardReplica(t *testing.T) {
 func TestSyncSettingsTreeHygiene(t *testing.T) {
 	boot := t.TempDir()
 	data := t.TempDir()
-	sys := Card{Root: boot}
-	dc := Card{Root: data, Data: true}
 	bootConfig := filepath.Join(boot, ".minime", "config")
 	dataConfig := filepath.Join(data, ".minime", "config")
 
@@ -255,11 +251,11 @@ func TestSyncSettingsTreeHygiene(t *testing.T) {
 	mustWriteFile(t, filepath.Join(bootConfig, bluetoothTarRel), "tar")
 	mustWriteFile(t, filepath.Join(dataConfig, "settings.json"), "{\"old\":true}\n")
 	mustWriteFile(t, filepath.Join(dataConfig, "stale.txt"), "gone")
-	if err := writeMarker(dc, replicaMarker); err != nil {
+	if err := writeMarker(dataConfig, replicaMarker); err != nil {
 		t.Fatalf("writeMarker replica: %v", err)
 	}
 
-	if _, err := SyncSettings(sys, dc, nil); err != nil {
+	if _, err := SyncSettings(bootConfig, dataConfig, nil); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
 
@@ -278,7 +274,7 @@ func TestSyncSettingsTreeHygiene(t *testing.T) {
 	if !FileExists(filepath.Join(dataConfig, bluetoothTarRel)) {
 		t.Fatal("storage.tar did not reach the replica")
 	}
-	if !isReplica(dc) {
+	if !isReplica(dataConfig) {
 		t.Fatal("replica marker missing after push")
 	}
 
@@ -289,7 +285,7 @@ func TestSyncSettingsTreeHygiene(t *testing.T) {
 	// Make the TF2 copy decisively newer so the sync offers adoption.
 	future := time.Now().Add(time.Hour)
 	_ = os.Chtimes(filepath.Join(dataConfig, "settings.json"), future, future)
-	if adopted, err := SyncSettings(sys, dc, func(SyncDecision) bool { return true }); !adopted || err != nil {
+	if adopted, err := SyncSettings(bootConfig, dataConfig, func(SyncDecision) bool { return true }); !adopted || err != nil {
 		t.Fatalf("adopt = %v err=%v, want adoption", adopted, err)
 	}
 	if raw, _ := os.ReadFile(filepath.Join(bootConfig, "settings.json")); string(raw) != "{\"volume\":40}\n" {
@@ -314,8 +310,6 @@ func TestSyncSettingsTreeHygiene(t *testing.T) {
 func TestNewestFileTimeIgnoresLocalState(t *testing.T) {
 	boot := t.TempDir()
 	data := t.TempDir()
-	sys := Card{Root: boot}
-	dc := Card{Root: data, Data: true}
 	bootConfig := filepath.Join(boot, ".minime", "config")
 	dataConfig := filepath.Join(data, ".minime", "config")
 
@@ -323,7 +317,7 @@ func TestNewestFileTimeIgnoresLocalState(t *testing.T) {
 	mustWriteFile(t, filepath.Join(bootConfig, configSyncedMarker), "synced\n")
 	mustWriteFile(t, filepath.Join(bootConfig, bluetoothStateRel), "image")
 	mustWriteFile(t, filepath.Join(dataConfig, "settings.json"), "{\"newer\":true}\n")
-	if err := writeMarker(dc, replicaMarker); err != nil {
+	if err := writeMarker(dataConfig, replicaMarker); err != nil {
 		t.Fatalf("writeMarker replica: %v", err)
 	}
 	// Age the TF1 synced files well past the TF2 copy, then make only the
@@ -349,7 +343,7 @@ func TestNewestFileTimeIgnoresLocalState(t *testing.T) {
 	}
 
 	prompted := false
-	if adopted, err := SyncSettings(sys, dc, func(SyncDecision) bool {
+	if adopted, err := SyncSettings(bootConfig, dataConfig, func(SyncDecision) bool {
 		prompted = true
 		return false
 	}); adopted || err != nil || !prompted {
@@ -386,21 +380,30 @@ func TestBluetoothTreeDirty(t *testing.T) {
 	}
 }
 
+// fakeCards is a CardSource over two config directories for the replica tests.
+type fakeCards struct {
+	sys, data string
+}
+
+func (f fakeCards) SystemConfigDir() string { return f.sys }
+
+func (f fakeCards) DataConfigDir() (string, bool) { return f.data, f.data != "" }
+
 // replicaFor builds a SettingsReplica over a boot card and an optional data
 // card, with the store pointed at the boot card's config.
 func replicaFor(t *testing.T, dataRoot string) (*SettingsReplica, *[]string) {
 	t.Helper()
 	boot := t.TempDir()
-	cards := &CardManager{system: Card{Root: boot}}
+	sysConfig := filepath.Join(boot, ".minime", "config")
+	data := ""
 	if dataRoot != "" {
-		dc := Card{Root: dataRoot, Data: true}
-		cards.data = &dc
+		data = filepath.Join(dataRoot, ".minime", "config")
 	}
-	store := NewSettingsStore(filepath.Join(boot, ".minime", "config", "settings.json"))
+	store := NewSettingsStore(filepath.Join(sysConfig, "settings.json"))
 
 	var statuses []string
 	var mu sync.Mutex
-	r := NewSettingsReplica(cards, store)
+	r := NewSettingsReplica(fakeCards{sys: sysConfig, data: data}, store)
 	r.Status = func(msg string) { mu.Lock(); statuses = append(statuses, msg); mu.Unlock() }
 	return r, &statuses
 }
@@ -411,7 +414,7 @@ func waitReplica(t *testing.T, root string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if isReplica(Card{Root: root, Data: true}) {
+		if isReplica(filepath.Join(root, ".minime", "config")) {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -461,7 +464,7 @@ func TestSettingsReplicaRebuildMarksChecked(t *testing.T) {
 	if !r.checked {
 		t.Fatal("Rebuild should mark the insertion reconciled")
 	}
-	if !isReplica(Card{Root: data, Data: true}) {
+	if !isReplica(filepath.Join(data, ".minime", "config")) {
 		t.Fatal("Rebuild should write the replica marker onto the data card")
 	}
 }
@@ -480,48 +483,6 @@ func TestSettingsReplicaNilSafe(t *testing.T) {
 	empty.Push() // no data card: must not panic or block
 }
 
-func TestSettingsPersistence(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".minime", "config", "settings.json")
-	s1 := NewSettingsStore(path)
-
-	on := true
-	off := false
-	_ = s1.Update(func(cfg *Settings) {
-		cfg.WiFiEnabled = &on
-		cfg.BluetoothEnabled = &off
-	})
-
-	ps := &Audio{settings: s1}
-	ps.setVolume(65, false)
-
-	power := NewPower(PowerDeps{Settings: s1})
-	defer power.Close()
-	_ = power.SetBrightness(7)
-
-	s2 := NewSettingsStore(path)
-	snap := s2.Snapshot()
-	if snap.WiFiEnabled == nil || !*snap.WiFiEnabled {
-		t.Fatalf("expected WiFiEnabled=true, got %v", snap.WiFiEnabled)
-	}
-	if snap.BluetoothEnabled == nil || *snap.BluetoothEnabled {
-		t.Fatalf("expected BluetoothEnabled=false, got %v", snap.BluetoothEnabled)
-	}
-	if snap.Volume == nil || *snap.Volume != 65 {
-		t.Fatalf("expected Volume=65, got %v", snap.Volume)
-	}
-	if snap.Brightness == nil || *snap.Brightness != 7 {
-		t.Fatalf("expected Brightness=7, got %v", snap.Brightness)
-	}
-
-	ps2 := &Audio{settings: s2}
-	ps2.loadSavedVolume()
-	power2 := NewPower(PowerDeps{Settings: s2})
-	defer power2.Close()
-	if ps2.volume() != 65 || power2.Brightness() != 7 {
-		t.Fatalf("expected restored vol=65 bright=7, got %d/%d", ps2.volume(), power2.Brightness())
-	}
-}
-
 func mustWriteFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
@@ -529,5 +490,75 @@ func mustWriteFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func TestRestoreAppliesOnlySetValues(t *testing.T) {
+	store := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	on, off := true, false
+	if err := store.Update(func(s *Settings) {
+		s.Volume = new(42)
+		s.WiFiEnabled = &on
+		s.BluetoothEnabled = &off
+		s.LastGame = &LastGame{Root: "/mnt/sdcard", System: "gb", Title: "Beta"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotVolume, gotBrightness int
+	var gotWiFi, gotBT *bool
+	var gotLast *LastGame
+	bright := func(level int) error { gotBrightness = level; return nil }
+	store.Restore(BootSinks{
+		Volume:     func(level int) { gotVolume = level },
+		Brightness: bright,
+		WiFi:       radioFunc(func(on bool) error { gotWiFi = &on; return nil }),
+		Bluetooth:  radioFunc(func(on bool) error { gotBT = &on; return nil }),
+		LastGame:   func(g LastGame) { gotLast = &g },
+	})
+
+	if gotVolume != 42 || gotBrightness != 0 {
+		t.Fatalf("volume=%d brightness=%d, want 42/0 (brightness unset)", gotVolume, gotBrightness)
+	}
+	if gotWiFi == nil || !*gotWiFi || gotBT == nil || *gotBT {
+		t.Fatalf("radios = %v/%v, want wifi on / bt off", gotWiFi, gotBT)
+	}
+	if gotLast == nil || gotLast.Title != "Beta" {
+		t.Fatalf("last game = %+v, want Beta", gotLast)
+	}
+}
+
+type radioFunc func(on bool) error
+
+func (f radioFunc) SetPowered(on bool) error { return f(on) }
+
+func TestSettingsPersistReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	on, off := true, false
+	if err := NewSettingsStore(path).Update(func(s *Settings) {
+		s.WiFiEnabled = &on
+		s.BluetoothEnabled = &off
+		s.Volume = new(65)
+		s.Brightness = new(7)
+		s.LastGame = &LastGame{Root: "/card", System: "gb", Title: "Beta"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := NewSettingsStore(path).Snapshot()
+	if snap.WiFiEnabled == nil || !*snap.WiFiEnabled {
+		t.Fatalf("WiFiEnabled = %v, want true", snap.WiFiEnabled)
+	}
+	if snap.BluetoothEnabled == nil || *snap.BluetoothEnabled {
+		t.Fatalf("BluetoothEnabled = %v, want false", snap.BluetoothEnabled)
+	}
+	if snap.Volume == nil || *snap.Volume != 65 {
+		t.Fatalf("Volume = %v, want 65", snap.Volume)
+	}
+	if snap.Brightness == nil || *snap.Brightness != 7 {
+		t.Fatalf("Brightness = %v, want 7", snap.Brightness)
+	}
+	if snap.LastGame == nil || snap.LastGame.Title != "Beta" {
+		t.Fatalf("LastGame = %+v, want Beta", snap.LastGame)
 	}
 }

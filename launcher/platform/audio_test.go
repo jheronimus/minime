@@ -2,10 +2,12 @@ package platform
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 
 	"github.com/jfreymuth/pulse/proto"
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 func TestChooseAudioRoutePriority(t *testing.T) {
@@ -217,5 +219,25 @@ func TestSetVolumeQueuesWithoutMixerControl(t *testing.T) {
 		}
 	default:
 		t.Fatal("setVolume did not queue a sink level")
+	}
+}
+
+// TestRestoreVolumeRoundTrip pins the boot path: setVolume persists the level,
+// a reloaded store hands it back through Restore, and RestoreVolume applies it
+// without an OSD or a store write-back.
+func TestRestoreVolumeRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s1 := settings.NewSettingsStore(path)
+	a1 := &Audio{settings: s1}
+	a1.setVolume(65, false)
+
+	s2 := settings.NewSettingsStore(path)
+	a2 := &Audio{settings: s2}
+	s2.Restore(settings.BootSinks{Volume: a2.RestoreVolume})
+	if got := a2.volume(); got != 65 {
+		t.Fatalf("restored volume = %d, want 65", got)
+	}
+	if v := s2.Snapshot().Volume; v == nil || *v != 65 {
+		t.Fatalf("persisted volume = %v, want 65", v)
 	}
 }

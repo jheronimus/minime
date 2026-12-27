@@ -12,6 +12,9 @@ type IconName string
 const (
 	IconWifi               IconName = "wifi"
 	IconWifiOff            IconName = "wifi-off"
+	IconWiFiLow            IconName = "wifi-low"
+	IconWiFiMedium         IconName = "wifi-medium"
+	IconWiFiHigh           IconName = "wifi-high"
 	IconBluetooth          IconName = "bluetooth"
 	IconBluetoothOff       IconName = "bluetooth-off"
 	IconBluetoothConnected IconName = "bluetooth-connected"
@@ -37,9 +40,6 @@ const (
 	IconSymbols            IconName = "hash"
 	IconLetters            IconName = "case-sensitive"
 	IconKey                IconName = "key-round"
-	IconWiFiLow            IconName = "wifi-low"
-	IconWiFiMedium         IconName = "wifi-medium"
-	IconWiFiHigh           IconName = "wifi-high"
 )
 
 // Placement anchors a notice pill to a screen edge.

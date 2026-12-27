@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 // The secondary card (TF2) is data only: Minime never boots from it and never
@@ -201,6 +203,17 @@ func (m *CardManager) State() (DataCardState, string) {
 	return m.state, m.device
 }
 
+// SystemConfigDir and DataConfigDir expose the cards' config trees for the
+// settings replica, which lives in the settings package.
+func (m *CardManager) SystemConfigDir() string { return m.System().ConfigDir() }
+
+func (m *CardManager) DataConfigDir() (string, bool) {
+	if card, ok := m.DataCard(); ok {
+		return card.ConfigDir(), true
+	}
+	return "", false
+}
+
 // DataCard returns the mounted data card, if any.
 func (m *CardManager) DataCard() (Card, bool) {
 	m.mu.RLock()
@@ -238,8 +251,8 @@ func (m *CardManager) Probe() bool {
 	m.mu.RUnlock()
 
 	// Adopt a data card the initramfs already mounted at boot.
-	if data == nil && isMountpoint(m.root) {
-		if dev := mountSource(m.root); dev != "" && devicePresent(dev) {
+	if data == nil && settings.IsMountpoint(m.root) {
+		if dev := settings.MountSource(m.root); dev != "" && devicePresent(dev) {
 			card := Card{Root: m.root, Device: dev, Data: true}
 			_ = CheckDirs(card.Root)
 			m.setSlot(&card, DataCardMounted, dev)
@@ -308,7 +321,7 @@ func (m *CardManager) FormatPending() error {
 
 // secondSlotDevice finds a card that is not the boot card: its first FAT partition, or the whole device when it carries no partition table.
 func secondSlotDevice(systemRoot string) string {
-	sysDev := mountSource(systemRoot)
+	sysDev := settings.MountSource(systemRoot)
 	sysDisk := baseDisk(sysDev)
 	var found []string
 	matches, _ := filepath.Glob("/dev/mmcblk*p1")
@@ -345,26 +358,6 @@ func baseDisk(dev string) string {
 		}
 	}
 	return strings.TrimRight(dev, "0123456789")
-}
-
-// mountSource returns the device a path is mounted from, or "".
-func mountSource(path string) string {
-	f, err := os.Open("/proc/mounts")
-	if err != nil {
-		return ""
-	}
-	defer func() {
-		_ = f.Close()
-	}()
-	buf := make([]byte, 64*1024)
-	n, _ := f.Read(buf)
-	for line := range strings.SplitSeq(string(buf[:n]), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[1] == path {
-			return fields[0]
-		}
-	}
-	return ""
 }
 
 // devicePresent reports whether a block device is still enumerated, which is how an ejected card is noticed without touching the dead mount.
@@ -413,17 +406,12 @@ func mergeBIOSFiles(src, dst string) int {
 		if _, statErr := os.Stat(target); statErr == nil {
 			return nil
 		}
-		if copyFile(path, target) == nil {
+		if settings.CopyFile(path, target) == nil {
 			copied++
 		}
 		return nil
 	})
 	return copied
-}
-
-// isMountpoint reports whether a path is a mount point.
-func isMountpoint(path string) bool {
-	return mountSource(path) != ""
 }
 
 // mountFAT mounts a FAT volume at target.

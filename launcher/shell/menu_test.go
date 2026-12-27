@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/jheronimus/minime/launcher/game"
+	"github.com/jheronimus/minime/launcher/library"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/platform/platformtest"
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 func TestOSKCoversAllPrintableASCII(t *testing.T) {
@@ -128,7 +130,7 @@ type stubRun struct {
 	err     error
 
 	applied []appliedCoreOptions
-	slots   []game.Save
+	slots   []library.Save
 	active  int
 	saved   []int
 	loaded  []int
@@ -166,12 +168,12 @@ func (s *stubRun) SetEffect(key, value string) {
 	}
 }
 
-func (s *stubRun) Game() game.Game { return game.Game{Title: "Test", Saves: s.slots} }
+func (s *stubRun) Game() library.Game { return library.Game{Title: "Test", Saves: s.slots} }
 
 func (s *stubRun) SaveStateSlot(slot int) error {
 	s.saved = append(s.saved, slot)
 	if slot >= len(s.slots) {
-		s.slots = append(s.slots, game.Save{Slot: slot, ModTime: time.Now()})
+		s.slots = append(s.slots, library.Save{Slot: slot, ModTime: time.Now()})
 	}
 	s.active = slot + 1
 	return nil
@@ -179,7 +181,7 @@ func (s *stubRun) SaveStateSlot(slot int) error {
 
 func (s *stubRun) ActiveStateSlot() int { return s.active }
 
-func (s *stubRun) Slots() []game.Save { return s.slots }
+func (s *stubRun) Slots() []library.Save { return s.slots }
 
 func (s *stubRun) LoadState(slot int) error {
 	s.loaded = append(s.loaded, slot)
@@ -481,14 +483,14 @@ func TestCycleChoice(t *testing.T) {
 
 func TestCoreOptionsPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	s1 := platform.NewSettingsStore(path)
-	_ = s1.Update(func(cfg *platform.Settings) {
+	s1 := settings.NewSettingsStore(path)
+	_ = s1.Update(func(cfg *settings.Settings) {
 		cfg.CoreOptions = map[string]map[string]string{
 			"genesis_plus_gx": {"region": "pal"},
 		}
 	})
 
-	s2 := platform.NewSettingsStore(path)
+	s2 := settings.NewSettingsStore(path)
 	got := s2.Snapshot().CoreOptions["genesis_plus_gx"]["region"]
 	if got != "pal" {
 		t.Fatalf("expected persisted region=pal, got %q", got)
@@ -496,10 +498,10 @@ func TestCoreOptionsPersistence(t *testing.T) {
 }
 
 func TestMenuScreenScraperPage(t *testing.T) {
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	scraper := game.NewScraper(settings, platformtest.NewWiFi(), t.TempDir(), nil, nil)
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	scraper := library.NewScraper(store, platformtest.NewWiFi(), t.TempDir(), nil, nil)
 	t.Cleanup(func() { _ = scraper.Close() })
-	m := NewMenu(nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), settings, scraper, nil, nil)
+	m := NewMenu(nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), store, scraper, nil, nil)
 	m.Open(false, "")
 
 	// The Interface page hosts the ScreenScraper account entry.
@@ -533,7 +535,7 @@ func TestMenuScreenScraperPage(t *testing.T) {
 	if m.page != int(pageScreenScraper) {
 		t.Fatalf("expected return to ScreenScraper page, got %v", m.page)
 	}
-	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
+	if got := store.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
 		t.Errorf("ScreenscraperUser = %v, want myuser", got)
 	}
 
@@ -547,7 +549,7 @@ func TestMenuScreenScraperPage(t *testing.T) {
 	}
 	m.dlg.field.kb.buf = []rune("secret")
 	m.Update(press(platform.DeviceIDJoypadStart))
-	if got := settings.Snapshot().ScreenscraperPassword; got == nil || *got != "secret" {
+	if got := store.Snapshot().ScreenscraperPassword; got == nil || *got != "secret" {
 		t.Errorf("ScreenscraperPassword = %v, want secret", got)
 	}
 	if got := m.screenScraperItems()[1].value; got != "******" {
@@ -570,7 +572,7 @@ func TestMenuScreenScraperPage(t *testing.T) {
 	if m.dlg == nil {
 		t.Error("empty submit must keep the OSK open")
 	}
-	if got := settings.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
+	if got := store.Snapshot().ScreenscraperUser; got == nil || *got != "myuser" {
 		t.Errorf("rejected submit must keep the login, got %v", got)
 	}
 
@@ -583,7 +585,7 @@ func TestMenuScreenScraperPage(t *testing.T) {
 	if m.Update(press(platform.DeviceIDJoypadB)) != signalNone || m.dlg != nil || m.page != int(pageScreenScraper) {
 		t.Errorf("B must cancel the OSK back to the ScreenScraper page, page=%v", m.page)
 	}
-	if got := settings.Snapshot().ScreenscraperPassword; got == nil || *got != "secret" {
+	if got := store.Snapshot().ScreenscraperPassword; got == nil || *got != "secret" {
 		t.Errorf("cancel must not save, got %v", got)
 	}
 }
@@ -633,8 +635,8 @@ func TestMenuUpdateCheckNeedsNetwork(t *testing.T) {
 }
 
 func TestMenuOSKEmptySubmitRejected(t *testing.T) {
-	settings := platform.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	m := NewMenu(nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), settings, nil, nil, nil)
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	m := NewMenu(nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), store, nil, nil, nil)
 	m.Open(false, "")
 	m.dlg = NewDialog("", "").WithField(&oskInput{heading: "ScreenScraper login", submit: func(string) {}})
 	m.dlg.field.kb.buf = nil
@@ -668,7 +670,7 @@ func TestMenuSaveLoadEntries(t *testing.T) {
 	// Slot 1 is a hole: the Save target. The strip walks the existing slots and
 	// the spare one past the tail, never the hole itself.
 	now := time.Now()
-	slots := []game.Save{{Slot: 0, ModTime: now}, {Slot: 2, ModTime: now.Add(time.Minute)}}
+	slots := []library.Save{{Slot: 0, ModTime: now}, {Slot: 2, ModTime: now.Add(time.Minute)}}
 	backend := &stubRun{slots: slots, active: 1}
 	m := newTestMenu()
 	m.BindRun(backend)

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 func TestLiionPercent(t *testing.T) {
@@ -187,10 +189,10 @@ func installWake(t *testing.T) *fakeWake {
 // TestIdleTimers pins what Power saving arms: a five minute sleep, a thirty
 // minute shutdown window, and the HDMI exemption standing both down.
 func TestIdleTimers(t *testing.T) {
-	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	hdmi := false
 	p := NewPower(PowerDeps{
-		Settings:   settings,
+		Settings:   store,
 		HDMIActive: func() bool { return hdmi },
 	})
 	defer p.Close()
@@ -200,7 +202,7 @@ func TestIdleTimers(t *testing.T) {
 		t.Fatalf("timers without power saving: %+v", timers)
 	}
 
-	if err := settings.Update(func(s *Settings) { s.Power.PowerSaving = new(true) }); err != nil {
+	if err := store.Update(func(s *settings.Settings) { s.Power.PowerSaving = new(true) }); err != nil {
 		t.Fatal(err)
 	}
 	if timers := p.IdleTimers(); timers.Sleep != 5*time.Minute || timers.Shutdown != 30*time.Minute {
@@ -217,7 +219,7 @@ func TestIdleTimers(t *testing.T) {
 	if _, armed := p.IdleTimers().idleLimit(); armed {
 		t.Fatal("idle timers must stand down on HDMI by default")
 	}
-	if err := settings.Update(func(s *Settings) { s.Power.IgnoreHDMI = new(false) }); err != nil {
+	if err := store.Update(func(s *settings.Settings) { s.Power.IgnoreHDMI = new(false) }); err != nil {
 		t.Fatal(err)
 	}
 	if _, armed := p.IdleTimers().idleLimit(); !armed {
@@ -233,12 +235,12 @@ func TestIdleTimers(t *testing.T) {
 // power-off, and behind an auto-sleep it is a window armed on the RTC and
 // decided when the device comes back.
 func TestSleepChainsShutdown(t *testing.T) {
-	settings := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
 	var mu sync.Mutex
 	poweredOff := 0
 	notified := ""
 	p := NewPower(PowerDeps{
-		Settings:        settings,
+		Settings:        store,
 		OnMain:          func(fn func()) { fn() },
 		FrozenPlayback:  func(fn func()) { fn() },
 		PowerOffRequest: func() { mu.Lock(); poweredOff++; mu.Unlock() },
@@ -250,7 +252,7 @@ func TestSleepChainsShutdown(t *testing.T) {
 		defer mu.Unlock()
 		return poweredOff, notified
 	}
-	if err := settings.Update(func(s *Settings) { s.Power.PowerSaving = new(true) }); err != nil {
+	if err := store.Update(func(s *settings.Settings) { s.Power.PowerSaving = new(true) }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -285,7 +287,7 @@ func TestSleepChainsShutdown(t *testing.T) {
 		t.Fatalf("manual sleep armed a %v window with the exemption on", wake.window)
 	}
 	// Strict mode makes a manual sleep carry the same window.
-	if err := settings.Update(func(s *Settings) { s.Power.StrictMode = new(true) }); err != nil {
+	if err := store.Update(func(s *settings.Settings) { s.Power.StrictMode = new(true) }); err != nil {
 		t.Fatal(err)
 	}
 	p.Suspend()
@@ -295,7 +297,7 @@ func TestSleepChainsShutdown(t *testing.T) {
 
 	// With Power saving off, no sleep arms the RTC and an idle device stays on.
 	wake = installWake(t)
-	if err := settings.Update(func(s *Settings) { s.Power.PowerSaving = new(false) }); err != nil {
+	if err := store.Update(func(s *settings.Settings) { s.Power.PowerSaving = new(false) }); err != nil {
 		t.Fatal(err)
 	}
 	p.TouchActivity()
@@ -307,7 +309,7 @@ func TestSleepChainsShutdown(t *testing.T) {
 	if wake.window != 0 {
 		t.Fatalf("idle with power saving off armed a %v alarm", wake.window)
 	}
-	if err := settings.Update(func(s *Settings) { s.Power.PowerSaving = new(true) }); err != nil {
+	if err := store.Update(func(s *settings.Settings) { s.Power.PowerSaving = new(true) }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -322,8 +324,8 @@ func TestSleepChainsShutdown(t *testing.T) {
 
 func TestBrightnessClampAndPersist(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".minime", "config", "settings.json")
-	settings := NewSettingsStore(path)
-	p := NewPower(PowerDeps{Settings: settings})
+	store := settings.NewSettingsStore(path)
+	p := NewPower(PowerDeps{Settings: store})
 	defer p.Close()
 
 	// Without a probed backlight the level clamps to the 1..max range.
@@ -339,7 +341,7 @@ func TestBrightnessClampAndPersist(t *testing.T) {
 	if got := p.Brightness(); got != 1 {
 		t.Fatalf("SetBrightness(0) = %d, want 1", got)
 	}
-	if snap := settings.Snapshot(); snap.Brightness == nil || *snap.Brightness != 1 {
+	if snap := store.Snapshot(); snap.Brightness == nil || *snap.Brightness != 1 {
 		t.Fatalf("brightness not persisted: %v", snap.Brightness)
 	}
 }
@@ -370,18 +372,20 @@ func fakeBacklight(t *testing.T, current, maxLevel int) string {
 
 // TestBrightnessRestoreSurvivesProbe pins the boot ordering: the probe runs
 // first so its maximum and current level are known, and the saved level is
-// restored over them. Restoring first meant the probe overwrote the restored
-// value with the kernel's default, so the in-memory level disagreed with the
-// backlight and the next brightness key stepped from the wrong base.
+// restored over them through settings.Restore. Restoring first meant the probe
+// overwrote the restored value with the kernel's default, so the in-memory
+// level disagreed with the backlight and the next brightness key stepped from
+// the wrong base.
 func TestBrightnessRestoreSurvivesProbe(t *testing.T) {
 	path := fakeBacklight(t, 30, 255)
-	settings := NewSettingsStore(filepath.Join(t.TempDir(), ".minime", "config", "settings.json"))
-	if err := settings.Update(func(s *Settings) { s.Brightness = new(200) }); err != nil {
+	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), ".minime", "config", "settings.json"))
+	if err := store.Update(func(s *settings.Settings) { s.Brightness = new(200) }); err != nil {
 		t.Fatal(err)
 	}
 
-	p := NewPower(PowerDeps{Settings: settings})
+	p := NewPower(PowerDeps{Settings: store})
 	defer p.Close()
+	store.Restore(settings.BootSinks{Brightness: p.SetBrightness})
 
 	if got := p.MaxBrightness(); got != 255 {
 		t.Fatalf("MaxBrightness = %d, want the probed 255", got)

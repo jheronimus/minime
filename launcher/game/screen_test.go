@@ -8,7 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 )
 
 func TestVideoConverterConvert(t *testing.T) {
@@ -270,11 +270,11 @@ func TestEffectsIntegerScale(t *testing.T) {
 }
 
 func TestNormalizeEffects(t *testing.T) {
-	got := normalizeEffects(platform.EffectsConfig{Scaling: "fullscreen", Effect: "crt", Scale: 9})
+	got := normalizeEffects(settings.EffectsConfig{Scaling: "fullscreen", Effect: "crt", Scale: 9})
 	if got.Scaling != "" || got.Effect != "" || got.Scale != 4 {
 		t.Fatalf("normalize = %+v, want zeroed scaling/effect and scale 4", got)
 	}
-	if got := normalizeEffects(platform.EffectsConfig{Scaling: "native", Effect: "grid", Scale: 2}); got.Scaling != "native" || got.Effect != "grid" || got.Scale != 2 {
+	if got := normalizeEffects(settings.EffectsConfig{Scaling: "native", Effect: "grid", Scale: 2}); got.Scaling != "native" || got.Effect != "grid" || got.Scale != 2 {
 		t.Fatalf("valid config was changed: %+v", got)
 	}
 }

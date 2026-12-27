@@ -10,7 +10,9 @@ import (
 	"syscall"
 
 	"github.com/jheronimus/minime/launcher/game"
+	"github.com/jheronimus/minime/launcher/library"
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 	"github.com/jheronimus/minime/launcher/shell"
 )
 
@@ -36,7 +38,7 @@ func InitLogging() {
 }
 
 // RestartUI re-executes the launcher in place. When a game is running its state is written to a temporary slot and carried across the exec; the next process resumes and deletes that slot. Used when the display output changes and Ebiten's GBM backend has to choose a connector again.
-func RestartUI(session *game.GameSession, launch *game.Game) error {
+func RestartUI(session *game.GameSession, launch *library.Game) error {
 	env := make([]string, 0, len(os.Environ())+5)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "MINIME_LAUNCH_") || strings.HasPrefix(kv, "MINIME_RESTART_SLOT=") {
@@ -97,7 +99,7 @@ func PowerOff(audioReady func() (*shell.SoundEffects, bool), restart bool) error
 
 // releaseCardForShutdown drops this process's references to the system card so the shutdown runlevel can actually unmount it: the launcher's working directory and its log file (stdout/stderr, opened by init.d/minime) both live on the card, and either one keeps the FAT volume busy.
 func releaseCardForShutdown() {
-	if root := platform.AppRoot(); root != "." {
+	if root := settings.AppRoot(); root != "." {
 		if wd, err := os.Getwd(); err == nil && (wd == root || strings.HasPrefix(wd, root+"/")) {
 			_ = os.Chdir("/")
 		}

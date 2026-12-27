@@ -1,5 +1,5 @@
 // list.go is the game list: the launcher's main screen. It owns the scanned
-// library (game.GameLibrary), the cursor over it, the art it decodes and the
+// library (library.GameLibrary), the cursor over it, the art it decodes and the
 // one presentation it draws — a row of full-bleed cards, or a TV grid.
 package shell
 
@@ -17,22 +17,23 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jheronimus/minime/launcher/game"
+	"github.com/jheronimus/minime/launcher/library"
 	"github.com/jheronimus/minime/launcher/platform"
+	"github.com/jheronimus/minime/launcher/settings"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
 // GameList is the launcher's game list screen: it owns the on-screen
 // navigation state (cursor, overlays, slide animation) and renders the library
-// that game.GameLibrary scans and watches. All ROM scanning, filewatching,
+// that library.GameLibrary scans and watches. All ROM scanning, filewatching,
 // scraping and artwork decoding live in library.go; this file is presentation
 // and input only.
 type GameList struct {
-	lib *game.GameLibrary
+	lib *library.GameLibrary
 
 	mu       sync.RWMutex
-	games    []game.Game
+	games    []library.Game
 	gamesGen uint64 // bumped on every games assignment; itemsGen is the generation items was built from
 	itemsGen uint64
 	items    []row           // the library rows, rebuilt when the scan changes
@@ -52,12 +53,12 @@ type GameList struct {
 	// browser does not navigate while it is up. pendingLaunch and promptSlot
 	// are the game and slot the answer applies to.
 	prompt        *Dialog
-	pendingLaunch game.Game
+	pendingLaunch library.Game
 	promptSlot    int
 	sfx           *SoundEffects
 
 	// scraper is kept for the game options flow's interactive search.
-	scraper *game.Scraper
+	scraper *library.Scraper
 	// wifi backs the offline gate on that flow.
 	wifi platform.WiFiBackend
 	// openMenu opens the settings page that fixes a blocked action.
@@ -65,10 +66,10 @@ type GameList struct {
 
 	// settings backs the persisted last-game focus and is forwarded to the
 	// library so reconcile can clear it when the game is removed.
-	settings *platform.SettingsStore
+	settings *settings.SettingsStore
 	// pendingFocus is the persisted last-played game the cursor moves to
 	// once it appears in the scan; the data card may mount after boot.
-	pendingFocus *platform.LastGame
+	pendingFocus *settings.LastGame
 
 	// dispatch hands results from background workers (rescrape search,
 	// preview, apply) to the Update goroutine, the only writer of UI state.
@@ -90,14 +91,14 @@ type GameList struct {
 
 // GameListConfig carries the launcher screen's dependencies. Root is the
 // primary ROM root; Roots overrides it when the cards domain has more than
-// one. Sounds, game.Scraper and platform.Settings are optional so tests can
+// one. Sounds, library.Scraper and settings.Settings are optional so tests can
 // build a view with nothing around it.
 type GameListConfig struct {
 	Root     string
 	Roots    []string
 	Sounds   *SoundEffects
-	Scraper  *game.Scraper
-	Settings *platform.SettingsStore
+	Scraper  *library.Scraper
+	Settings *settings.SettingsStore
 	WiFi     platform.WiFiBackend
 }
 
@@ -113,7 +114,7 @@ func NewGameList(cfg GameListConfig) *GameList {
 		wifi:     cfg.WiFi,
 		near:     make(map[string]bool, 16),
 	}
-	b.lib = game.NewGameLibrary(cfg.Root)
+	b.lib = library.NewGameLibrary(cfg.Root)
 	b.lib.SetArtRelease(forgetArt)
 	b.lib.SetNotify(func() {
 		b.refreshGames()
@@ -150,21 +151,25 @@ func (b *GameList) SetRoots(romsDirs []string) {
 	b.lib.SetRoots(romsDirs)
 }
 
-// SetSettings attaches the settings store: its persisted last game seeds the
-// boot focus, and the library clears the pointer when that game is removed.
-func (b *GameList) SetSettings(s *platform.SettingsStore) {
+// SetSettings attaches the settings store; the library clears the persisted
+// last-game pointer when that game is removed.
+func (b *GameList) SetSettings(s *settings.SettingsStore) {
 	b.mu.Lock()
 	b.settings = s
 	b.pendingFocus = nil
-	if s != nil {
-		if g := s.Snapshot().LastGame; g != nil {
-			focus := *g
-			b.pendingFocus = &focus
-		}
-	}
 	b.mu.Unlock()
 	b.lib.SetSettings(s)
 	b.mu.Lock()
+	b.focusPendingLocked()
+	b.mu.Unlock()
+	b.Invalidate()
+}
+
+// FocusLastGame seeds the boot cursor onto the persisted last-played game;
+// settings.Restore calls it once per boot with the store's snapshot.
+func (b *GameList) FocusLastGame(g settings.LastGame) {
+	b.mu.Lock()
+	b.pendingFocus = &g
 	b.focusPendingLocked()
 	b.mu.Unlock()
 	b.Invalidate()
@@ -231,14 +236,14 @@ func (b *GameList) SetStatus(msg string) {
 // Update processes navigation input and returns the chosen game, annotated for
 // launch, if one is chosen. pressed is this frame's edge-detected buttons from
 // the app's input arbiter.
-func (b *GameList) Update(pressed uint32) *game.Game {
+func (b *GameList) Update(pressed uint32) *library.Game {
 	b.dispatch.Drain()
 	b.refreshGames()
 	return b.update(pressed)
 }
 
 // update routes one input poll through the open overlays and the list itself.
-func (b *GameList) update(pressed uint32) *game.Game {
+func (b *GameList) update(pressed uint32) *library.Game {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -313,7 +318,7 @@ func (b *GameList) move(pressed uint32) (moved bool) {
 }
 
 // beginLaunch resolves the game's version before handing it to withPrompt.
-func (b *GameList) beginLaunch(g game.Game) *game.Game {
+func (b *GameList) beginLaunch(g library.Game) *library.Game {
 	launch := b.launchOrPick(g)
 	if launch == nil {
 		return nil
@@ -324,20 +329,20 @@ func (b *GameList) beginLaunch(g game.Game) *game.Game {
 // withPrompt shows the resume prompt when the game already has savestates, so
 // progress is never resumed or restarted by accident. It returns the game only
 // when launching can proceed directly.
-func (b *GameList) withPrompt(g game.Game) *game.Game {
+func (b *GameList) withPrompt(g library.Game) *library.Game {
 	// Savestates stay keyed by the ROM-derived title; only the label the prompt
 	// shows uses the clean game name.
-	g.Saves = game.FindSavestates(g.SaveDir(), game.GameTitle(g.ROM))
+	g.Saves = library.FindSavestates(g.SaveDir(), library.GameTitle(g.ROM))
 	newest := g.NewestSave()
 	if newest == nil {
 		return &g
 	}
 	label := g.Title
 	if label == "" {
-		label = game.ParseBaseTitle(filepath.Base(g.ROM))
+		label = library.ParseBaseTitle(filepath.Base(g.ROM))
 	}
 	b.prompt = NewDialog(label,
-		fmt.Sprintf("Saved %s ago · Slot %d", platform.DescribeAge(time.Since(newest.ModTime)), newest.Slot+1),
+		fmt.Sprintf("Saved %s ago · Slot %d", settings.DescribeAge(time.Since(newest.ModTime)), newest.Slot+1),
 		"Resume", "Start over")
 	b.pendingLaunch = g
 	b.promptSlot = newest.Slot
@@ -346,9 +351,9 @@ func (b *GameList) withPrompt(g game.Game) *game.Game {
 
 // updatePrompt resolves the Resume / Start Over chooser and returns the game
 // with its savestate slot set when the player chooses Resume.
-func (b *GameList) updatePrompt(pressed uint32) *game.Game {
+func (b *GameList) updatePrompt(pressed uint32) *library.Game {
 	d := b.prompt
-	var launch *game.Game
+	var launch *library.Game
 	switch d.Classify(pressed) {
 	case DialogMoved:
 		b.sfx.PlayNav()
@@ -369,8 +374,8 @@ func (b *GameList) updatePrompt(pressed uint32) *game.Game {
 }
 
 // launchOrPick resolves the version to launch: the one remembered in the game's library record, else the game's original (first detected) version.
-func (b *GameList) launchOrPick(g game.Game) *game.Game {
-	record := game.LibraryRecord(g.RomsDir(), g.System, g.Title)
+func (b *GameList) launchOrPick(g library.Game) *library.Game {
+	record := library.LibraryRecord(g.RomsDir(), g.System, g.Title)
 	rom := g.Versions[0].Path
 	if len(g.Versions) > 1 && record.Version != "" {
 		for _, v := range g.Versions {
@@ -382,11 +387,11 @@ func (b *GameList) launchOrPick(g game.Game) *game.Game {
 	}
 	corePath := ""
 	if record.Core != "" {
-		corePath = game.CorePath(record.Core)
+		corePath = library.CorePath(record.Core)
 	}
 	if corePath == "" {
 		var err error
-		corePath, err = game.ResolveCorePath(g.System)
+		corePath, err = library.ResolveCorePath(g.System)
 		if err != nil {
 			b.status = err.Error()
 			return nil
@@ -497,7 +502,7 @@ const (
 
 // artMedia builds the Media for one game card: the scraped art and logo once
 // decoded, empty until then.
-func artMedia(slot *game.ArtSlot) Media {
+func artMedia(slot *library.ArtSlot) Media {
 	if slot != nil && slot.Ready() {
 		return Media{Image: slot.Image(), Logo: slot.Logo()}
 	}
@@ -593,7 +598,7 @@ func (b *GameList) drawGames(dst *ebiten.Image, w, h int) {
 
 	clear(b.near)
 	for i := from; i < to; i++ {
-		b.near[game.ArtKey(b.games[i])] = true
+		b.near[library.ArtKey(b.games[i])] = true
 	}
 	for i := from; i < to; i++ {
 		b.items[i].media = artMedia(b.lib.ArtFor(b.games[i], b.near, thumbW, thumbH))
@@ -659,11 +664,11 @@ var geScreens = [...]geScreenDef{
 // through List.dispatch.
 type gameEdit struct {
 	list    *GameList
-	game    game.Game // the scanned game this flow edits
-	rec     game.Game // its library record
-	cores   []string  // cores installed for the game's system
+	game    library.Game // the scanned game this flow edits
+	rec     library.Game // its library record
+	cores   []string     // cores installed for the game's system
 	romsDir string
-	scraper *game.Scraper
+	scraper *library.Scraper
 
 	stack
 
@@ -673,23 +678,23 @@ type gameEdit struct {
 	alert *Dialog // setup prompt for a blocked rescrape or update
 
 	searching      bool
-	matches        []game.SSMatch
+	matches        []library.SSMatch
 	previewLoading bool
-	previewArt     game.SSMatchArt // bytes applied by X
+	previewArt     library.SSMatchArt // bytes applied by X
 	previewBG      *ebiten.Image
 	previewLogo    *ebiten.Image
-	chosen         game.SSMatch
+	chosen         library.SSMatch
 
 	confirm *Dialog // delete confirmation on geScreenDelete
 }
 
 // newGameEdit opens the editor for g.
-func newGameEdit(list *GameList, g game.Game) *gameEdit {
+func newGameEdit(list *GameList, g library.Game) *gameEdit {
 	return &gameEdit{
 		list:    list,
 		game:    g,
-		rec:     game.LibraryRecord(g.RomsDir(), g.System, g.Title),
-		cores:   game.AvailableCores(g.System),
+		rec:     library.LibraryRecord(g.RomsDir(), g.System, g.Title),
+		cores:   library.AvailableCores(g.System),
 		romsDir: g.RomsDir(),
 		scraper: list.scraper,
 		stack:   newStack(g.Title, "Version", "Core", "Search results", "Match", "Delete game"),
@@ -728,7 +733,7 @@ func (ge *gameEdit) editItems() []row {
 	if len(ge.cores) > 1 {
 		items = append(items, row{
 			name:    "Core",
-			value:   game.CoreDisplayName(ge.chosenCore()),
+			value:   library.CoreDisplayName(ge.chosenCore()),
 			chevron: true,
 			open: func() Signal {
 				ge.enterPage(geScreenCore)
@@ -762,7 +767,7 @@ func (ge *gameEdit) coreItems() []row {
 	items := make([]row, len(ge.cores))
 	chosen := ge.chosenCore()
 	for i, c := range ge.cores {
-		items[i] = row{name: game.CoreDisplayName(c), checked: c == chosen}
+		items[i] = row{name: library.CoreDisplayName(c), checked: c == chosen}
 	}
 	return items
 }
@@ -832,7 +837,7 @@ func (ge *gameEdit) pickRow(b *GameList, pressed uint32, items []row, apply func
 		ge.status = err.Error()
 		return
 	}
-	ge.rec = game.LibraryRecord(ge.romsDir, ge.game.System, ge.game.Title)
+	ge.rec = library.LibraryRecord(ge.romsDir, ge.game.System, ge.game.Title)
 	b.sfx.PlayEnter()
 	ge.backToParent()
 }
@@ -891,14 +896,14 @@ func (ge *gameEdit) updateEdit(b *GameList, pressed uint32) {
 // updateVersion picks the version to remember and returns to the editor.
 func (ge *gameEdit) updateVersion(b *GameList, pressed uint32) {
 	ge.pickRow(b, pressed, ge.versionItems(), func(i int) error {
-		return game.LibrarySetVersion(ge.romsDir, ge.game.System, ge.game.Title, ge.game.Versions[i].RelPath)
+		return library.LibrarySetVersion(ge.romsDir, ge.game.System, ge.game.Title, ge.game.Versions[i].RelPath)
 	})
 }
 
 // updateCore picks the launch core and returns to the editor.
 func (ge *gameEdit) updateCore(b *GameList, pressed uint32) {
 	ge.pickRow(b, pressed, ge.coreItems(), func(i int) error {
-		return game.LibrarySetCore(ge.romsDir, ge.game.System, ge.game.Title, ge.cores[i])
+		return library.LibrarySetCore(ge.romsDir, ge.game.System, ge.game.Title, ge.cores[i])
 	})
 }
 
@@ -939,7 +944,7 @@ func (ge *gameEdit) updatePreview(b *GameList, pressed uint32) {
 					ge.status = err.Error()
 					return
 				}
-				ge.rec = game.LibraryRecord(ge.romsDir, ge.game.System, ge.game.Title)
+				ge.rec = library.LibraryRecord(ge.romsDir, ge.game.System, ge.game.Title)
 				b.sfx.PlayEnter()
 				ge.ResetAll(geScreenEdit)
 				ge.status = ""
@@ -973,7 +978,7 @@ func (ge *gameEdit) updateDelete(b *GameList, pressed uint32) {
 	}
 }
 
-// --- game.Scraper flow ---
+// --- library.Scraper flow ---
 
 // openRescrape starts the rescrape prompt, or raises the setup dialog that
 // explains what is missing first.
@@ -994,7 +999,7 @@ func (ge *gameEdit) openRescrape() {
 // opens the settings page that fixes it.
 func (ge *gameEdit) rescrapeBlocker() *Dialog {
 	switch {
-	case ge.scraper == nil || !game.ScraperSupported():
+	case ge.scraper == nil || !library.ScraperSupported():
 		return setupDialog("Scraping not configured",
 			"This build has no ScreenScraper developer credentials.",
 			func() { ge.leaveForSetup(pageScreenScraper) })
@@ -1056,7 +1061,7 @@ func (ge *gameEdit) startSearch(b *GameList, value string) {
 }
 
 // startPreview fetches a match's art for the preview screen.
-func (ge *gameEdit) startPreview(b *GameList, match game.SSMatch) {
+func (ge *gameEdit) startPreview(b *GameList, match library.SSMatch) {
 	if d := ge.rescrapeBlocker(); d != nil {
 		ge.alert = d
 		return
@@ -1091,7 +1096,7 @@ func (ge *gameEdit) startPreview(b *GameList, match game.SSMatch) {
 }
 
 // deleteGame removes every ROM file of the game (the scan's grouping key is the base title, so disc sets and hidden playlist tracks go with it), its scraped art and its library entry. Savestates are kept.
-func (ge *gameEdit) deleteGame(settings *platform.SettingsStore) error {
+func (ge *gameEdit) deleteGame(settings *settings.SettingsStore) error {
 	sysDir := filepath.Join(ge.romsDir, ge.game.System)
 	err := filepath.WalkDir(sysDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -1102,11 +1107,11 @@ func (ge *gameEdit) deleteGame(settings *platform.SettingsStore) error {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(name))
-		if !game.ValidROMExts[ext] || !strings.EqualFold(game.ParseBaseTitle(name), ge.game.Title) {
+		if !library.ValidROMExts[ext] || !strings.EqualFold(library.ParseBaseTitle(name), ge.game.Title) {
 			return nil
 		}
 		if ext == ".cue" || ext == ".m3u" {
-			for _, ref := range game.ParsePlaylistRefs(path, ext) {
+			for _, ref := range library.ParsePlaylistRefs(path, ext) {
 				_ = os.Remove(filepath.Join(filepath.Dir(path), ref))
 			}
 		}
@@ -1118,14 +1123,14 @@ func (ge *gameEdit) deleteGame(settings *platform.SettingsStore) error {
 	if err != nil {
 		return fmt.Errorf("delete %s: %w", ge.game.Title, err)
 	}
-	game.RemoveGameMedia(settings, ge.romsDir, ge.game.System, ge.game.Title)
-	return game.LibraryRemove(ge.romsDir, ge.game.System, ge.game.Title)
+	library.RemoveGameMedia(settings, ge.romsDir, ge.game.System, ge.game.Title)
+	return library.LibraryRemove(ge.romsDir, ge.game.System, ge.game.Title)
 }
 
 // --- Draw ---
 
 // draw renders the open screen over the browser.
-func (ge *gameEdit) draw(dst *ebiten.Image, w, h int, thumb *game.ArtSlot) {
+func (ge *gameEdit) draw(dst *ebiten.Image, w, h int, thumb *library.ArtSlot) {
 	if ge.alert != nil {
 		ge.alert.Draw(dst)
 		return
@@ -1213,7 +1218,7 @@ func decodeImageBytes(data []byte) image.Image {
 // SetScraper attaches the scraper after construction: the scraper itself needs
 // the browser's art-invalidation and status callbacks, so it cannot be a
 // GameListConfig field.
-func (b *GameList) SetScraper(s *game.Scraper) {
+func (b *GameList) SetScraper(s *library.Scraper) {
 	b.scraper = s
 	b.lib.SetScraper(s)
 }
