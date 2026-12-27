@@ -1412,9 +1412,9 @@ const (
 	IconSymbols            = platform.IconSymbols
 	IconLetters            = platform.IconLetters
 	IconKey                = platform.IconKey
-	IconSignalLow          = platform.IconSignalLow
-	IconSignalMedium       = platform.IconSignalMedium
-	IconSignalHigh         = platform.IconSignalHigh
+	IconWiFiLow            = platform.IconWiFiLow
+	IconWiFiMedium         = platform.IconWiFiMedium
+	IconWiFiHigh           = platform.IconWiFiHigh
 )
 
 type iconKey struct {

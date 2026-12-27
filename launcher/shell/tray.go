@@ -26,15 +26,16 @@ func batteryIcon(percent int, charging bool) IconName {
 	}
 }
 
-// signalIcon picks the Wi-Fi strength glyph for a dBm*100 reading.
-func signalIcon(signal int16) IconName {
+// wifiIcon picks the Wi-Fi strength glyph for a dBm*100 reading: one, two or
+// three arcs, so strength reads from the glyph alone.
+func wifiIcon(signal int16) IconName {
 	switch {
 	case signal >= -6000:
-		return IconSignalHigh
+		return IconWiFiHigh
 	case signal >= -7000:
-		return IconSignalMedium
+		return IconWiFiMedium
 	default:
-		return IconSignalLow
+		return IconWiFiLow
 	}
 }
 
@@ -62,7 +63,7 @@ func DrawStatusBar(dst *ebiten.Image, w int, s StatusBar) {
 	if s.WiFi {
 		icon := IconWifi
 		if s.WiFiSignal != 0 {
-			icon = signalIcon(s.WiFiSignal)
+			icon = wifiIcon(s.WiFiSignal)
 		}
 		items = append(items, barItem{Icon: icon})
 	}

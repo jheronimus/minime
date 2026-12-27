@@ -37,9 +37,9 @@ const (
 	IconSymbols            IconName = "hash"
 	IconLetters            IconName = "case-sensitive"
 	IconKey                IconName = "key-round"
-	IconSignalLow          IconName = "signal-low"
-	IconSignalMedium       IconName = "signal-medium"
-	IconSignalHigh         IconName = "signal-high"
+	IconWiFiLow            IconName = "wifi-low"
+	IconWiFiMedium         IconName = "wifi-medium"
+	IconWiFiHigh           IconName = "wifi-high"
 )
 
 // Placement anchors a notice pill to a screen edge.

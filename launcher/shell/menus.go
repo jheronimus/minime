@@ -569,7 +569,7 @@ func (m *Menu) wifiPageItems() []row {
 		if n.Type != "open" {
 			icons = append(icons, IconKey)
 		}
-		icons = append(icons, signalIcon(n.Signal))
+		icons = append(icons, wifiIcon(n.Signal))
 		right := ""
 		switch {
 		case st.ConnectingPath == n.Path:

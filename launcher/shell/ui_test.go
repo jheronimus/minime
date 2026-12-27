@@ -612,7 +612,7 @@ func TestDialogOwnsItsFooter(t *testing.T) {
 	}
 }
 
-// TestBatteryAndSignalGlyphs pins the tray reading charge and signal strength
+// TestBatteryAndSignalGlyphs pins the tray reading charge and Wi-Fi strength
 // from the glyph alone: every level and charging state has its own icon.
 func TestBatteryAndSignalGlyphs(t *testing.T) {
 	cases := []struct {
@@ -640,15 +640,15 @@ func TestBatteryAndSignalGlyphs(t *testing.T) {
 		dbm  int16
 		want IconName
 	}{
-		{-4500, IconSignalHigh},
-		{-6000, IconSignalHigh},
-		{-6500, IconSignalMedium},
-		{-7000, IconSignalMedium},
-		{-7400, IconSignalLow},
+		{-4500, IconWiFiHigh},
+		{-6000, IconWiFiHigh},
+		{-6500, IconWiFiMedium},
+		{-7000, IconWiFiMedium},
+		{-7400, IconWiFiLow},
 	}
 	for _, s := range signals {
-		if got := signalIcon(s.dbm); got != s.want {
-			t.Errorf("signalIcon(%d) = %q, want %q", s.dbm, got, s.want)
+		if got := wifiIcon(s.dbm); got != s.want {
+			t.Errorf("wifiIcon(%d) = %q, want %q", s.dbm, got, s.want)
 		}
 	}
 }
