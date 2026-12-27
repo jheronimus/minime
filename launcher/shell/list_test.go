@@ -479,7 +479,7 @@ func TestGameEditRescrapeRequiresSetup(t *testing.T) {
 	restore := library.StubScraperEnv("http://127.0.0.1", "http://127.0.0.1")
 	defer restore()
 	scraper := library.NewScraper(settings.NewSettingsStore(filepath.Join(t.TempDir(), "s.json")),
-		platformtest.NewWiFi(), roms, nil, nil)
+		platformtest.NewWiFi(), roms, nil, nil, nil)
 	defer func() { _ = scraper.Close() }()
 	ge.scraper = scraper
 	b.edit = ge
@@ -625,7 +625,7 @@ func rescrapeStub(t *testing.T, romsDir string) *library.Scraper {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	return library.NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil)
+	return library.NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil, nil)
 }
 
 func waitFor(t *testing.T, d time.Duration, cond func() bool) {

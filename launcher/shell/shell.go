@@ -16,6 +16,7 @@ import (
 
 	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/library"
+	"github.com/jheronimus/minime/launcher/logger"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/settings"
 
@@ -44,6 +45,9 @@ type Config struct {
 	// NewUpdater builds the interactive OTA updater for the menu's update
 	// page; nil leaves the page reporting updates as unavailable.
 	NewUpdater func(onMain func(fn func()), setStatus func(string), setBusy func(bool)) Updater
+	// Monitor is the opt-in system profiler shared with the game session and
+	// the scraper; nil or disabled leaves every consumer inert.
+	Monitor *logger.Monitor
 }
 
 // Shell is the Ebiten loop: it owns the machine domains, the game session,
@@ -62,6 +66,7 @@ type Shell struct {
 	settings *settings.SettingsStore
 	sfx      *SoundEffects
 	splash   SplashScreen
+	monitor  *logger.Monitor
 	uiPoll   platform.PadState
 	osd      OSD
 	showFPS  bool
@@ -156,6 +161,7 @@ func NewShell(cfg Config) *Shell {
 		audioWait:  cfg.AudioWait,
 		newUpdater: cfg.NewUpdater,
 		splash:     cfg.Splash,
+		monitor:    cfg.Monitor,
 		splashStop: cfg.SplashStop,
 		ready:      make(chan struct{}),
 		dispatch:   NewDispatcher(),
@@ -248,11 +254,12 @@ func (s *Shell) drawChromeSurface(dst *ebiten.Image, painted bool) {
 		DrawStatusBar(dst, w, s.chrome)
 		s.chromeShown = s.chrome
 	}
+	fps := ebiten.ActualFPS()
+	if s.session != nil {
+		fps = s.session.EmuFPS()
+	}
+	s.monitor.FPS(fps)
 	if s.showFPS {
-		fps := ebiten.ActualFPS()
-		if s.session != nil {
-			fps = s.session.EmuFPS()
-		}
 		DrawFPSOverlay(dst, fps)
 	}
 }
@@ -352,7 +359,7 @@ func (s *Shell) initServices() {
 		Settings: s.settings,
 		WiFi:     wifi,
 	})
-	scraper := library.NewScraper(s.settings, wifi, s.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus)
+	scraper := library.NewScraper(s.settings, wifi, s.cards.RomDirs()[0], browser.InvalidateArt, browser.SetStatus, s.monitor)
 	browser.SetScraper(scraper)
 
 	menu := NewMenu(input, wifi, bt, s.settings, scraper, sfx, s.newUpdater)
@@ -463,6 +470,10 @@ func (s *Shell) close() {
 	if s.wifi != nil {
 		_ = s.wifi.Close()
 	}
+	if s.monitor != nil {
+		s.monitor.Stop()
+		s.monitor.Dump()
+	}
 }
 
 // LaunchFromEnv applies the boot-time launch switches: MINIME_LAUNCH_SYSTEM and
@@ -518,6 +529,7 @@ func (s *Shell) launch(g library.Game) {
 		Input:     s.input,
 		Audio:     s.audio,
 		Settings:  s.settings,
+		Monitor:   s.monitor,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "launch error: %v\n", err)
@@ -792,7 +804,7 @@ func (s *Shell) Update() error {
 			default:
 				return nil
 			}
-			platform.BootProfile("splash.done")
+			logger.Stage("splash.done")
 			s.stopFramebufferSplash()
 			s.splash.Close()
 			s.splash = nil
@@ -859,7 +871,7 @@ func (s *Shell) Draw(screen *ebiten.Image) {
 
 func (s *Shell) draw(screen *ebiten.Image) {
 	if !s.firstFrameLogged {
-		platform.BootProfile("ebiten.first-draw")
+		logger.Stage("ebiten.first-draw")
 		s.firstFrameLogged = true
 	}
 
@@ -868,7 +880,7 @@ func (s *Shell) draw(screen *ebiten.Image) {
 		return
 	}
 	if !s.launcherFirstDrawLogged {
-		platform.BootProfile("launcher.first-draw")
+		logger.Stage("launcher.first-draw")
 		s.launcherFirstDrawLogged = true
 	}
 

@@ -15,6 +15,7 @@ import (
 	"github.com/ebitengine/oto/v3"
 	"github.com/jfreymuth/pulse"
 	"github.com/jfreymuth/pulse/proto"
+	"github.com/jheronimus/minime/launcher/logger"
 	"github.com/jheronimus/minime/launcher/settings"
 )
 
@@ -256,7 +257,7 @@ func (a *Audio) RestoreVolume(level int) {
 
 // openAudioContext creates the process's single oto context. The application name is how the PipeWire routing code finds this process's sink inputs.
 func openAudioContext() (*oto.Context, error) {
-	BootProfile("audio.context.begin")
+	logger.Stage("audio.context.begin")
 	ctx, ready, err := oto.NewContext(&oto.NewContextOptions{
 		SampleRate:      OutputSampleRate,
 		ChannelCount:    2,
@@ -266,14 +267,14 @@ func openAudioContext() (*oto.Context, error) {
 	if err != nil {
 		return nil, err
 	}
-	BootProfile("audio.context.created")
+	logger.Stage("audio.context.created")
 	// The device can accept the connection and then never finish opening (seen
 	// on a TV output when the sink is reconfigured). Waiting is unbounded policy
 	// the launcher cannot afford: a bounded wait keeps boot moving and leaves
 	// volume control usable.
 	select {
 	case <-ready:
-		BootProfile("audio.context.ready")
+		logger.Stage("audio.context.ready")
 	case <-time.After(5 * time.Second):
 		return nil, errors.New("output device did not open")
 	}

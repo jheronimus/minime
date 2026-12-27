@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jheronimus/minime/launcher/logger"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/settings"
 )
@@ -426,6 +427,7 @@ type Scraper struct {
 	romsDir  string
 	onArt    func(system, title string)
 	onStatus func(msg string)
+	monitor  *logger.Monitor // nil or disabled leaves the "scrape" tag inert
 
 	mu      sync.Mutex
 	pending []ssJob
@@ -445,13 +447,14 @@ type ssJob struct {
 }
 
 // NewScraper constructs the scraper and starts its worker goroutine.
-func NewScraper(store *settings.SettingsStore, wifi platform.WiFiBackend, romsDir string, onArt func(system, title string), onStatus func(msg string)) *Scraper {
+func NewScraper(store *settings.SettingsStore, wifi platform.WiFiBackend, romsDir string, onArt func(system, title string), onStatus func(msg string), monitor *logger.Monitor) *Scraper {
 	s := &Scraper{
 		settings: store,
 		wifi:     wifi,
 		romsDir:  romsDir,
 		onArt:    onArt,
 		onStatus: onStatus,
+		monitor:  monitor,
 		queued:   make(chan struct{}, 1),
 		stopCh:   make(chan struct{}),
 	}
@@ -642,6 +645,7 @@ func (s *Scraper) scrapeOne(g Game) error {
 	if len(g.Versions) == 0 {
 		return nil
 	}
+	defer s.monitor.Hold("scrape")()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -769,6 +773,7 @@ func (s *Scraper) report(msg string) {
 
 // SearchGames runs one name search against ScreenScraper.
 func (s *Scraper) SearchGames(ctx context.Context, query string) ([]SSMatch, error) {
+	defer s.monitor.Hold("scrape")()
 	user, pass := s.creds()
 	s.pace()
 	return ssSearch(ctx, user, pass, query)

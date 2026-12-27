@@ -331,7 +331,7 @@ func scraperHarness(t *testing.T, romsDir string) (*Scraper, *atomic.Int32, *ato
 			mu.Lock()
 			defer mu.Unlock()
 			statusEvents = append(statusEvents, msg)
-		})
+		}, nil)
 	t.Cleanup(func() { _ = s.Close() })
 
 	art := func() []string {
@@ -432,7 +432,7 @@ func TestScraperNameFallback(t *testing.T) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	s := NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil)
+	s := NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	s.Enqueue([]Game{{Title: "Super Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}})
@@ -494,7 +494,7 @@ func TestScraperDisabledWithoutCredentials(t *testing.T) {
 
 	// settings.Settings without a ScreenScraper account.
 	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	s := NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil)
+	s := NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	s.Enqueue([]Game{{Title: "Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: "x"}}}})
@@ -527,7 +527,7 @@ func TestScraperPersistsUnmatchedStatus(t *testing.T) {
 		s.ScreenscraperUser = new("user")
 		s.ScreenscraperPassword = new("pass")
 	})
-	s := NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil)
+	s := NewScraper(store, platformtest.NewWiFi(), romsDir, nil, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := Game{Title: "Obscure", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}
@@ -596,7 +596,7 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 
 	wifi := platformtest.NewWiFi()
 	_ = wifi.SetPowered(false) // no ConnectedSSID anymore
-	s := NewScraper(store, wifi, romsDir, nil, nil)
+	s := NewScraper(store, wifi, romsDir, nil, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	game := Game{Title: "Game", System: "sfc", Versions: []struct{ Label, Path, RelPath string }{{Path: rom}}}
@@ -682,7 +682,7 @@ func TestScraperInteractiveRescrape(t *testing.T) {
 	var artEvents []string
 	s := NewScraper(store, platformtest.NewWiFi(), romsDir, func(system, title string) {
 		artEvents = append(artEvents, system+"/"+title)
-	}, nil)
+	}, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	art, err := s.MatchArt(context.Background(), SSMatch{ID: "126", Name: "Sonic"})

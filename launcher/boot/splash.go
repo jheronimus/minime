@@ -23,6 +23,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/jheronimus/minime/launcher/logger"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/shell"
 
@@ -324,12 +325,12 @@ func RunFramebufferSplash(s *SplashState, stop <-chan struct{}) {
 	}
 	fb, err := openFramebufferConsole()
 	if err != nil {
-		platform.BootProfile("splash.fb.open.failed")
+		logger.Stage("splash.fb.open.failed")
 		return
 	}
 	defer fb.close()
 
-	platform.BootProfile("splash.fb.open.done")
+	logger.Stage("splash.fb.open.done")
 	_ = os.WriteFile("/sys/class/graphics/fb0/blank", []byte("0\n"), 0644)
 	setConsoleGraphicsMode()
 
@@ -350,17 +351,17 @@ func RunFramebufferSplash(s *SplashState, stop <-chan struct{}) {
 // animation and its chime stay in sync; powering up the codec costs about a
 // second on these SoCs, and it used to run before the screen was lit.
 func RunPreEbitenSplash(shutdown bool, audioReady func() (*shell.SoundEffects, bool), fifoPath string, bgInit func()) bool {
-	platform.BootProfile("drm.open.begin")
+	logger.Stage("drm.open.begin")
 	disp, err := openDRMDumbDisplay()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "boot-profile elapsed=%s stage=drm.open.failed error=%q\n",
-			platform.BootElapsed().Round(time.Millisecond), err)
+			logger.BootElapsed().Round(time.Millisecond), err)
 		if bgInit != nil {
 			bgInit()
 		}
 		return false
 	}
-	platform.BootProfile("drm.open.done")
+	logger.Stage("drm.open.done")
 	defer disp.close()
 
 	var bgDone chan struct{}
@@ -408,15 +409,15 @@ const chargingScreenTimeout = 5 * time.Second
 // would boot its whole OS just to charge — and would stay powered (and warm)
 // all night on the charger.
 func RunChargingScreen() int {
-	platform.BootProfile("charging.drm.begin")
+	logger.Stage("charging.drm.begin")
 	disp, err := openInitramfsDisplay()
 	if err != nil {
 		// No display to draw on; fall back to a normal boot rather than
 		// powering off a device the user cannot see.
-		platform.BootProfile("charging.drm.failed")
+		logger.Stage("charging.drm.failed")
 		return 0
 	}
-	platform.BootProfile("charging.drm.done")
+	logger.Stage("charging.drm.done")
 	defer disp.close()
 
 	fonts := newCPUFonts(shell.UIFontData(), shell.DesignScale(disp.h))
@@ -437,7 +438,7 @@ func RunChargingScreen() int {
 		draw.Draw(frame, frame.Bounds(), image.NewUniform(shell.Palette.BG), image.Point{}, draw.Src)
 		splash.drawCPU(frame, fonts)
 		if firstFrame {
-			platform.BootProfile("charging.first-frame")
+			logger.Stage("charging.first-frame")
 			firstFrame = false
 		}
 		return false
@@ -509,12 +510,12 @@ func scenePainter(s *SplashState, fonts *cpuFonts, frame *image.RGBA) func() boo
 		_, started := s.Elapsed()
 		if started && !wasStarted {
 			wasStarted = true
-			platform.BootProfile("splash.animation-started")
+			logger.Stage("splash.animation-started")
 		}
 		draw.Draw(frame, frame.Bounds(), image.NewUniform(shell.Palette.BG), image.Point{}, draw.Src)
 		s.drawCPU(frame, fonts)
 		if firstFrame {
-			platform.BootProfile("splash.first-frame")
+			logger.Stage("splash.first-frame")
 			firstFrame = false
 		}
 		return done

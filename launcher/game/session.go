@@ -20,6 +20,7 @@ import (
 	"unsafe"
 
 	"github.com/jheronimus/minime/launcher/library"
+	"github.com/jheronimus/minime/launcher/logger"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/settings"
 
@@ -36,6 +37,9 @@ type SessionConfig struct {
 	Input     *platform.InputService
 	Audio     *platform.Audio
 	Settings  *settings.SettingsStore
+	// Monitor is the opt-in system profiler; nil or disabled leaves the
+	// stage timings and the "game" activity tag inert.
+	Monitor *logger.Monitor
 }
 
 // GameSession coordinates execution of an active Libretro core and ROM.
@@ -70,9 +74,11 @@ type GameSession struct {
 	hw       *hwGL
 	hwFrames int
 
-	// prof measures the emulation frame when MINIME_PROFILE is set, splitting
+	// prof times the emulation frame when MINIME_PROFILE is set, splitting
 	// the core's own work from the frontend readback. It is inert otherwise.
-	prof *frameProfiler
+	prof *logger.Monitor
+	// unhold releases the session's "game" activity tag on Close.
+	unhold func()
 
 	// inputStates are latched once per core frame by the core's input poll so
 	// button queries are a shift instead of a device scan. Index is the
@@ -128,6 +134,8 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	sysInfo := core.GetSystemInfo()
 
 	s := &GameSession{core: core, video: cfg.Video, input: cfg.Input, sound: NewSound()}
+	s.prof = cfg.Monitor
+	s.unhold = s.prof.Hold("game")
 
 	var (
 		romData   []byte
@@ -137,6 +145,9 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	// fail releases the core and any extracted ROM on every load error path.
 	initCalled := false
 	fail := func(err error) (*GameSession, error) {
+		if s.unhold != nil {
+			s.unhold()
+		}
 		if initCalled {
 			core.Deinit()
 		} else {
@@ -189,7 +200,6 @@ func NewGameSession(cfg SessionConfig) (*GameSession, error) {
 	s.settings = cfg.Settings
 	s.coreOptions = make(map[string]string)
 	s.persistedOptions = persistedCoreOptions(cfg.Settings, game.RomsDir(), game.System, game.Title, coreID)
-	s.prof = newFrameProfiler()
 
 	// The screen exists before the core can publish geometry: retro_init and
 	// retro_load_game both fire SET_GEOMETRY callbacks through applyGeometry.
@@ -459,14 +469,12 @@ func (s *GameSession) hwFrame(width, height int) {
 	if s.hw == nil || width <= 0 || height <= 0 {
 		return
 	}
-	start := s.prof.now()
+	readback := s.prof.Begin("readback")
 	buf := s.screen.begin(width, height)
 	if !s.hw.readFrame(buf, width, height) {
 		return
 	}
-	if s.prof != nil {
-		s.prof.record(&s.prof.readback, start)
-	}
+	readback.End()
 	if s.hwFrames == 0 {
 		fmt.Fprintf(os.Stderr, "hwgl: first frame %dx%d\n", width, height)
 	}
@@ -546,12 +554,9 @@ func (s *GameSession) coreLoop(stop <-chan struct{}) {
 	for {
 		// tick spans retro_run and the readback our video callback does inside
 		// it, so core = tick - readback is the core's own CPU cost.
-		tickStart := s.prof.now()
+		tick := s.prof.Begin("tick")
 		s.Tick()
-		if s.prof != nil {
-			s.prof.record(&s.prof.tick, tickStart)
-			s.prof.frame()
-		}
+		tick.End()
 		s.emuFrames.Add(1)
 
 		period := time.Duration(float64(time.Second) / s.Rate())
@@ -865,6 +870,9 @@ func (s *GameSession) Layout(w, h int) (int, int) {
 // Close gracefully releases session resources.
 func (s *GameSession) Close() error {
 	s.stopCore()
+	if s.unhold != nil {
+		s.unhold()
+	}
 	hw := s.hw
 	s.hw = nil
 	if hw != nil {

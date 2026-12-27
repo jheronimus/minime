@@ -499,7 +499,7 @@ func TestCoreOptionsPersistence(t *testing.T) {
 
 func TestMenuScreenScraperPage(t *testing.T) {
 	store := settings.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
-	scraper := library.NewScraper(store, platformtest.NewWiFi(), t.TempDir(), nil, nil)
+	scraper := library.NewScraper(store, platformtest.NewWiFi(), t.TempDir(), nil, nil, nil)
 	t.Cleanup(func() { _ = scraper.Close() })
 	m := NewMenu(nil, platformtest.NewWiFi(), platformtest.NewBluetooth(), store, scraper, nil, nil)
 	m.Open(false, "")

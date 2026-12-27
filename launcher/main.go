@@ -15,6 +15,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/jheronimus/minime/launcher/boot"
 	"github.com/jheronimus/minime/launcher/game"
+	"github.com/jheronimus/minime/launcher/logger"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/settings"
 	"github.com/jheronimus/minime/launcher/shell"
@@ -33,6 +34,12 @@ func main() {
 	}
 	initRuntime()
 	platform.PrepareDisplayOutput()
+
+	// The monitor samples the whole process lifetime, boot included; it is
+	// inert unless MINIME_PROFILE is set. pprof is a separate opt-in endpoint.
+	monitor := logger.NewMonitor()
+	monitor.Start()
+	logger.StartPprof()
 
 	stop, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -73,6 +80,7 @@ func main() {
 		AudioWait:  audio.wait,
 		Splash:     splash,
 		SplashStop: splashStop,
+		Monitor:    monitor,
 		NewUpdater: func(onMain func(func()), setStatus func(string), setBusy func(bool)) shell.Updater {
 			return boot.NewUpdater(onMain, setStatus, setBusy)
 		},
@@ -93,7 +101,7 @@ func main() {
 	}()
 	defer app.Close()
 
-	platform.BootProfile("ebiten.run.begin")
+	logger.Stage("ebiten.run.begin")
 	if err := ebiten.RunGame(app); err != nil && !errors.Is(err, ebiten.Termination) {
 		fatal(fmt.Errorf("launcher: %w", err))
 	}
@@ -115,8 +123,8 @@ func fatal(err error) {
 // chdir and the musl process-name fixups — all before any GL/DRM call — then
 // the directory layout and a sweep of stale ROM extractions.
 func initRuntime() {
-	boot.InitLogging()
-	platform.BootProfile("main.start")
+	logger.Init()
+	logger.Stage("main.start")
 
 	// Regenerable caches stay off the FAT card: Mesa reads its shader cache
 	// during Ebiten/GL initialization, so tmpfs avoids card page-in on every
@@ -139,7 +147,7 @@ func initRuntime() {
 	if root := settings.AppRoot(); root != "." {
 		_ = os.Chdir(root)
 	}
-	platform.BootProfile("runtime.ready")
+	logger.Stage("runtime.ready")
 
 	// initMusl fixes uninitialized process name pointers in musl libc.
 	// Purego/non-CGO Go binaries bypass musl's __libc_start_main, leaving
@@ -171,23 +179,23 @@ func initRuntime() {
 	// Reclaim ROM extractions from a run that was killed before it could clean
 	// up; without this a 32 MB /tmp fills after a handful of power losses.
 	game.SweepStaleTempROMs()
-	platform.BootProfile("startup.cleanup.done")
+	logger.Stage("startup.cleanup.done")
 }
 
 // bootSettings loads the persisted settings. It runs before anything that needs the user's volume.
 func bootSettings() *settings.SettingsStore {
-	platform.BootProfile("settings.load.begin")
+	logger.Stage("settings.load.begin")
 	store := settings.NewSettingsStore(settings.DefaultSettingsPath())
-	platform.BootProfile("settings.load.done")
+	logger.Stage("settings.load.done")
 	return store
 }
 
 // bootCards probes the hardware and both SD slots. The boot card is mounted by the initramfs; cards inserted later are picked up by the cards loop.
 func bootCards() *platform.CardManager {
 	cards := platform.NewCardManager(settings.AppRoot())
-	platform.BootProfile("cards.probe.begin")
+	logger.Stage("cards.probe.begin")
 	cards.Probe()
-	platform.BootProfile("cards.probe.done")
+	logger.Stage("cards.probe.done")
 	return cards
 }
 
@@ -203,7 +211,7 @@ type audioBoot struct {
 }
 
 func bootAudio(store *settings.SettingsStore, boot, shutdown shell.Sound) *audioBoot {
-	platform.BootProfile("audio.init.begin")
+	logger.Stage("audio.init.begin")
 	b := &audioBoot{ready: make(chan struct{})}
 	go func() {
 		defer close(b.ready)
@@ -237,9 +245,9 @@ func bootAudio(store *settings.SettingsStore, boot, shutdown shell.Sound) *audio
 					// volume is the one setting restored here rather than with
 					// the shell's other services.
 					store.Restore(settings.BootSinks{Volume: r.a.RestoreVolume})
-					platform.BootProfile("audio.init.done")
+					logger.Stage("audio.init.done")
 					b.sfx = shell.NewSoundEffects(r.a, store, boot, shutdown)
-					platform.BootProfile("sfx.init.done")
+					logger.Stage("sfx.init.done")
 					return
 				}
 				lastErr = r.err

@@ -11,31 +11,16 @@ import (
 
 	"github.com/jheronimus/minime/launcher/game"
 	"github.com/jheronimus/minime/launcher/library"
+	"github.com/jheronimus/minime/launcher/logger"
 	"github.com/jheronimus/minime/launcher/platform"
 	"github.com/jheronimus/minime/launcher/settings"
 	"github.com/jheronimus/minime/launcher/shell"
 )
 
-// launcherLog is the per-boot log file the launcher opens for itself. With the
-// service running under supervise-daemon, the supervisor's stdio cannot point at
-// the card (it would keep the FAT volume busy at shutdown, when the supervisor
-// outlives the launcher), so the launcher owns the descriptor and closes it in
-// releaseCardForShutdown.
-var launcherLog *os.File
-
-// initLogging points stderr at the per-boot log the init script names, so crash output survives the boot and the supervisor can keep its own stdio closed.
-func InitLogging() {
-	path := os.Getenv("MINIME_LOG_FILE")
-	if path == "" {
-		return
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return
-	}
-	launcherLog = f
-	os.Stderr = f
-}
+// The per-boot log file lives in the logger package: the launcher opens it for
+// itself because, under supervise-daemon, the supervisor's stdio cannot point
+// at the card (it would keep the FAT volume busy at shutdown, when the
+// supervisor outlives the launcher).
 
 // RestartUI re-executes the launcher in place. When a game is running its state is written to a temporary slot and carried across the exec; the next process resumes and deletes that slot. Used when the display output changes and Ebiten's GBM backend has to choose a connector again.
 func RestartUI(session *game.GameSession, launch *library.Game) error {
@@ -106,10 +91,7 @@ func releaseCardForShutdown() {
 	}
 	// Nothing useful can be logged after this point, and a held log file is
 	// enough to keep the card from unmounting.
-	if launcherLog != nil {
-		_ = launcherLog.Close()
-		launcherLog = nil
-	}
+	logger.Close()
 	_ = syscall.Close(1)
 	_ = syscall.Close(2)
 }
