@@ -30,6 +30,7 @@ const (
 	signalNone Signal = iota
 	SignalClose
 	SignalQuitGame
+	SignalPoweroff
 	// SignalDiscSwapped closes the menu after a tray change so the shell can
 	// show the swap notice over the resumed game.
 	SignalDiscSwapped
@@ -482,10 +483,15 @@ func (m *Menu) mainItems() []row {
 				open:  func() Signal { m.sfx.PlayEnter(); m.openTray(); return signalNone },
 			})
 		}
-		return append(items, row{
+		items = append(items, row{
 			name:        "Quit",
 			destructive: true,
 			open:        func() Signal { m.sfx.PlayBack(); m.Close(); return SignalQuitGame },
+		})
+		return append(items, row{
+			name:        "Power off",
+			destructive: true,
+			open:        func() Signal { m.sfx.PlayBack(); m.Close(); return SignalPoweroff },
 		})
 	}
 
@@ -496,6 +502,7 @@ func (m *Menu) mainItems() []row {
 		{name: "Interface", open: func() Signal { m.enterPage(pageInterface); return signalNone }},
 		{name: "Time", open: func() Signal { m.enterPage(pageTime); return signalNone }},
 		{name: "Check for updates", open: func() Signal { m.sfx.PlayEnter(); m.startUpdateCheck(); return signalNone }},
+		{name: "Power off", destructive: true, open: func() Signal { m.sfx.PlayBack(); m.Close(); return SignalPoweroff }},
 	}
 	return items
 }

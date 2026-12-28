@@ -62,7 +62,7 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(false, "")
 	sysItems := m.mainItems()
-	wantSystem := []string{"Wi-Fi", "Bluetooth", "Power", "Interface", "Time", "Check for updates"}
+	wantSystem := []string{"Wi-Fi", "Bluetooth", "Power", "Interface", "Time", "Check for updates", "Power off"}
 	if len(sysItems) != len(wantSystem) {
 		t.Fatalf("expected %d system rows, got %+v", len(wantSystem), sysItems)
 	}
@@ -74,7 +74,7 @@ func TestMenuContextSwitching(t *testing.T) {
 
 	m.Open(true, "Super Mario")
 	gameItems := m.mainItems()
-	wantGame := []string{"Continue", "Save", "Load", "Options", "Quit"}
+	wantGame := []string{"Continue", "Save", "Load", "Options", "Quit", "Power off"}
 	if len(gameItems) != len(wantGame) {
 		t.Fatalf("expected %d in-game rows, got %+v", len(wantGame), gameItems)
 	}
@@ -99,10 +99,21 @@ func TestMenuContextSwitching(t *testing.T) {
 		t.Fatal("expected menu to close on Quit")
 	}
 
-	// Power is a launcher-only page: the in-game menu only leaves the game.
+	m.Open(true, "Super Mario")
+	m.Cur().sel = 5
+	if act := m.Update(press(platform.DeviceIDJoypadA)); act != SignalPoweroff || m.IsOpen() {
+		t.Fatalf("expected SignalPoweroff in-game, act=%v open=%v", act, m.IsOpen())
+	}
+
+	// Power settings remain available from the launcher menu.
 	m.Open(false, "")
 	if act := selectRow(t, m, "Power"); act != signalNone || m.page != int(pagePower) {
 		t.Fatalf("expected the Power page, page=%v act=%v", m.page, act)
+	}
+
+	m.Open(false, "")
+	if act := selectRow(t, m, "Power off"); act != SignalPoweroff || m.IsOpen() {
+		t.Fatalf("expected SignalPoweroff in launcher, act=%v open=%v", act, m.IsOpen())
 	}
 }
 

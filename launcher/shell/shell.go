@@ -841,6 +841,8 @@ func (s *Shell) Update() error {
 			})
 		case SignalQuitGame:
 			s.closeSession()
+		case SignalPoweroff:
+			s.requestPowerOff()
 		}
 		return nil
 	}
