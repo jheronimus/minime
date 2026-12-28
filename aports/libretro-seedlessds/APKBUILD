@@ -102,8 +102,11 @@ prepare() {
 }
 
 build() {
+	# abuild exports CC="ccache gcc"; CMake's ASM detection then picks bare
+	# ccache as the assembler and memhooks.S fails to compile. Pin gcc.
 	cmake -G "Unix Makefiles" -B build \
 		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_ASM_COMPILER=gcc \
 		-DSEEDLESS_THIRD_PARTY_DIR="$builddir/tp"
 	cmake --build build -j"$(nproc)"
 }
