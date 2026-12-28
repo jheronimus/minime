@@ -357,7 +357,6 @@ func drawRow(dst *ebiten.Image, r image.Rectangle, it row, sel bool, st rowStyle
 	if it.value != "" {
 		if it.chevron {
 			drawIcon(dst, IconChevronRight, image.Rect(vx-12, rc-6, vx, rc+6), valueColor)
-			vx -= 16
 		}
 		// The value sits on the label's baseline, not on its own box center.
 		DrawText(dst, it.value, float64(r.Max.X-padX),

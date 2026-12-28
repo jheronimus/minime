@@ -49,6 +49,13 @@ var (
 	ssHTTP        = &http.Client{}
 	ssMinInterval = time.Second
 	ssOfflineWait = 30 * time.Second
+
+	// ssStall is how long a response may stay silent before its connection is
+	// abandoned and resumed. A transfer that keeps delivering bytes is never
+	// interrupted, however slow it is: only a connection that stops moving is
+	// a stall. ssMaxBody caps one document so a resume loop cannot fill memory.
+	ssStall   = 15 * time.Second
+	ssMaxBody = int64(8 << 20)
 )
 
 // ssRegions is the artwork region priority order.
@@ -89,6 +96,7 @@ var (
 	ErrServerSaturated = errors.New("screenscraper: server overloaded")
 	ErrAPIClosed       = errors.New("screenscraper: API closed")
 	ErrAuth            = errors.New("screenscraper: authentication failed")
+	ErrStalled         = errors.New("screenscraper: transfer stalled")
 )
 
 // ssMedia is one artwork entry of a jeuInfos response. ScreenScraper returns
@@ -300,22 +308,12 @@ func ssFetchMedias(ctx context.Context, q url.Values) ([]ssMedia, error) {
 
 // ssGet performs a GET against the ScreenScraper API and maps the documented HTTP statuses to their sentinel errors.
 func ssGet(ctx context.Context, rawURL string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	body, status, err := ssTransfer(ctx, rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("screenscraper: building request: %w", err)
-	}
-	resp, err := ssHTTP.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("screenscraper: request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return nil, fmt.Errorf("screenscraper: reading response: %w", err)
+		return nil, err
 	}
 
-	switch resp.StatusCode {
+	switch status {
 	case http.StatusOK:
 		return body, nil
 	case http.StatusBadRequest:
@@ -337,8 +335,139 @@ func ssGet(ctx context.Context, rawURL string) ([]byte, error) {
 	case http.StatusRequestHeaderFieldsTooLarge: // reused as "too many unknown roms"
 		return nil, fmt.Errorf("%w: too many unknown roms", ErrQuotaExceeded)
 	default:
-		return nil, fmt.Errorf("screenscraper: HTTP %d: %s", resp.StatusCode, ssTrimBody(body))
+		return nil, fmt.Errorf("screenscraper: HTTP %d: %s", status, ssTrimBody(body))
 	}
+}
+
+// ssTransfer fetches rawURL and reassembles its body across stalled
+// connections. The path from this device to the ScreenScraper endpoints stops a
+// download dead after roughly twenty kilobytes, so one GET never completes a
+// jeuInfos document: asking for the remaining bytes with a Range header turns
+// that ceiling into a handful of small requests instead of a truncated answer.
+func ssTransfer(ctx context.Context, rawURL string) ([]byte, int, error) {
+	var body []byte
+	status := 0
+	for {
+		chunk, code, done, _, err := ssTransferOnce(ctx, rawURL, int64(len(body)))
+		if err != nil {
+			return nil, 0, err
+		}
+		if status == 0 {
+			status = code
+		}
+		// A resumed request the server answered in full (it ignored Range)
+		// restarts the document, so nothing already read can be kept: appending
+		// it would silently graft a second copy onto the partial body.
+		if len(body) > 0 && code != http.StatusPartialContent {
+			return nil, 0, fmt.Errorf("%w after %d bytes", ErrStalled, len(body))
+		}
+		body = append(body, chunk...)
+		// Error pages are small and never worth resuming; a finished body is
+		// simply complete.
+		if status != http.StatusOK || done {
+			return body, status, nil
+		}
+		if len(chunk) == 0 {
+			return nil, 0, fmt.Errorf("%w after %d bytes", ErrStalled, len(body))
+		}
+	}
+}
+
+// ssTransferOnce performs one GET, asking for the bytes from offset onward when
+// offset is positive. It reports the bytes read before the connection went
+// quiet, the status, whether the body reached its end, and the full length the
+// response declares (-1 when it does not say).
+func ssTransferOnce(ctx context.Context, rawURL string, offset int64) (chunk []byte, status int, done bool, total int64, err error) {
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, 0, false, 0, fmt.Errorf("screenscraper: building request: %w", err)
+	}
+	if offset > 0 {
+		req.Header.Set("Range", "bytes="+strconv.FormatInt(offset, 10)+"-")
+	}
+	resp, err := ssHTTP.Do(req)
+	if err != nil {
+		return nil, 0, false, 0, fmt.Errorf("screenscraper: request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	// A silent connection is only recognisable as dead once it stays silent:
+	// give up after ssStall without a single byte, and push that deadline out
+	// on every byte that arrives.
+	timer := time.AfterFunc(ssStall, cancel)
+	defer timer.Stop()
+	chunk, readErr := io.ReadAll(io.LimitReader(&ssStallReader{r: resp.Body, timer: timer}, ssMaxBody))
+	// Only the caller can end this request for good: a deadline of its own, or
+	// shutdown. Everything else is the link going quiet, and the bytes that did
+	// arrive are worth keeping so the caller can ask for the rest.
+	if readErr != nil && ctx.Err() != nil {
+		return nil, 0, false, 0, ctx.Err()
+	}
+	// Deflate and friends decode to EOF on a truncated stream, so only the
+	// declared length says whether the document is complete, and a clean read is
+	// the only thing that can complete it. A response declaring no length is
+	// readable to EOF alone, which this read has reached.
+	total = ssContentTotal(resp)
+	done = readErr == nil && (total < 0 || int64(len(chunk))+offsetFor(resp) >= total)
+	return chunk, resp.StatusCode, done, total, nil
+}
+
+// offsetFor reports where the returned body starts within the document: a
+// partial response states it in Content-Range, and a full one starts at zero.
+func offsetFor(resp *http.Response) int64 {
+	if resp.StatusCode != http.StatusPartialContent {
+		return 0
+	}
+	rng := resp.Header.Get("Content-Range")
+	_, after, ok := strings.Cut(rng, "bytes ")
+	if !ok {
+		return 0
+	}
+	first, _, ok := strings.Cut(after, "-")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.ParseInt(first, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// ssStallReader extends a request's stall deadline by ssStall on every read that
+// delivers bytes. Its timer cancels the request, which surfaces as a read
+// error, so a transfer that is slow but alive is never interrupted.
+type ssStallReader struct {
+	r     io.Reader
+	timer *time.Timer
+}
+
+func (s *ssStallReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		s.timer.Reset(ssStall)
+	}
+	return n, err
+}
+
+// ssContentTotal reports the full body length a response declares, or -1 when
+// it does not declare one.
+func ssContentTotal(resp *http.Response) int64 {
+	if cr := resp.Header.Get("Content-Range"); cr != "" {
+		_, after, ok := strings.Cut(cr, "/")
+		if !ok {
+			return -1
+		}
+		n, err := strconv.ParseInt(after, 10, 64)
+		if err != nil {
+			return -1
+		}
+		return n
+	}
+	return resp.ContentLength
 }
 
 // ssTrimBody shortens a plain-text error body for display.
@@ -373,21 +502,17 @@ func ssPickMediaTypes(medias []ssMedia, mediaTypes ...string) (url, format strin
 	return "", "", false
 }
 
-// ssFetch downloads a URL and returns its body.
+// ssFetch downloads a URL and returns its body, resuming it the same way the
+// API documents are resumed.
 func ssFetch(ctx context.Context, rawURL string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	body, status, err := ssTransfer(ctx, rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("downloading media: %w", err)
 	}
-	resp, err := ssHTTP.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("downloading media: %w", err)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("downloading media: HTTP %d", status)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("downloading media: HTTP %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	return body, nil
 }
 
 // SSMediaDir is where scraped art lives for a system. The dot-prefixed .info directory is ignored by the ROM scanner and file watcher.
@@ -901,13 +1026,17 @@ func StubScraperEnv(baseURL, searchURL string) func() {
 	oldBase, oldSearch := ssBaseURL, ssSearchURL
 	oldID, oldPass := ssDevID, ssDevPassword
 	oldMin, oldWait := ssMinInterval, ssOfflineWait
+	oldStall := ssStall
 	ssBaseURL, ssSearchURL = baseURL, searchURL
 	ssDevID, ssDevPassword = "dev", "devpass"
 	ssMinInterval, ssOfflineWait = 0, 50*time.Millisecond
+	// A stub that goes quiet must not make the test wait the production stall.
+	ssStall = 100 * time.Millisecond
 	return func() {
 		ssBaseURL, ssSearchURL = oldBase, oldSearch
 		ssDevID, ssDevPassword = oldID, oldPass
 		ssMinInterval, ssOfflineWait = oldMin, oldWait
+		ssStall = oldStall
 	}
 }
 

@@ -134,7 +134,7 @@ func TestScanZones(t *testing.T) {
 
 func TestDetectTimezone(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte(`{"timezone":{"id":"Europe/Moscow"}}`))
+		_, _ = w.Write([]byte(`{"timezone":{"id":"Europe/Moscow"}}`))
 	}))
 	defer srv.Close()
 
@@ -153,7 +153,7 @@ func TestDetectTimezone(t *testing.T) {
 
 func TestDetectTimezoneRejectsUnknownZone(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte(`{"timezone":{"id":"Nowhere/Land"}}`))
+		_, _ = w.Write([]byte(`{"timezone":{"id":"Nowhere/Land"}}`))
 	}))
 	defer srv.Close()
 

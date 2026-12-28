@@ -39,7 +39,7 @@ func TestKeyTesterHoldsLit(t *testing.T) {
 	if pos["L1"].row != pos["R1"].row || pos["L1"].half >= pos["R1"].half {
 		t.Fatalf("shoulders not on one top row: L1=%+v R1=%+v", pos["L1"], pos["R1"])
 	}
-	if !(pos["X"].row < pos["Y"].row && pos["Y"].row < pos["B"].row) || pos["X"].half <= pos["Y"].half {
+	if pos["X"].row >= pos["Y"].row || pos["Y"].row >= pos["B"].row || pos["X"].half <= pos["Y"].half {
 		t.Fatalf("face buttons not in a diamond: %+v", pos)
 	}
 

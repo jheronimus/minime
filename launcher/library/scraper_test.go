@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -720,5 +721,120 @@ func TestScraperInteractiveRescrape(t *testing.T) {
 	}
 	if len(artEvents) != 1 || artEvents[0] != "md/Sonic" {
 		t.Errorf("art events = %v", artEvents)
+	}
+}
+
+// stallDoc builds a JSON document long enough that a partial read is unmistakably
+// short of the whole.
+func stallDoc() []byte {
+	doc := bytes.Repeat([]byte("a"), 20000)
+	return append(doc, []byte(`{"response":{"jeu":{"medias":[]}}}`)...)
+}
+
+// rangeStart reads the offset a Range request asks for, 0 when it asks for everything.
+func rangeStart(t *testing.T, r *http.Request) int {
+	t.Helper()
+	rng := r.Header.Get("Range")
+	if rng == "" {
+		return 0
+	}
+	first, _, ok := strings.Cut(strings.TrimPrefix(rng, "bytes="), "-")
+	if !ok {
+		t.Errorf("unexpected Range header %q", rng)
+		return 0
+	}
+	n, err := strconv.Atoi(first)
+	if err != nil {
+		t.Errorf("unexpected Range header %q: %v", rng, err)
+	}
+	return n
+}
+
+// TestSSTransferResumesStalledBody covers the link this device actually has to
+// ScreenScraper: a response that stops dead part-way must be picked up again
+// from where it stopped instead of failing the lookup.
+func TestSSTransferResumesStalledBody(t *testing.T) {
+	doc := stallDoc()
+	var mu sync.Mutex
+	var ranges []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		ranges = append(ranges, r.Header.Get("Range"))
+		mu.Unlock()
+
+		start := rangeStart(t, r)
+		if start > 0 {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(doc)-1, len(doc)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(doc)-start))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(doc[start:])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(doc)))
+		_, _ = w.Write(doc[:5000])
+		w.(http.Flusher).Flush()
+		// Go quiet mid-body: the watchdog must give up here and the caller
+		// must ask for the rest.
+		time.Sleep(3 * ssStall)
+	}))
+	defer srv.Close()
+	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
+
+	body, status, err := ssTransfer(context.Background(), srv.URL+"/api2/jeuInfos.php")
+	if err != nil {
+		t.Fatalf("ssTransfer: %v", err)
+	}
+	if status != http.StatusOK {
+		t.Errorf("status = %d, want 200", status)
+	}
+	if !bytes.Equal(body, doc) {
+		t.Fatalf("body = %d bytes, want the %d-byte document intact", len(body), len(doc))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ranges) != 2 || ranges[1] != "bytes=5000-" {
+		t.Errorf("range requests = %q, want a resume at bytes=5000-", ranges)
+	}
+}
+
+// TestSSTransferFailsWhenRangeIgnored covers a server that answers a resume with
+// the whole document again: grafting it onto the partial body would corrupt the
+// JSON, so the transfer must fail instead.
+func TestSSTransferFailsWhenRangeIgnored(t *testing.T) {
+	doc := stallDoc()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(doc)))
+		_, _ = w.Write(doc[:5000])
+		w.(http.Flusher).Flush()
+		time.Sleep(3 * ssStall)
+	}))
+	defer srv.Close()
+	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
+
+	_, _, err := ssTransfer(context.Background(), srv.URL+"/api2/jeuInfos.php")
+	if !errors.Is(err, ErrStalled) {
+		t.Fatalf("got %v, want ErrStalled", err)
+	}
+}
+
+// TestSSTransferGivesUpOnSilentBody covers a connection that answers with headers
+// and then delivers nothing at all: the watchdog must end it rather than wait for
+// the caller's two-minute deadline.
+func TestSSTransferGivesUpOnSilentBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "5000")
+		w.(http.Flusher).Flush()
+		time.Sleep(3 * ssStall)
+	}))
+	defer srv.Close()
+	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
+
+	started := time.Now()
+	_, _, err := ssTransfer(context.Background(), srv.URL+"/api2/jeuInfos.php")
+	if !errors.Is(err, ErrStalled) {
+		t.Fatalf("got %v, want ErrStalled", err)
+	}
+	if waited := time.Since(started); waited < ssStall {
+		t.Errorf("gave up after %v, before the %v stall window", waited, ssStall)
 	}
 }

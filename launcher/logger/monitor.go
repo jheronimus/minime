@@ -214,10 +214,7 @@ func (s Span) End() {
 }
 
 func (m *Monitor) recordStage(name string, d time.Duration) {
-	us := uint64(d) / uint64(time.Microsecond)
-	if us > math.MaxUint32 {
-		us = math.MaxUint32
-	}
+	us := min(uint64(d)/uint64(time.Microsecond), math.MaxUint32)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := m.stages[name]
@@ -357,7 +354,7 @@ func gpuStats() (map[string]int64, float64) {
 		client := strconv.Itoa(fd)
 		engines := make(map[string]int64)
 		var resident float64
-		for _, line := range strings.Split(string(data), "\n") {
+		for line := range strings.SplitSeq(string(data), "\n") {
 			if name, ok := strings.CutPrefix(line, "drm-client-id:"); ok {
 				if id := strings.TrimSpace(name); id != "" {
 					client = id
@@ -472,13 +469,13 @@ func (m *Monitor) Dump() {
 	}
 	m.mu.Lock()
 	samples := make([]sysSample, 0, m.count)
-	for i := 0; i < m.count; i++ {
+	for i := range m.count {
 		samples = append(samples, m.samples[(m.head-m.count+i+len(m.samples))%len(m.samples)])
 	}
 	stages := make(map[string][]uint32, len(m.stages))
 	for name, st := range m.stages {
 		vals := make([]uint32, st.count)
-		for i := 0; i < st.count; i++ {
+		for i := range st.count {
 			vals[i] = st.samples[(st.head-st.count+i+len(st.samples))%len(st.samples)]
 		}
 		stages[name] = vals
@@ -577,7 +574,7 @@ func memInfo() (total, avail int64) {
 	if err != nil {
 		return 0, 0
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
 			continue
@@ -602,7 +599,7 @@ func rssMB() float64 {
 	if err != nil {
 		return -1
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if !strings.HasPrefix(line, "VmRSS:") {
 			continue
 		}
@@ -632,7 +629,7 @@ func ioCounters() (read, write int64, ok bool) {
 	if err != nil {
 		return 0, 0, false
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
 			continue
@@ -658,7 +655,7 @@ func diskSectors() (read, write int64, ok bool) {
 	if err != nil {
 		return 0, 0, false
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 10 {
 			continue

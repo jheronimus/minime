@@ -423,11 +423,9 @@ func (n *inputNode) setTrigger(code uint16, value int32) uint32 {
 		return 0
 	}
 	old := n.trig.Load()
-	next := old
+	next := old &^ bit
 	if value >= triggerThreshold {
 		next = old | bit
-	} else {
-		next = old &^ bit
 	}
 	n.trig.Store(next)
 	return next &^ old

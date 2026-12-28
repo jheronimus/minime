@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1095,17 +1096,16 @@ func (m *Menu) stepZoneMode(dir int) {
 // zoneRegionName and zoneCityName split an IANA name for the picker rows;
 // underscores in the city read as spaces.
 func zoneRegionName(name string) string {
-	if i := strings.IndexByte(name, '/'); i >= 0 {
-		return name[:i]
-	}
-	return name
+	region, _, _ := strings.Cut(name, "/")
+	return region
 }
 
 func zoneCityName(name string) string {
-	if i := strings.IndexByte(name, '/'); i >= 0 {
-		return strings.ReplaceAll(name[i+1:], "_", " ")
+	_, city, ok := strings.Cut(name, "/")
+	if !ok {
+		return name
 	}
-	return name
+	return strings.ReplaceAll(city, "_", " ")
 }
 
 // openZonePicker enters a zone picker page, defaulting the region to the
@@ -1142,7 +1142,7 @@ func (m *Menu) zoneRegionItems() []row {
 		seen[z.Region] = true
 		region := z.Region
 		rows = append(rows, row{
-			name: region, value: fmt.Sprintf("%d", counts[region]), chevron: true,
+			name: region, value: strconv.Itoa(counts[region]), chevron: true,
 			open: func() Signal { m.zoneRegion = region; m.enterPage(pageZoneCity); return signalNone },
 		})
 	}
@@ -1244,8 +1244,9 @@ func (m *Menu) powerToggle(name string, on bool, set func(*settings.PowerConfig,
 // are not here; the timers are the page.
 func (m *Menu) powerItems() []row {
 	power := m.powerConfig()
-	rows := []row{m.powerToggle("Power saving", power.SavesPower(),
-		func(c *settings.PowerConfig, v *bool) { c.PowerSaving = v })}
+	rows := make([]row, 0, 3)
+	rows = append(rows, m.powerToggle("Power saving", power.SavesPower(),
+		func(c *settings.PowerConfig, v *bool) { c.PowerSaving = v }))
 	if !power.SavesPower() {
 		return rows
 	}
