@@ -39,10 +39,14 @@ var (
 
 // Vars so tests can point the client at a stub server and drop the pacing.
 var (
-	ssBaseURL     = "https://www.screenscraper.fr/api2/jeuInfos.php"
-	ssSearchURL   = "https://www.screenscraper.fr/api2/jeuRecherche.php"
-	ssSoftName    = "minime"
-	ssHTTP        = &http.Client{Timeout: 30 * time.Second}
+	ssBaseURL   = "https://www.screenscraper.fr/api2/jeuInfos.php"
+	ssSearchURL = "https://www.screenscraper.fr/api2/jeuRecherche.php"
+	ssSoftName  = "minime"
+	// ssHTTP sets no client Timeout: every request is already bounded by the
+	// caller's context (2 minutes for the background worker, 1 for the
+	// interactive rescrape). A fixed cap here cut the jeuInfos JSON off on a
+	// slow link before that context ran out, which reads as a dead scraper.
+	ssHTTP        = &http.Client{}
 	ssMinInterval = time.Second
 	ssOfflineWait = 30 * time.Second
 )
