@@ -757,6 +757,7 @@ var systemCoreChoices = map[string][]string{
 	"lynx":   {"handy_libretro"},
 	"md":     {"picodrive_libretro", "genesis_plus_gx_libretro"},
 	"mdcd":   {"picodrive_libretro", "genesis_plus_gx_libretro"},
+	"nds":    {"seedlessds_libretro"},
 	"ngp":    {"mednafen_ngp_libretro"},
 	"pce":    {"mednafen_pce_fast_libretro", "beetle_pce_libretro"},
 	"pcecd":  {"mednafen_pce_fast_libretro", "beetle_pce_libretro"},
@@ -782,6 +783,7 @@ var coreNames = map[string]string{
 	"nestopia":        "Nestopia",
 	"picodrive":       "PicoDrive",
 	"sameboy":         "SameBoy",
+	"seedlessds":      "SeedlessDS",
 	"snes9x":          "Snes9x",
 	"snes9x2010":      "Snes9x 2010",
 	"vba_next":        "VBA Next",
@@ -804,13 +806,20 @@ var cueFileRe = regexp.MustCompile(`(?i)^\s*FILE\s+"([^"]+)"`)
 // CoreDir is where the firmware installs libretro cores. Overridden by tests.
 var CoreDir = "/usr/lib/libretro"
 
+// ExtraCoreDir is a second core directory on the card for cores the firmware
+// does not ship, so a core under test runs without an image rebuild.
+// Overridden by tests.
+var ExtraCoreDir = filepath.Join(settings.AppRoot(), "libretro")
+
 // corePath returns the core's library file, or "" when it is not installed.
 func CorePath(core string) string {
-	p := filepath.Join(CoreDir, core+".so")
-	if _, err := os.Stat(p); err != nil {
-		return ""
+	for _, dir := range [...]string{CoreDir, ExtraCoreDir} {
+		p := filepath.Join(dir, core+".so")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
 	}
-	return p
+	return ""
 }
 
 // CoreDisplayName maps a core binary name to its UI label.

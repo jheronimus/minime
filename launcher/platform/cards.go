@@ -47,7 +47,7 @@ func (c Card) ConfigDir() string { return filepath.Join(c.Root, ".minime", "conf
 // Systems lists all supported system folder names under roms/.
 var Systems = []string{
 	"32x", "arcade", "dc", "fc", "gb", "gba", "gbc", "gg", "lynx",
-	"md", "mdcd", "ngp", "pce", "pcecd", "psx",
+	"md", "mdcd", "nds", "ngp", "pce", "pcecd", "psx",
 	"sfc", "sgfx", "sms", "ss", "ws",
 }
 

@@ -64,6 +64,7 @@ var systemScreenscraperIDs = map[string]int{
 	"lynx":   28,  // Atari Lynx
 	"md":     1,   // Mega Drive / Genesis
 	"mdcd":   20,  // Mega CD / Sega CD
+	"nds":    15,  // Nintendo DS
 	"ngp":    25,  // Neo Geo Pocket
 	"pce":    31,  // PC Engine
 	"pcecd":  114, // PC Engine CD
