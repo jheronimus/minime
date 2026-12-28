@@ -1,0 +1,82 @@
+From 99b355a2e02c9482408af506fed128f69550f70c Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 04:31:12 +0300
+Subject: [PATCH 02/19] Smoke harness: boot the firmware menu and dump a guest
+ memory window
+
+---
+ tests/frontend_smoke.c | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/tests/frontend_smoke.c b/tests/frontend_smoke.c
+index 97e8901..13aa14b 100644
+--- a/tests/frontend_smoke.c
++++ b/tests/frontend_smoke.c
+@@ -3,7 +3,10 @@
+  * Runs the core without a libretro frontend or minime, so the emulation can
+  * be diagnosed in isolation. Usage:
+  *
+- *   seedlessds_smoke <rom> <bios-dir> <save-dir> [frames] [dump.ppm] [--fixdtcm] [--setflag] [--clearI]
++ *   seedlessds_smoke <rom|-> <bios-dir> <save-dir> [frames] [dump.ppm] [--ram <hex addr>]
++ *
++ * Pass "-" as the ROM to boot the firmware menu instead of a ROM. --ram dumps
++ * 256 bytes of guest memory every 60 frames and at the end.
+  *
+  * The emulation loop runs on a pthread (nds_load_rom never returns), the main
+  * thread waits for frames, calls nds_run_frame and prints state periodically.
+@@ -38,6 +41,8 @@ static int set_flag;
+ static int clear_i;
+ static uint32_t force_handler;
+ static int auto_flag;
++static uint32_t ram_addr;
++static int ram_dump;
+ 
+ static void sink(const void *samples, unsigned bytes, void *user)
+ {
+@@ -119,6 +124,9 @@ int main(int argc, char **argv)
+             auto_flag = 1;
+         } else if (strcmp(argv[i], "--handler") == 0 && i + 1 < argc) {
+             force_handler = (uint32_t)strtoul(argv[++i], NULL, 16);
++        } else if (strcmp(argv[i], "--ram") == 0 && i + 1 < argc) {
++            ram_addr = (uint32_t)strtoul(argv[++i], NULL, 16);
++            ram_dump = 1;
+         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+             frame_limit = (unsigned long)strtoul(argv[++i], NULL, 10);
+         } else if (argv[i][0] == '-' || (dump_path != NULL)) {
+@@ -131,11 +139,14 @@ int main(int argc, char **argv)
+         }
+     }
+ 
++    if (strcmp(rom, "-") == 0)
++        rom = NULL;
++
+     setenv("SEEDLESS_ROOT", bios, 1);
+     setenv("SEEDLESS_SAVE_ROOT", save, 1);
+ 
+     fprintf(stderr, "[smoke] rom=%s bios=%s save=%s frames=%lu fixdtcm=%d\n",
+-            rom, bios, save, frame_limit, fix_dtcm);
++            rom != NULL ? rom : "(firmware)", bios, save, frame_limit, fix_dtcm);
+ 
+     core = nds_create(NULL, 0, 0);
+     if (core == NULL) {
+@@ -268,6 +279,17 @@ int main(int argc, char **argv)
+                 fprintf(stderr, "[smoke] ram@023fe0b0=%08x %08x %08x %08x\n",
+                         peek[0], peek[1], peek[2], peek[3]);
+             }
++            if (ram_dump) {
++                uint8_t peek[256] = {0};
++                nds_memory_read(core, ram_addr, peek, sizeof peek);
++                fprintf(stderr, "[ram] %08x:", ram_addr);
++                for (size_t i = 0; i < sizeof peek; i += 32) {
++                    fprintf(stderr, "\n[ram] %08x:", ram_addr + (uint32_t)i);
++                    for (size_t j = i; j < i + 32; j++)
++                        fprintf(stderr, " %02x", peek[j]);
++                }
++                fprintf(stderr, "\n");
++            }
+             if (dump_path != NULL && frame + 1 == frame_limit) {
+                 char name[512];
+                 snprintf(name, sizeof name, "%s.top", dump_path);
+-- 
+2.54.0 (Apple Git-157)
+

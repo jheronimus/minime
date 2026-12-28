@@ -1,0 +1,991 @@
+From fa85fffbdef1ab6cdd6fdaa6651e3939d006484b Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:04:01 +0300
+Subject: [PATCH 18/19] Drop the Wi-Fi/multiplayer stack and firmware boot for
+ the libretro port
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The port only needs the core to run single-player games under libretro.
+The melonDS-derived wireless stack (src/wifi, third_party/melonds_wifi,
+enet) was dormant in this build — nothing calls seedless_mp_start — but
+cost ~2k lines plus wiring through the scheduler, pacer, MMIO handlers
+and CMake. Firmware boot (nds_load_firmware, the rom_path==NULL path and
+its observer callback) was likewise unreachable from the frontend.
+
+Register-level wifi modelling (wifi_regs, SPI firmware) stays: it is
+upstream code and games still need the registers to respond.
+
+Generated with [Devin](https://devin.ai)
+
+Co-Authored-By: Devin <158243242+devin-ai-integration[bot]@users.noreply.github.com>
+---
+ include/seedlessds/multiplayer.h          |   38 -
+ include/seedlessds/nds.h                  |    5 -
+ include/seedlessds/wifi.h                 |   45 -
+ src/CMakeLists.txt                        |    1 -
+ src/cart/cart.c                           |    7 +-
+ src/core/nds.c                            |   40 +-
+ src/core/nds_api.c                        |    3 -
+ src/core/nds_api_rom.c                    |   42 +-
+ src/core/nds_start.h                      |    2 +-
+ src/core/pacer.c                          |   75 +-
+ src/core/sched.c                          |    9 -
+ src/core/state.c                          |    3 -
+ src/core_internals.h                      |    2 -
+ src/cpu/bus.c                             |    6 +-
+ src/memory/io7.c                          |   33 +-
+ src/memory/io9.c                          |    9 +-
+ src/memory/io_common.c                    |   28 -
+ src/memory/io_common.h                    |    3 -
+ src/memory/mirror.c                       |    2 -
+ src/platform/threads.c                    |   21 +-
+ src/spi/firmware.h                        |    2 -
+ src/wifi/CMakeLists.txt                   |   24 -
+ src/wifi/wifi_core.c                      |  223 --
+ src/wifi/wifi_core.h                      |   26 -
+ src/wifi/wifi_platform.cpp                |  100 -
+ src/wifi/wifi_session.cpp                 |  618 ----
+ src/wifi/wm_console.cpp                   |   87 -
+ src/wifi/wm_console.h                     |   36 -
+ src/wifi/wm_host.h                        |   42 -
+ third_party/LICENSES.md                   |    8 +-
+ third_party/enet/CMakeLists.txt           |    7 -
+ third_party/enet/LICENSE                  |    7 -
+ third_party/enet/callbacks.c              |   53 -
+ third_party/enet/compress.c               |  654 ----
+ third_party/enet/host.c                   |  627 ----
+ third_party/enet/include/enet/callbacks.h |   27 -
+ third_party/enet/include/enet/enet.h      |  654 ----
+ third_party/enet/include/enet/list.h      |   43 -
+ third_party/enet/include/enet/protocol.h  |  198 --
+ third_party/enet/include/enet/time.h      |   18 -
+ third_party/enet/include/enet/types.h     |   13 -
+ third_party/enet/include/enet/unix.h      |   48 -
+ third_party/enet/include/enet/utility.h   |   13 -
+ third_party/enet/include/enet/win32.h     |   59 -
+ third_party/enet/list.c                   |   75 -
+ third_party/enet/packet.c                 |  158 -
+ third_party/enet/peer.c                   | 1027 ------
+ third_party/enet/protocol.c               | 1926 ----------
+ third_party/enet/unix.c                   |  710 ----
+ third_party/enet/win32.c                  |  460 ---
+ third_party/melonds_wifi/LAN.cpp          | 1566 ---------
+ third_party/melonds_wifi/LAN.h            |  208 --
+ third_party/melonds_wifi/LICENSE          |  674 ----
+ third_party/melonds_wifi/MPInterface.h    |  110 -
+ third_party/melonds_wifi/Platform.h       |   36 -
+ third_party/melonds_wifi/WMService.cpp    | 3867 ---------------------
+ third_party/melonds_wifi/WMService.h      |   38 -
+ third_party/melonds_wifi/WMServiceTrace.h |  505 ---
+ third_party/melonds_wifi/Wifi.cpp         | 2431 -------------
+ third_party/melonds_wifi/Wifi.h           |  304 --
+ third_party/melonds_wifi/WifiFirmware.cpp |   64 -
+ third_party/melonds_wifi/types.h          |   46 -
+ 62 files changed, 32 insertions(+), 18134 deletions(-)
+ delete mode 100644 include/seedlessds/multiplayer.h
+ delete mode 100644 include/seedlessds/wifi.h
+ delete mode 100644 src/wifi/CMakeLists.txt
+ delete mode 100644 src/wifi/wifi_core.c
+ delete mode 100644 src/wifi/wifi_core.h
+ delete mode 100644 src/wifi/wifi_platform.cpp
+ delete mode 100644 src/wifi/wifi_session.cpp
+ delete mode 100644 src/wifi/wm_console.cpp
+ delete mode 100644 src/wifi/wm_console.h
+ delete mode 100644 src/wifi/wm_host.h
+ delete mode 100644 third_party/enet/CMakeLists.txt
+ delete mode 100644 third_party/enet/LICENSE
+ delete mode 100644 third_party/enet/callbacks.c
+ delete mode 100644 third_party/enet/compress.c
+ delete mode 100644 third_party/enet/host.c
+ delete mode 100644 third_party/enet/include/enet/callbacks.h
+ delete mode 100644 third_party/enet/include/enet/enet.h
+ delete mode 100644 third_party/enet/include/enet/list.h
+ delete mode 100644 third_party/enet/include/enet/protocol.h
+ delete mode 100644 third_party/enet/include/enet/time.h
+ delete mode 100644 third_party/enet/include/enet/types.h
+ delete mode 100644 third_party/enet/include/enet/unix.h
+ delete mode 100644 third_party/enet/include/enet/utility.h
+ delete mode 100644 third_party/enet/include/enet/win32.h
+ delete mode 100644 third_party/enet/list.c
+ delete mode 100644 third_party/enet/packet.c
+ delete mode 100644 third_party/enet/peer.c
+ delete mode 100644 third_party/enet/protocol.c
+ delete mode 100644 third_party/enet/unix.c
+ delete mode 100644 third_party/enet/win32.c
+ delete mode 100644 third_party/melonds_wifi/LAN.cpp
+ delete mode 100644 third_party/melonds_wifi/LAN.h
+ delete mode 100644 third_party/melonds_wifi/LICENSE
+ delete mode 100644 third_party/melonds_wifi/MPInterface.h
+ delete mode 100644 third_party/melonds_wifi/Platform.h
+ delete mode 100644 third_party/melonds_wifi/WMService.cpp
+ delete mode 100644 third_party/melonds_wifi/WMService.h
+ delete mode 100644 third_party/melonds_wifi/WMServiceTrace.h
+ delete mode 100644 third_party/melonds_wifi/Wifi.cpp
+ delete mode 100644 third_party/melonds_wifi/Wifi.h
+ delete mode 100644 third_party/melonds_wifi/WifiFirmware.cpp
+ delete mode 100644 third_party/melonds_wifi/types.h
+
+diff --git a/include/seedlessds/nds.h b/include/seedlessds/nds.h
+index 6aec859..a0ea24e 100644
+--- a/include/seedlessds/nds.h
++++ b/include/seedlessds/nds.h
+@@ -47,16 +47,11 @@ typedef struct nds_rom_open {
+     int in_cache_dir;
+ } nds_rom_open_t;
+ 
+-typedef void (*nds_rom_observer_fn)(void *context, const uint8_t *data, size_t size);
+-
+ nds_t *nds_create(const nds_platform_t *platform, uint32_t api_level,
+                   uint32_t script_overrides_high);
+ void nds_destroy(nds_t *nds);
+ int nds_load_rom(nds_t *nds, const nds_rom_open_t *open);
+-int nds_load_rom_observed(nds_t *nds, const nds_rom_open_t *open,
+-                          nds_rom_observer_fn on_rom_opened, void *context);
+ int nds_take_archive_memory_limit(void);
+-int nds_load_firmware(nds_t *nds, uint64_t config_bits, uint64_t run_limit_us);
+ int nds_insert_gba(nds_t *nds, const char *path, int state_slot, int in_cache_dir, uint64_t run_limit_us);
+ void nds_reset(nds_t *nds);
+ void nds_pause(nds_t *nds, int paused);
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 236f8c7..a1c1d24 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -25,4 +25,3 @@ include(${CMAKE_CURRENT_LIST_DIR}/platform/posix/CMakeLists.txt)
+ include(${CMAKE_CURRENT_LIST_DIR}/spi/CMakeLists.txt)
+ include(${CMAKE_CURRENT_LIST_DIR}/spu/CMakeLists.txt)
+ include(${CMAKE_CURRENT_LIST_DIR}/util/CMakeLists.txt)
+-include(${CMAKE_CURRENT_LIST_DIR}/wifi/CMakeLists.txt)
+diff --git a/src/cart/cart.c b/src/cart/cart.c
+index e25fb3e..222deb1 100644
+--- a/src/cart/cart.c
++++ b/src/cart/cart.c
+@@ -705,7 +705,7 @@ void cart_command_execute(cart_t *ctx, uint32_t arg) {
+     }
+     uint8_t stack[8];
+     const uint8_t *order;
+-    if (ctx->rom == NULL || ctx->key1_active == 0) {
++    if (ctx->key1_active == 0) {
+         order = cart->cart.command;
+     } else {
+         const uint32_t *k = ctx->key1_table;
+@@ -731,10 +731,7 @@ void cart_command_execute(cart_t *ctx, uint32_t arg) {
+     }
+     uint32_t mark = base | 0x800000u;
+     uint32_t op = order[0];
+-    if (ctx->rom == NULL) {
+-        ctx->transfer_mode = 0;
+-        ctx->data_word = 0xffffffffu;
+-    } else if (op < COMMANDS) switch (op) {
++    if (op < COMMANDS) switch (op) {
+     case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:
+     case 0x16: case 0x17: case 0x18: case 0x19: case 0x1a: case 0x1b:
+     case 0x1c: case 0x1d: case 0x1e: case 0x1f: case 0x90: case 0xb8:
+diff --git a/src/core/nds.c b/src/core/nds.c
+index 4fa5557..c1c1f61 100644
+--- a/src/core/nds.c
++++ b/src/core/nds.c
+@@ -9,7 +9,6 @@
+ #include "core/nds_state.h"
+ #include "core/nds_start.h"
+ #include "frontend/script/script_state.h"
+-#include "wifi/wifi_core.h"
+ 
+ void audio_out_unmute_and_resume(spu_t *spu);
+ void *nds_clear_state_blocks(unsigned char *obj);
+@@ -24,7 +23,7 @@ nds_t nds_machine __attribute__((aligned(0x4000)));
+ static int (*core_mprotect)(void *, size_t, int);
+ static int (*core_setjmp)(void *);
+ 
+-int nds_start_game(nds_start_params_t *params, nds_rom_observer_fn on_rom_opened, void *context) {
++int nds_start_game(nds_start_params_t *params) {
+     if (!core_mprotect) {
+         core_mprotect = (int (*)(void *, size_t, int))sym_libc_mprotect;
+         core_setjmp   = (int (*)(void *))sym_libc__setjmp;
+@@ -47,7 +46,6 @@ int nds_start_game(nds_start_params_t *params, nds_rom_observer_fn on_rom_opened
+     arm(((nds_t *)G)->save_dir, 0, fmt, params->save_dir);
+ 
+     ((nds_t *)G)->bus.address_window = (uint8_t *)(uintptr_t)(uint64_t)-1;
+-    ((nds_t *)G)->config.boot_from_firmware = params->rom_path == NULL;
+     nds_machine_init(G);
+ 
+     uint32_t mode = params->texture_format;
+@@ -61,17 +59,9 @@ int nds_start_game(nds_start_params_t *params, nds_rom_observer_fn on_rom_opened
+     }
+     video_out_gl_set_texture_format(mode);
+ 
+-    if (params->rom_path != NULL) {
+-        if (cart_open_rom(&nds_machine.cart, (char *)params->rom_path) != 0)
+-            return -1;
+-        const rom_image_t *image = nds_machine.cart.rom;
+-        if (on_rom_opened != NULL && image->data != NULL)
+-            on_rom_opened(context, image->data, image->secure_limit);
+-    } else {
+-        memcpy(nds_machine.rom_name, "firmware", sizeof "firmware");
+-        memset(&nds_machine.cart.backup, 0, sizeof nds_machine.cart.backup);
+-        nds_machine.cart.game_code = 0;
+-    }
++    if (cart_open_rom(
++            &nds_machine.cart, (char *)params->rom_path) != 0)
++        return -1;
+ 
+     const unsigned char *src = params->config;
+     nds_config_t *dst = &((nds_t *)G)->config;
+@@ -135,8 +125,6 @@ void nds_machine_init(unsigned char *obj) {
+ }
+ 
+ void nds_machine_reset(unsigned char *machine) {
+-    wifi_core_release();
+-
+     int (*format)(char *, long, const char *, ...) = str_vsprintf_limit_1024;
+     int (*note)(void *, const char *, uint32_t) = mirror_query_unsupported;
+     void (*descriptors)(unsigned char *) = arm_reset;
+@@ -189,25 +177,9 @@ void nds_machine_reset(unsigned char *machine) {
+ 
+     sched_event_insert(machine, NULL);
+     sched_scanline_event(machine, NULL);
+-    if (wifi_core_reset((nds_t *)machine) != 0) {
+-        mirror_fatal_reset_longjmp(machine);
+-        return;
+-    }
+     audio_out_unmute_and_resume(f);
+-    if (e->rom != NULL) {
+-        cart_boot_from_header(e);
+-        gamedb_apply_fixes(machine);
+-    } else {
+-        e->chip_id = 0xffffffffu;
+-        e->transfer_mode = 0;
+-        e->data_word = 0xffffffffu;
+-        e->write_words_remaining = 0;
+-        e->backup_write_mode = 0;
+-        e->backup_write_enabled = 0;
+-        e->secure_area_pending = 0;
+-        arm9->pc = 0xffff0000u;
+-        arm7->pc = 0;
+-    }
++    cart_boot_from_header(e);
++    gamedb_apply_fixes(machine);
+ 
+     uint8_t *rest;
+     if (a->jit_enabled != 0) {
+diff --git a/src/core/nds_api.c b/src/core/nds_api.c
+index 337ec2d..3e0b44a 100644
+--- a/src/core/nds_api.c
++++ b/src/core/nds_api.c
+@@ -8,7 +8,6 @@
+ #include "core/nds_state.h"
+ #include "frontend/frontend.h"
+ #include "core_internals.h"
+-#include "wifi/wifi_core.h"
+ 
+ 
+ #define FRONTEND_BOOT_KEY UINT64_C(0x1AB10BF4DBBE1F0F)
+@@ -199,7 +198,6 @@ void nds_wait_screen(nds_t *nds)
+ 
+ int nds_state_save(nds_t *nds, int slot)
+ {
+-    if (wifi_core_active()) return -1;
+     (void)nds;
+     frontend_t *g = FRONTEND;
+     g->state_slot = (uint8_t)slot;
+@@ -209,7 +207,6 @@ int nds_state_save(nds_t *nds, int slot)
+ 
+ int nds_state_load(nds_t *nds, int slot)
+ {
+-    if (wifi_core_active()) return -1;
+     (void)nds;
+     frontend_t *g = FRONTEND;
+     g->lid_closed = 0;
+diff --git a/src/core/nds_api_rom.c b/src/core/nds_api_rom.c
+index 6b10d37..0af0373 100644
+--- a/src/core/nds_api_rom.c
++++ b/src/core/nds_api_rom.c
+@@ -1,6 +1,5 @@
+ #include <stdint.h>
+ #include <stddef.h>
+-#include <stdio.h>
+ #include <string.h>
+ #include "hires_runtime.h"
+ #include "blob_symbols.h"
+@@ -11,8 +10,6 @@
+ #include "core/nds_start.h"
+ #include "frontend/frontend.h"
+ #include "core_internals.h"
+-#include "seedlessds/multiplayer.h"
+-#include "wifi/wifi_core.h"
+ 
+ #define ROM_PATH_FORMAT_BYTES 0x400
+ #define MAPS_DUMP_UNKNOWN 0
+@@ -136,35 +133,7 @@ static void maps_dump_probe(frontend_t *g)
+     }
+ }
+ 
+-static int firmware_file_has_size(const char *path, long size)
+-{
+-    FILE *file = platform_file_open(path, "rb");
+-    if (file == NULL) return 0;
+-    int valid = fseek(file, 0, SEEK_END) == 0 && ftell(file) == size;
+-    fclose(file);
+-    return valid;
+-}
+-
+-int nds_load_firmware(nds_t *nds, uint64_t config_bits, uint64_t run_limit_us)
+-{
+-    if (!firmware_file_has_size(DATA_SYSTEM_DIR "/system/" DATA_BIOS7_REAL, 16384)
+-        || !firmware_file_has_size(DATA_SYSTEM_DIR "/system/" DATA_BIOS9_REAL, 4096)
+-        || !firmware_file_has_size(DATA_SYSTEM_DIR "/system/nds_firmware.bin", 262144))
+-        return 0;
+-    nds_rom_open_t open = {0};
+-    open.config_bits = config_bits;
+-    open.run_limit_us = run_limit_us;
+-    open.state_slot = -1;
+-    return nds_load_rom(nds, &open);
+-}
+-
+ int nds_load_rom(nds_t *nds, const nds_rom_open_t *open)
+-{
+-    return nds_load_rom_observed(nds, open, NULL, NULL);
+-}
+-
+-int nds_load_rom_observed(nds_t *nds, const nds_rom_open_t *open,
+-                          nds_rom_observer_fn on_rom_opened, void *context)
+ {
+     frontend_t *g = FRONTEND;
+     nds_start_params_t params;
+@@ -172,12 +141,6 @@ int nds_load_rom_observed(nds_t *nds, const nds_rom_open_t *open,
+ 
+     (void)nds;
+ 
+-    int multiplayer = seedless_mp_game_started(open->path == NULL);
+-    if (multiplayer && (open->state_slot >= 0 || open->benchmark_frames > 0)) {
+-        seedless_mp_game_stopped();
+-        return 0;
+-    }
+-
+     (void)video_out_gl_clear_framebuffers(NULL);
+ 
+     frontend_prepare(g, open);
+@@ -210,10 +173,7 @@ int nds_load_rom_observed(nds_t *nds, const nds_rom_open_t *open,
+     maps_dump_probe(g);
+     autosave_rearm(g);
+ 
+-    int result = nds_start_game(&params, on_rom_opened, context) == 0;
+-    wifi_core_release();
+-    seedless_mp_game_stopped();
+-    return result;
++    return nds_start_game(&params) == 0;
+ }
+ 
+ int nds_insert_gba(nds_t *nds, const char *path, int state_slot, int in_cache_dir,
+diff --git a/src/core/nds_start.h b/src/core/nds_start.h
+index 8de6ab3..f59d7fd 100644
+--- a/src/core/nds_start.h
++++ b/src/core/nds_start.h
+@@ -17,6 +17,6 @@ typedef struct nds_start_params {
+     uint8_t unused_57[7];
+ } nds_start_params_t;
+ 
+-int nds_start_game(nds_start_params_t *params, nds_rom_observer_fn on_rom_opened, void *context);
++int nds_start_game(nds_start_params_t *params);
+ 
+ #endif
+diff --git a/src/core/pacer.c b/src/core/pacer.c
+index 716e0cf..36e83f4 100644
+--- a/src/core/pacer.c
++++ b/src/core/pacer.c
+@@ -10,7 +10,6 @@
+ #include "frontend/frontend.h"
+ #include "seedlessds/nds.h"
+ #include "seedlessds/control.h"
+-#include "wifi/wifi_core.h"
+ 
+ static uint64_t raster_budget;
+ 
+@@ -23,7 +22,6 @@ static int early_input_pacing;
+ static uint64_t early_wait_ticks;
+ static uint64_t early_wait_base;
+ static uint64_t early_wait_accumulated;
+-static uint64_t wireless_wait_deadline;
+ static uint64_t input_work_last;
+ static uint64_t input_work_base;
+ 
+@@ -99,7 +97,6 @@ void pacer_init(unsigned char *ctx)
+     g->pacer_base = now * 3u;
+     g->pacer_accumulated = 0;
+     frame_budget.owner = NULL;
+-    wireless_wait_deadline = 0;
+     __atomic_store_n(&raster_budget, 0u, __ATOMIC_RELAXED);
+     early_wait_ticks = 0;
+     input_work_reset();
+@@ -107,54 +104,9 @@ void pacer_init(unsigned char *ctx)
+ 
+ #define LATE_THRESHOLD  (-50001)
+ 
+-void pacer_set_wireless_deadline(uint8_t *ctx)
++static void pacer_sleep(uint64_t remaining)
+ {
+-    if (!wifi_core_active()) return;
+-    nds_t *nds = (nds_t *)ctx;
+-    if (nds->config.fast_forward || nds->benchmark.enabled || nds_control_requires_fixed_pacing()) {
+-        frame_budget.owner = NULL;
+-        wifi_wm_frame(0);
+-        return;
+-    }
+-    uint64_t now;
+-    time_now_microseconds(&now);
+-    uint32_t elapsed = (uint32_t)(now * 3u - nds->runtime.pacer_base);
+-    uint32_t step = pacing_step(nds, 0, wifi_core_client_pacing());
+-    uint32_t remaining = (uint32_t)nds->runtime.pacer_accumulated + step - elapsed;
+-    if (remaining & 0x80000000u) remaining = 0;
+-    if (remaining > step) remaining = step;
+-    wifi_wm_frame(remaining / 3u);
+-}
+-
+-static uint64_t wait_until(uint64_t deadline, int allow_guest)
+-{
+-    const nds_platform_t *platform = nds_platform_default();
+-    uint64_t now = time_monotonic_microseconds();
+-    while (now < deadline) {
+-        if (allow_guest && wifi_wm_needs_guest_cycles()) return deadline;
+-        uint64_t slice = deadline - now;
+-        if (wifi_wm_host_pending() && slice > 200u) slice = 200u;
+-        platform->threads.sleep_us(slice);
+-        wifi_wm_poll_host();
+-        now = time_monotonic_microseconds();
+-    }
+-    return 0;
+-}
+-
+-void pacer_continue_wireless_wait(int final)
+-{
+-    if (wireless_wait_deadline)
+-        wireless_wait_deadline = wait_until(wireless_wait_deadline, !final);
+-}
+-
+-static void pacer_sleep(uint64_t remaining, int allow_guest)
+-{
+-    const nds_platform_t *platform = nds_platform_default();
+-    if (!wifi_wm_host_pending()) {
+-        platform->threads.sleep_us(remaining);
+-        return;
+-    }
+-    wireless_wait_deadline = wait_until(time_monotonic_microseconds() + remaining, allow_guest);
++    nds_platform_default()->threads.sleep_us(remaining);
+ }
+ 
+ void pacer_wait_before_input(uint8_t *ctx)
+@@ -172,12 +124,6 @@ void pacer_wait_before_input(uint8_t *ctx)
+         return;
+     }
+ 
+-    if (wifi_core_client_pacing()) {
+-        input_work_reset();
+-        recon_output_sample_input();
+-        return;
+-    }
+-
+     uint64_t clock;
+     time_now_microseconds(&clock);
+     if (clock > UINT64_MAX / 3u || clock * 3u < g->pacer_base) {
+@@ -197,7 +143,7 @@ void pacer_wait_before_input(uint8_t *ctx)
+     uint64_t nominal_wait = remaining <= step ? remaining / 3u : 0;
+     if (nominal_wait > DEFAULT_STEP / 3u) nominal_wait = DEFAULT_STEP / 3u;
+     uint32_t nominal_debt = remaining & 0x80000000u ? 0u - remaining : 0u;
+-    int waited = recon_wait_output_phase(frame_work, nominal_wait, nominal_debt, wifi_core_active());
++    int waited = recon_wait_output_phase(frame_work, nominal_wait, nominal_debt, 0);
+     if (waited) {
+         uint64_t after;
+         time_now_microseconds(&after);
+@@ -209,7 +155,7 @@ void pacer_wait_before_input(uint8_t *ctx)
+     }
+     remaining = deadline - (uint32_t)ref;
+     if (remaining && remaining <= step) {
+-        pacer_sleep(remaining / 3u, 0);
++        pacer_sleep(remaining / 3u);
+         waited = 1;
+     }
+     uint64_t after;
+@@ -231,8 +177,7 @@ void pacer_run(uint8_t *ctx) {
+     nds_config_t *p = &((nds_t *)ctx)->config;
+     nds_runtime_t *g = &((nds_t *)ctx)->runtime;
+ 
+-    int client_pacing = wifi_core_client_pacing();
+-    uint32_t step = pacing_step((nds_t *)ctx, 1, client_pacing || nds_control_requires_fixed_pacing());
++    uint32_t step = pacing_step((nds_t *)ctx, 1, nds_control_requires_fixed_pacing());
+ 
+     uint32_t state  = nds_frame_limiter_measure_returns_zero();
+     uint32_t mode = p->frameskip_type;
+@@ -250,19 +195,13 @@ void pacer_run(uint8_t *ctx) {
+ 
+     uint64_t acc = g->pacer_accumulated + step;
+     uint32_t budget_us = 0;
+-    if (!p->fast_forward && !((nds_t *)ctx)->benchmark.enabled && !wifi_core_active()
++    if (!p->fast_forward && !((nds_t *)ctx)->benchmark.enabled
+         && (int32_t)((uint32_t)acc - (uint32_t)ref) >= -(int32_t)step)
+         budget_us = step / 4u;
+     uint64_t frame = ((nds_t *)ctx)->sched.frame;
+     __atomic_store_n(&raster_budget, (frame << 32) | budget_us, __ATOMIC_RELAXED);
+     g->pacer_accumulated = acc;
+ 
+-    if (client_pacing) {
+-        acc = ref;
+-        g->pacer_accumulated = acc;
+-        g->pacer_flag = 0;
+-    }
+-
+     uint32_t w20 = 0, w21 = 0, w8;
+ 
+     if (p->fast_forward != 0 && (step >> 4) <= 0xc34u && ((nds_t *)ctx)->benchmark.enabled == 0) {
+@@ -307,7 +246,7 @@ L8f8:
+ L928:
+     if (w20 == 0) {
+         if (w21 > prepaid)
+-            pacer_sleep((w21 - prepaid) / 3u, 1);
++            pacer_sleep((w21 - prepaid) / 3u);
+         if (mode != 2) goto L8dc;
+         goto L998;
+     }
+diff --git a/src/core/sched.c b/src/core/sched.c
+index 630cb21..e980503 100644
+--- a/src/core/sched.c
++++ b/src/core/sched.c
+@@ -6,7 +6,6 @@
+ #include "core/sched.h"
+ #include "core_internals.h"
+ #include "mem_access.h"
+-#include "wifi/wifi_core.h"
+ 
+ 
+ const int32_t bus_cost_same_region[64] = {
+@@ -178,24 +177,19 @@ void sched_scanline_event(void *machine, void *argument) {
+     arm_t *iA  = &((nds_t *)machine)->arm9;
+ 
+     sched_t *sched = &((nds_t *)machine)->sched;
+-    uint64_t vblank_edge = sched->scanline == 191 && wifi_core_active() ? time_monotonic_microseconds() : 0;
+-    wifi_wm_poll();
+     int32_t code = (int32_t)sched->scanline;
+     uint32_t sig = (uint32_t)code + 1;
+-    if (code > 0xd6) pacer_continue_wireless_wait(code == 0x106);
+ 
+     uint64_t (*run_transfer)(dma_t *, dma_channel_t *) = dma_channel_run_transfer;
+ 
+ 
+     if (code > 0x104) {
+         if (code == 0x106) {
+-            wifi_core_flush();
+             gpu3d_raster_frame_finish_pending();
+             for (int k = 0; k < 4; k++)
+                 if (((int32_t)bus->dma[0].channels[k].cnt < 0)
+                     && bus->dma[0].channels[k].start_mode == 3)
+                     run_transfer(&bus->dma[0], &bus->dma[0].channels[k]);
+-            if (wifi_core_active()) pacer_set_wireless_deadline(machine);
+             gpu_frame_open((uint8_t *)&((nds_t *)machine)->gpu);
+             sig = 0;
+         } else if (code == 0x105) {
+@@ -214,7 +208,6 @@ void sched_scanline_event(void *machine, void *argument) {
+         *(uint8_t *)bB = (uint8_t)(v | 1);
+         if (v & 8) mask_b(iB, 1);
+ 
+-        wifi_core_flush();
+         gpu_frame_close((uint8_t *)&((nds_t *)machine)->gpu);
+         pacer_wait_before_input(machine);
+         input_record_end_of_frame((uint8_t *)&((nds_t *)machine)->input_record);
+@@ -250,7 +243,6 @@ void sched_scanline_event(void *machine, void *argument) {
+         sig = 0xc0;
+     } else if (code == 0xd6) {
+         unsigned char *p = &((nds_t *)machine)->gpu.engine[0].no_framebuffer;
+-        wifi_core_flush();
+         pacer_run(machine);
+         uint32_t m = (uint8_t)((nds_t *)machine)->benchmark.pass_flags;
+         uint32_t n = *(uint8_t *)p;
+@@ -292,7 +284,6 @@ void sched_scanline_event(void *machine, void *argument) {
+     *(uint8_t *)bB &= 0xfd;
+ 
+     sched->scanline = (uint16_t)sig;
+-    if (vblank_edge) wifi_wm_vblank(vblank_edge);
+     sched_deadline_t *n = sched->head;
+     sched_deadline_t *self = &sched->deadline[SCHED_DEADLINE_VBLANK];
+ 
+diff --git a/src/core/state.c b/src/core/state.c
+index 0be20eb..0d26872 100644
+--- a/src/core/state.c
++++ b/src/core/state.c
+@@ -1,4 +1,3 @@
+-#include "wifi/wifi_core.h"
+ #include <stdint.h>
+ #include "seedlessds/cpu_backend.h"
+ #include <string.h>
+@@ -2197,7 +2196,6 @@ uint32_t state_write_pending(void)
+ int state_load_file(unsigned char *machine, const char *path,
+                        unsigned char *top, unsigned char *bottom,
+                        uint32_t only_look) {
+-    if (!only_look && (wifi_core_active() || ((nds_t *)machine)->cart.rom == NULL)) return -1;
+ 
+     void *(*c_malloc)(unsigned long) = (void *(*)(unsigned long))sym_libc_malloc;
+     void  (*c_free)(void *)          = (void (*)(void *))sym_libc_free;
+@@ -2407,7 +2405,6 @@ static void copy_bytes(void *dest, const void *origin, size_t size) {
+ int32_t state_save_file(uint8_t *machine, const char *path,
+                             const char *name_final, const void *copy_a,
+                             const void *copy_b) {
+-    if (wifi_core_active() || ((nds_t *)machine)->cart.rom == NULL) return -1;
+ 
+     static fn_malloc_29 reserve;
+     static fn_free_29 release;
+diff --git a/src/core_internals.h b/src/core_internals.h
+index b543b08..5e6cf0c 100644
+--- a/src/core_internals.h
++++ b/src/core_internals.h
+@@ -82,9 +82,7 @@ void audio_out_restart_playback(void);
+ void nds_subsystem_shutdown_release_objects(void);
+ void pacer_init(unsigned char *ctx);
+ void pacer_run(uint8_t *ctx);
+-void pacer_set_wireless_deadline(uint8_t *ctx);
+ uint64_t time_monotonic_microseconds(void);
+-void pacer_continue_wireless_wait(int final);
+ void pacer_wait_before_input(uint8_t *ctx);
+ int nds_control_requires_fixed_pacing(void);
+ void sched_advance(unsigned char *machine);
+diff --git a/src/cpu/bus.c b/src/cpu/bus.c
+index d47ec3f..96ec591 100644
+--- a/src/cpu/bus.c
++++ b/src/cpu/bus.c
+@@ -1321,12 +1321,12 @@ void *bus_region_init_channel_descriptors(bus_t *bus)
+     bus->region[40].write32 = (void *)io7_write32;
+     bus->region[40].page_bits = 0;
+     bus->region[40].code_bits = 0;
+-    bus->region[41].read8 = (void *)io_wifi_read8;
++    bus->region[41].read8 = (void *)io_reg_read_returns_zero;
+     bus->region[41].read16 = (void *)io_read_port16;
+-    bus->region[41].read32 = (void *)io_wifi_read32;
++    bus->region[41].read32 = (void *)io_read32_unmapped_zero;
+     bus->region[41].write8 = (void *)io9_write32_noop_tail;
+     bus->region[41].write16 = (void *)io_write_port16;
+-    bus->region[41].write32 = (void *)io_wifi_write32;
++    bus->region[41].write32 = (void *)io7_write8_noop_tail;
+     bus->region[41].page_bits = 0;
+     bus->region[41].code_bits = 0;
+ 
+diff --git a/src/memory/io7.c b/src/memory/io7.c
+index 2260f23..bb24d05 100644
+--- a/src/memory/io7.c
++++ b/src/memory/io7.c
+@@ -9,23 +9,9 @@
+ #include <string.h>
+ #include "core_internals.h"
+ #include "mem_access.h"
+-#include "wifi/wifi_core.h"
+-
+-static uint32_t wm_fifo_read(bus_t *bus)
+-{
+-    wifi_wm_poll();
+-    if (wifi_wm_blocks()) {
+-        if (bus->io_mirror[1].ipc.ipcfifocnt & 0x8000) bus->io_mirror[1].ipc.ipcfifocnt |= 0x4000;
+-        return 0;
+-    }
+-    uint32_t value = ipc_fifo_recv(&bus->ipc_fifo[1]);
+-    wifi_wm_poll();
+-    return value;
+-}
+ 
+ uint32_t io7_read16(unsigned char *ctx, uint32_t dir) {
+     bus_t *bus = (bus_t *)ctx;
+-    if (dir == 0x184 && wifi_wm_blocks()) return (bus->io_mirror[1].ipc.ipcfifocnt & ~0x200u) | 0x100u;
+     int32_t with_sign = (int32_t)dir;
+ 
+     if (with_sign > 0x203) {
+@@ -42,7 +28,7 @@ uint32_t io7_read16(unsigned char *ctx, uint32_t dir) {
+             return base | 0x4000u;
+         }
+         if (dir != 0x100000) goto backup;
+-        return wm_fifo_read((bus_t *)ctx);
++        return ipc_fifo_recv(&((bus_t *)ctx)->ipc_fifo[1]);
+     }
+ 
+     {
+@@ -112,7 +98,6 @@ static uint32_t read_flat(const uint8_t *ctx, uint32_t dir) {
+ uint32_t io7_read32(uint8_t *ctx, uint32_t dir) {
+ 
+     bus_t *bus7 = (bus_t *)ctx;
+-    if (dir == 0x184 && wifi_wm_blocks()) return (read_flat(ctx, dir) & ~0x200u) | 0x100u;
+ 
+     if ((int32_t)dir <= 0x19f) {
+         uint32_t k = dir - 0x100u;
+@@ -154,7 +139,7 @@ uint32_t io7_read32(uint8_t *ctx, uint32_t dir) {
+             return a | 0x4000u;
+         }
+ 
+-        if (dir == 0x100000) return wm_fifo_read((bus_t *)ctx);
++        if (dir == 0x100000) return ipc_fifo_recv(&((bus_t *)ctx)->ipc_fifo[1]);
+ 
+         if (dir == 0x100010) return cart_data_in_next_word(((bus_t *)ctx)->cart);
+         return read_flat(ctx, dir);
+@@ -228,12 +213,6 @@ static void arm7_irq_raise(bus_t *param_1, io_mirror_t *mir7, uint32_t w9)
+ 
+ void io7_write8(bus_t *param_1, uint32_t param_2, uint32_t param_3)
+ {
+-    if (param_2 == 0x304) {
+-        tail_generic(param_1, param_2, param_3);
+-        wifi_core_power(param_3);
+-        return;
+-    }
+-
+     bus_t *bus8 = (bus_t *)param_1;
+ 
+     if ((param_2 - 0x400u) < 0x100u) {
+@@ -389,7 +368,7 @@ void io7_write8(bus_t *param_1, uint32_t param_2, uint32_t param_3)
+         uint8_t prev  = rd8(x22 + 385);
+         uint8_t byte3 = (uint8_t)(param_3 & 0xffu);
+         if ((param_3 & 0x4u) != 0) {
+-            if ((((bus_t *)param_1)->ipc_fifo[1].flags & IPC_FIFO_EMPTY) == 0 && !wifi_wm_blocks()) {
++            if ((((bus_t *)param_1)->ipc_fifo[1].flags & IPC_FIFO_EMPTY) == 0) {
+                 pagetable_t *v1 = bus8->arm7_pagetable;
+                 arm_t *ptrA = ((pagetable_t *)v1)->cpu;
+                 io_mirror_t *ptrB = ((arm_t *)ptrA)->io_mirror;
+@@ -435,7 +414,7 @@ void io7_write8(bus_t *param_1, uint32_t param_2, uint32_t param_3)
+     case 0x1a2: {
+         cart_t *base   = bus8->cart;
+         uint16_t w20 = rd16(x23 + 32);
+-        param_3 = base->rom == NULL ? 0xffu : spi_memory_transfer_byte
++        param_3 = spi_memory_transfer_byte
+                       (&((cart_t *)base)->backup, param_3 & 0xffu);
+         if ((w20 & 0x40u) == 0) {
+             cart_t *base2 = bus8->cart;
+@@ -745,10 +724,6 @@ void io7_write16(void *ctx, uint32_t reg, uint32_t val)
+         io7_write8(ctx, reg + 1, (val >> 8) & 0xff);
+         return;
+     }
+-    if (wifi_core_active()) {
+-        wifi_core_write(reg, (uint16_t)val);
+-        return;
+-    }
+     if ((reg & 0xc000) == 0x4000) {
+         wr16(((bus_t *)c)->arm7_io_scratch + (reg & 0x3fff), val);
+         return;
+diff --git a/src/memory/io9.c b/src/memory/io9.c
+index 0cfcce0..b3bc549 100644
+--- a/src/memory/io9.c
++++ b/src/memory/io9.c
+@@ -1,4 +1,3 @@
+-#include "wifi/wifi_core.h"
+ #include <stdint.h>
+ #include "hires_runtime.h"
+ #include "blob_symbols.h"
+@@ -553,7 +552,7 @@ void io9_write8(void *ctx, uint32_t reg, uint32_t val)
+         }
+         val &= 4u;
+ 
+-        if (v9 & 8) { ipc_fifo_reset(&bus->ipc_fifo[1]); wifi_wm_clear(); }
++        if (v9 & 8) ipc_fifo_reset(&bus->ipc_fifo[1]);
+         r[384] = (uint8_t)((r[384] & ~4u) | val);
+         return;
+     }
+@@ -594,8 +593,7 @@ void io9_write8(void *ctx, uint32_t reg, uint32_t val)
+         uint32_t ctl = rd16(r + 412);
+         uint8_t *b0 = rd_ptr_u8(bd);
+ 
+-        uint32_t res = ((cart_t *)b0)->rom == NULL ? 0xffu
+-            : spi_memory_transfer_byte(&((cart_t *)b0)->backup, v8);
++        uint32_t res = spi_memory_transfer_byte(&((cart_t *)b0)->backup, v8);
+         if (!(ctl & 0x40))
+ 
+             spi_memory_deselect(&((cart_t *)rd_ptr(bd))->backup);
+@@ -1186,7 +1184,6 @@ void io9_write32(void *param_1, uint32_t param_2, uint64_t param_3)
+                 }
+                 uint8_t *x21p = (uint8_t *)&bus->io_mirror[1].ipc.ipcfifocnt + 1;
+                 ipc_fifo_push(&bus->ipc_fifo[1], w20);
+-                wifi_wm_capture(w20);
+ 
+                 uint8_t v21; memcpy(&v21, x21p, 1);
+                 v21 &= 0xfeu;
+@@ -1206,7 +1203,7 @@ void io9_write32(void *param_1, uint32_t param_2, uint64_t param_3)
+                 if (v_1e6 & 1u) {
+                     return;
+                 }
+-                if ((v21 & 4u) == 0u || wifi_wm_blocks()) {
++                if ((v21 & 4u) == 0u) {
+                     return;
+                 }
+ 
+diff --git a/src/memory/io_common.c b/src/memory/io_common.c
+index 4313596..108ed2d 100644
+--- a/src/memory/io_common.c
++++ b/src/memory/io_common.c
+@@ -6,7 +6,6 @@
+ #include "core_internals.h"
+ #include "memory/io_common.h"
+ #include "mem_access.h"
+-#include "wifi/wifi_core.h"
+ 
+ static void *const io_cache_write_handlers[3] = {
+     (void *)io_reg_cache_write8,
+@@ -16,10 +15,6 @@ static void *const io_cache_write_handlers[3] = {
+ 
+ void io_write_port16(unsigned char *state, uint32_t dir, uint32_t value)
+ {
+-    if (wifi_core_active()) {
+-        wifi_core_write(dir, (uint16_t)value);
+-        return;
+-    }
+ 
+     uint32_t sel = dir & 0xc000u;
+     uint32_t off = dir & 0x3fffu;
+@@ -58,7 +53,6 @@ int io_reg_read_returns_zero(long a0, long a1, long a2, long a3, long a4, long a
+ #define TABLE_15C      0xfb9b8
+ 
+ unsigned int io_read_port16(const uint8_t *state, unsigned int dir) {
+-    if (wifi_core_active()) return wifi_core_read(dir);
+ 
+     unsigned off = dir & 0x3fff;
+ 
+@@ -92,28 +86,6 @@ unsigned int io_read_port16(const uint8_t *state, unsigned int dir) {
+ #undef REG_15C
+ #undef TABLE_15C
+ 
+-uint32_t io_wifi_read8(const uint8_t *state, uint32_t address)
+-{
+-    (void)state;
+-    if (!wifi_core_active()) return 0;
+-    return (wifi_core_read(address & ~1u) >> ((address & 1u) * 8)) & 0xFFu;
+-}
+-
+-uint32_t io_wifi_read32(const uint8_t *state, uint32_t address)
+-{
+-    (void)state;
+-    if (!wifi_core_active()) return 0;
+-    return wifi_core_read(address) | ((uint32_t)wifi_core_read(address + 2) << 16);
+-}
+-
+-void io_wifi_write32(uint8_t *state, uint32_t address, uint32_t value)
+-{
+-    (void)state;
+-    if (!wifi_core_active()) return;
+-    wifi_core_write(address, (uint16_t)value);
+-    wifi_core_write(address + 2, (uint16_t)(value >> 16));
+-}
+-
+ int io_read32_unmapped_zero(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long a7) {
+     (void)a0; (void)a1; (void)a2; (void)a3;
+     (void)a4; (void)a5; (void)a6; (void)a7;
+diff --git a/src/memory/io_common.h b/src/memory/io_common.h
+index e2ce9c3..a0bc3e5 100644
+--- a/src/memory/io_common.h
++++ b/src/memory/io_common.h
+@@ -33,9 +33,6 @@ int io_reg_read_returns_zero(long a0, long a1, long a2, long a3, long a4, long a
+ unsigned int io_read_port16(const uint8_t *state, unsigned int dir);
+ int io_read32_unmapped_zero(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long a7);
+ void io_write_port16(unsigned char *state, uint32_t dir, uint32_t value);
+-uint32_t io_wifi_read8(const uint8_t *state, uint32_t address);
+-uint32_t io_wifi_read32(const uint8_t *state, uint32_t address);
+-void io_wifi_write32(uint8_t *state, uint32_t address, uint32_t value);
+ int io_slot2_open_bus_read32(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long a7);
+ uint32_t io_slot2_serial_read32_pop_pair(uint8_t *ctx);
+ unsigned int io_slot2_open_bus_read16(void);
+diff --git a/src/memory/mirror.c b/src/memory/mirror.c
+index 768fc38..8995b40 100644
+--- a/src/memory/mirror.c
++++ b/src/memory/mirror.c
+@@ -1,4 +1,3 @@
+-#include "wifi/wifi_core.h"
+ #include <stdint.h>
+ #include "hires_runtime.h"
+ #include "blob_symbols.h"
+@@ -525,7 +524,6 @@ int32_t mirror_memory_subsystem_create(uint8_t *param_1, uint8_t *param_2) {
+         }
+     }
+ 
+-    wifi_core_prepare_firmware(bus->firmware_image);
+     bus->slot2_rom = 0;
+     wr64(ctx + BUS_SLOT2_PAGE_BITS_OFF, 0);
+     wr64(ctx + BUS_SLOT2_CODE_BITS_OFF, 0);
+diff --git a/src/platform/threads.c b/src/platform/threads.c
+index 64f0efc..a62fcaa 100644
+--- a/src/platform/threads.c
++++ b/src/platform/threads.c
+@@ -2,7 +2,6 @@
+ #include "seedlessds/platform.h"
+ #include <stdint.h>
+ #include <errno.h>
+-#include "wifi/wifi_core.h"
+ #include "hires_runtime.h"
+ #include "blob_symbols.h"
+ #include "present_hook.h"
+@@ -187,22 +186,6 @@ static int output_wait_until(uint64_t deadline)
+ #endif
+ }
+ 
+-static int output_wait_with_wireless(uint64_t deadline)
+-{
+-    if (!wifi_wm_host_pending())
+-        return output_wait_until(deadline);
+-
+-    uint64_t now = output_clock_ns();
+-    if (now >= deadline) return ETIMEDOUT;
+-    uint64_t slice = deadline - now > 200000u ? now + 200000u : deadline;
+-    int result = output_wait_until(slice);
+-    if (result != 0 && result != ETIMEDOUT) return result;
+-    pthread_mutex_unlock(&output_mutex);
+-    wifi_wm_poll_host();
+-    pthread_mutex_lock(&output_mutex);
+-    return output_clock_ns() >= deadline ? ETIMEDOUT : 0;
+-}
+-
+ static void output_phase_observe(uint64_t token, uint64_t latch_ns)
+ {
+     if (token == output_latch_token && latch_ns == output_observed_latch_ns) return;
+@@ -294,7 +277,7 @@ int recon_wait_output_phase(uint64_t work_us, uint64_t nominal_wait_us, uint32_t
+         uint64_t deadline = output_completed < target ? pending_limit : limit;
+         if (output_clock_ns() >= deadline) break;
+         waited = 1;
+-        if (output_wait_with_wireless(deadline) != 0) break;
++        if (output_wait_until(deadline) != 0) break;
+     }
+     pthread_mutex_unlock(&output_mutex);
+     return waited;
+@@ -357,7 +340,7 @@ static void output_wait_previous(void)
+     pthread_mutex_lock(&output_mutex);
+     while (output_pacing && output_deferred_token && output_completed < output_deferred_token
+            && output_clock_ns() < output_deferred_deadline_ns) {
+-        if (output_wait_with_wireless(output_deferred_deadline_ns) != 0) break;
++        if (output_wait_until(output_deferred_deadline_ns) != 0) break;
+     }
+     output_deferred_token = 0;
+     output_deferred_deadline_ns = 0;
+diff --git a/src/spi/firmware.h b/src/spi/firmware.h
+index 84ab0ef..f2c0c73 100644
+--- a/src/spi/firmware.h
++++ b/src/spi/firmware.h
+@@ -9,8 +9,6 @@
+ #define FIRMWARE_WIFI_CALIBRATION_START 0x2cu
+ #define FIRMWARE_WIFI_CALIBRATION_END 0x164u
+ 
+-uint32_t firmware_crc16(uint32_t acc, const unsigned char *data, uint32_t count);
+-
+ typedef struct firmware_header {
+     uint16_t part3_rom_address;
+     uint16_t part4_rom_address;
+diff --git a/third_party/LICENSES.md b/third_party/LICENSES.md
+index cbf4e73..41291d4 100644
+--- a/third_party/LICENSES.md
++++ b/third_party/LICENSES.md
+@@ -1,17 +1,15 @@
+ # Third-party code and its licenses
+ 
+-Lua is a Git submodule. The Wi-Fi controller and ENet are vendored source trees. Other source archives are fetched from the pinned URLs and SHA-256 values in [CMakeLists.txt](CMakeLists.txt). Their original notices remain in the extracted source. UnRAR is no longer compiled or linked.
++Lua, libarchive, unarr and the LZMA SDK sources are vendored or fetched as described below. Other source archives are fetched from the pinned URLs and SHA-256 values in [CMakeLists.txt](CMakeLists.txt). Their original notices remain in the extracted source. UnRAR is no longer compiled or linked.
+ 
+ | Library | Version / origin | License and scope |
+ |---|---|---|
+-| Lua | 5.3.0, lua/lua submodule | MIT, full notice at the end of lua.h |
++| Lua | 5.3.0, vendored in `lua/` | MIT, full notice at the end of lua.h |
+ | libarchive | 3.8.9, https://www.libarchive.org/downloads/libarchive-3.8.9.tar.xz | BSD-2-Clause and per-file notices; BLAKE2 Apache-2.0 option selected; public-domain parts. Only RAR/RAR5 and the none filter are registered. |
+ | unarr | 1.1.1, https://github.com/selmf/unarr/releases/tag/v1.1.1 | LGPL-3.0; lzmasdk PPMd public domain. common/crc32.c currently declares LGPLv3; do not rely on the older AUTHORS summary for that file. Only common/RAR/PPMd are compiled. |
+ | LZMA SDK | 9.20, https://www.7-zip.org/a/lzma920.tar.bz2 | Public-domain selected C 7z/LZMA decoders; no RAR code. |
+-| melonDS Wi-Fi, LAN and WM service | [melonDS](https://github.com/melonDS-emu/melonDS) and [WatermelonDS](https://github.com/SapphireRhodonite/melonDS-android), adapted in `melonds_wifi/` | GPL-3.0-or-later; full text in `melonds_wifi/LICENSE`, original per-file notices retained. |
+-| ENet | 1.3.18, https://github.com/lsalzman/enet, vendored in `enet/` | MIT; full notice in `enet/LICENSE`. |
+ | zlib | Android system library, NDK 25.2.9519653 headers | zlib license; no new bundled binary. |
+ 
+ Local changes are reproducibly applied by CMake to downloaded copies: unarr/common/stream.c opens through the existing resolver; unarr/rar/rar.c rejects invalid header CRC and encrypted entries; 7zFile.c opens through the resolver. Lua lauxlib.c uses a compile definition for the resolver. unarr uses zlib CRC to avoid its mutable lazy lookup table. No optional archive compression/crypto dependencies are enabled beyond zlib.
+ 
+-The app packages complete license texts and attribution notices under assets/licenses and exposes them from Help. Corresponding source includes the fixed archives, submodule revisions and applied modifications. Static LGPL code can be rebuilt and relinked through the included source/build system.
++The app packages complete license texts and attribution notices under assets/licenses and exposes them from Help. Corresponding source includes the fixed archives and applied modifications. Static LGPL code can be rebuilt and relinked through the included source/build system.

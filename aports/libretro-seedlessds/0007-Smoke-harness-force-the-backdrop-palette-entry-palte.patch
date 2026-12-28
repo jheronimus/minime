@@ -1,0 +1,54 @@
+From af1ffa3e34d8299692e6f74ea8e5571c96158228 Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 05:55:18 +0300
+Subject: [PATCH 07/19] Smoke harness: force the backdrop palette entry
+ (--paltest) to check the video path
+
+---
+ tests/frontend_smoke.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/tests/frontend_smoke.c b/tests/frontend_smoke.c
+index 1c06818..97ef716 100644
+--- a/tests/frontend_smoke.c
++++ b/tests/frontend_smoke.c
+@@ -29,6 +29,7 @@
+ #include "core/nds_state.h"
+ 
+ extern nds_t nds_machine;
++void bus_write16_slow(uint8_t *state, unsigned dir, unsigned value);
+ extern void recon_present_set_mode(unsigned mode);
+ 
+ static nds_t *core;
+@@ -44,6 +45,8 @@ static int auto_flag;
+ static uint32_t ram_addr;
+ static int ram_dump;
+ static int cmp_rom;
++static int pal_test;
++static uint32_t pal_value;
+ 
+ static void sink(const void *samples, unsigned bytes, void *user)
+ {
+@@ -130,6 +133,9 @@ int main(int argc, char **argv)
+             ram_dump = 1;
+         } else if (strcmp(argv[i], "--cmprom") == 0) {
+             cmp_rom = 1;
++        } else if (strcmp(argv[i], "--paltest") == 0 && i + 1 < argc) {
++            pal_test = 1;
++            pal_value = (uint32_t)strtoul(argv[++i], NULL, 16);
+         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+             frame_limit = (unsigned long)strtoul(argv[++i], NULL, 10);
+         } else if (argv[i][0] == '-' || (dump_path != NULL)) {
+@@ -225,6 +231,9 @@ int main(int argc, char **argv)
+         if (auto_flag && nds_machine.bus.dtcm != NULL)
+             *(uint32_t *)(nds_machine.bus.dtcm + 0x3ff8) |= 1u;
+ 
++        if (pal_test) {
++            bus_write16_slow((uint8_t *)&nds_machine, 0x05000000u, pal_value & 0xffffu);
++        }
+         if (nds_wait_screen_update(core) >= 0)
+             nds_run_frame(core, &input);
+ 
+-- 
+2.54.0 (Apple Git-157)
+

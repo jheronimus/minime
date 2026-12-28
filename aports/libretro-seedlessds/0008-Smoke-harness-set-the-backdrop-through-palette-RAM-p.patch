@@ -1,0 +1,36 @@
+From e21cecf82cf4062b64b82664ab1d1d7e02b90720 Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 05:58:19 +0300
+Subject: [PATCH 08/19] Smoke harness: set the backdrop through palette RAM
+ (--paltest)
+
+---
+ tests/frontend_smoke.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/tests/frontend_smoke.c b/tests/frontend_smoke.c
+index 97ef716..35cde61 100644
+--- a/tests/frontend_smoke.c
++++ b/tests/frontend_smoke.c
+@@ -29,7 +29,6 @@
+ #include "core/nds_state.h"
+ 
+ extern nds_t nds_machine;
+-void bus_write16_slow(uint8_t *state, unsigned dir, unsigned value);
+ extern void recon_present_set_mode(unsigned mode);
+ 
+ static nds_t *core;
+@@ -232,7 +231,9 @@ int main(int argc, char **argv)
+             *(uint32_t *)(nds_machine.bus.dtcm + 0x3ff8) |= 1u;
+ 
+         if (pal_test) {
+-            bus_write16_slow((uint8_t *)&nds_machine, 0x05000000u, pal_value & 0xffffu);
++            uint16_t v = (uint16_t)pal_value;
++            memcpy(&nds_machine.bus.palette[0], &v, sizeof v);
++            memcpy(&nds_machine.bus.palette_cache[0], &v, sizeof v);
+         }
+         if (nds_wait_screen_update(core) >= 0)
+             nds_run_frame(core, &input);
+-- 
+2.54.0 (Apple Git-157)
+

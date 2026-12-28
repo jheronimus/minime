@@ -1,0 +1,74 @@
+From 4ae200ed1341d387d96bc911aa4bf71d1ceec0b5 Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 07:18:50 +0300
+Subject: [PATCH 14/19] Smoke harness: search guest memory for an ARM9 register
+ value (--findreg)
+
+---
+ src/cart/cart.c        |  2 --
+ tests/frontend_smoke.c | 22 ++++++++++++++++++++++
+ 2 files changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/src/cart/cart.c b/src/cart/cart.c
+index b4a71ea..e25fb3e 100644
+--- a/src/cart/cart.c
++++ b/src/cart/cart.c
+@@ -434,8 +434,6 @@ uint64_t cart_boot_from_header(cart_t *ctx) {
+         uint32_t a7_off = rd32(h + 48), a7_ent = rd32(h + 52);
+         uint32_t a7_ram = rd32(h + 56), a7_size = rd32(h + 60);
+ 
+-        /* Start from a clean console: the game reads RAM it never wrote. */
+-        memset(((nds_t *)mod)->bus.main_ram, 0, 4u << 20);
+         mirror_write_block_via_regions((unsigned char *)((nds_t *)mod)->bus.arm9_pagetable->region,
+                             pram, a9_ram, (unsigned char *)(rom + a9_off), a9_size);
+         mirror_write_block_via_regions((unsigned char *)((nds_t *)mod)->bus.arm7_pagetable->region,
+diff --git a/tests/frontend_smoke.c b/tests/frontend_smoke.c
+index 78fcbb5..fee15ea 100644
+--- a/tests/frontend_smoke.c
++++ b/tests/frontend_smoke.c
+@@ -47,6 +47,7 @@ static int cmp_rom;
+ static int pal_test;
+ static uint32_t pal_value;
+ static int regs_every;
++static int find_reg = -1;
+ 
+ static void sink(const void *samples, unsigned bytes, void *user)
+ {
+@@ -156,6 +157,8 @@ int main(int argc, char **argv)
+             cmp_rom = 1;
+         } else if (strcmp(argv[i], "--regs") == 0) {
+             regs_every = 1;
++        } else if (strcmp(argv[i], "--findreg") == 0 && i + 1 < argc) {
++            find_reg = atoi(argv[++i]);
+         } else if (strcmp(argv[i], "--paltest") == 0 && i + 1 < argc) {
+             pal_test = 1;
+             pal_value = (uint32_t)strtoul(argv[++i], NULL, 16);
+@@ -375,6 +378,25 @@ int main(int argc, char **argv)
+         }
+     }
+ 
++    /* Look for an ARM9 register value in guest memory: shows whether a bad
++     * pointer was loaded from RAM or came from somewhere else. */
++    if (find_reg >= 0 && find_reg < 16) {
++        uint32_t needle = nds_machine.arm9.r[find_reg];
++        unsigned hits = 0;
++        uint8_t buf[4096];
++        for (uint32_t a = 0x02000000u; a < 0x03000000u && hits < 8; a += sizeof buf) {
++            if (nds_memory_read(core, a, buf, sizeof buf) != sizeof buf)
++                continue;
++            for (size_t j = 0; j + 4 <= sizeof buf; j += 4)
++                if (memcmp(buf + j, &needle, 4) == 0) {
++                    fprintf(stderr, "[find] r%d=%08x at %08x\n", find_reg, needle, a + (uint32_t)j);
++                    if (++hits >= 8)
++                        break;
++                }
++        }
++        fprintf(stderr, "[find] r%d=%08x hits=%u\n", find_reg, needle, hits);
++    }
++
+     /* Compare guest RAM with the loaded ARM9 image in the ROM file, to catch
+      * boot code that wipes or overwrites the module. */
+     if (cmp_rom && rom != NULL) {
+-- 
+2.54.0 (Apple Git-157)
+

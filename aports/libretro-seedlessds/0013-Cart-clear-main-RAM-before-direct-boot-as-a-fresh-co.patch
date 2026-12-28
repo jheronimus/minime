@@ -1,0 +1,26 @@
+From 1452c7e4ffd6e3f27d618bacea1cea6c17562b6c Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 07:11:29 +0300
+Subject: [PATCH 13/19] Cart: clear main RAM before direct boot, as a fresh
+ console would
+
+---
+ src/cart/cart.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/cart/cart.c b/src/cart/cart.c
+index e25fb3e..b4a71ea 100644
+--- a/src/cart/cart.c
++++ b/src/cart/cart.c
+@@ -434,6 +434,8 @@ uint64_t cart_boot_from_header(cart_t *ctx) {
+         uint32_t a7_off = rd32(h + 48), a7_ent = rd32(h + 52);
+         uint32_t a7_ram = rd32(h + 56), a7_size = rd32(h + 60);
+ 
++        /* Start from a clean console: the game reads RAM it never wrote. */
++        memset(((nds_t *)mod)->bus.main_ram, 0, 4u << 20);
+         mirror_write_block_via_regions((unsigned char *)((nds_t *)mod)->bus.arm9_pagetable->region,
+                             pram, a9_ram, (unsigned char *)(rom + a9_off), a9_size);
+         mirror_write_block_via_regions((unsigned char *)((nds_t *)mod)->bus.arm7_pagetable->region,
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,162 @@
+From 07072332d6e97b54e6d04dbe16ec0ef3a66656e3 Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 10:10:42 +0300
+Subject: [PATCH 17/19] Restore main RAM page watch from upstream
+
+The watch was dropped during the Castlevania hunt as debug simplification,
+but it is upstream functionality: page-table entries for written main-RAM
+pages carry the watch bit the JIT needs. Restores bus.c and pagetable.c to
+match upstream; the port diff is now only what POSIX actually requires.
+
+Generated with [Devin](https://devin.ai)
+
+Co-Authored-By: Devin <158243242+devin-ai-integration[bot]@users.noreply.github.com>
+---
+ src/core_internals.h |  1 +
+ src/cpu/bus.c        | 32 +++++++++++++++++++++++---------
+ src/cpu/pagetable.c  |  4 ++--
+ 3 files changed, 26 insertions(+), 11 deletions(-)
+
+diff --git a/src/core_internals.h b/src/core_internals.h
+index 8aa00fc..b543b08 100644
+--- a/src/core_internals.h
++++ b/src/core_internals.h
+@@ -130,6 +130,7 @@ void arm_reset(unsigned char *o);
+ uint32_t arm_thumb_to_arm(uint32_t param_1, void *param_2);
+ void bus_access_tables_init(bus_t *bus);
+ void bus_range_mark_written(unsigned char *ctx, uint32_t address, uint32_t size);
++uint64_t bus_main_ram_page_watch(unsigned char *table, uint32_t address, uint64_t entry);
+ unsigned bus_read16_slow(uint8_t *state, unsigned dir);
+ uint64_t bus_read32_slow(uint8_t *ctx, uint32_t dir);
+ unsigned bus_read8_slow(uint8_t *state, unsigned dir);
+diff --git a/src/cpu/bus.c b/src/cpu/bus.c
+index f297586..d47ec3f 100644
+--- a/src/cpu/bus.c
++++ b/src/cpu/bus.c
+@@ -22,6 +22,20 @@ static uint64_t asr64_2(uint64_t v)
+ }
+ typedef uint64_t (*fn_translate)(unsigned char *, uint32_t);
+ 
++uint64_t bus_main_ram_page_watch(unsigned char *table, uint32_t address, uint64_t entry)
++{
++    if ((address >> 24) != 2)
++        return entry;
++    bus_t *bus = PT(table)->bus;
++    uint32_t page = address & ~0x7ffu;
++    uint32_t offset = page & (NDS_MAIN_RAM_SIZE - 1);
++    if ((entry << 2) + page != (uintptr_t)(bus->main_ram + offset))
++        return entry;
++    if ((bus->main_ram_page_bits[offset >> 16] & (1u << ((offset >> 11) & 31))) != 0)
++        entry |= UINT64_C(0xc000000000000000);
++    return entry;
++}
++
+ uint64_t bus_page_fill(unsigned char *base, uint32_t address)
+ {
+ 
+@@ -47,7 +61,7 @@ uint64_t bus_page_fill(unsigned char *base, uint32_t address)
+         uint64_t aligned = (uint64_t)address & UINT64_C(0xfffff800);
+         uint64_t dest = pointer_base + (aligned & mask);
+         uint64_t cache = asr64_2(dest - aligned) | UINT64_C(0x4000000000000000);
+-        PT(base)->page[index_cache] = cache;
++        PT(base)->page[index_cache] = bus_main_ram_page_watch(base, address, cache);
+ 
+         uint32_t mask_reread = entry->mask;
+         return pointer_base + (mask_reread & address);
+@@ -73,7 +87,7 @@ uint64_t bus_page_fill(unsigned char *base, uint32_t address)
+ 
+         uint64_t cache = asr64_2((result - inside_page) - aligned) |
+                          UINT64_C(0x4000000000000000);
+-        PT(base)->page[index_cache] = cache;
++        PT(base)->page[index_cache] = bus_main_ram_page_watch(base, address, cache);
+         return result;
+     }
+ 
+@@ -92,7 +106,7 @@ static void mark(uint8_t *state, uint32_t dir, int64_t shift, int bit62) {
+ 
+     uint64_t v = (uint64_t)(shift >> 2);
+     if (bit62) v |= PAGETABLE_MISSING;
+-    PT(state)->page[dir >> 11] = v;
++    PT(state)->page[dir >> 11] = bus_main_ram_page_watch(state, dir, v);
+ }
+ 
+ unsigned bus_read8_slow(uint8_t *state, unsigned dir) {
+@@ -153,7 +167,7 @@ static void mark_2(uint8_t *state, uint32_t dir, int64_t shift, int bit62) {
+ 
+     uint64_t v = (uint64_t)(shift >> 2);
+     if (bit62) v |= PAGETABLE_MISSING;
+-    PT(state)->page[dir >> 11] = v;
++    PT(state)->page[dir >> 11] = bus_main_ram_page_watch(state, dir, v);
+ }
+ 
+ unsigned bus_read16_slow(uint8_t *state, unsigned dir) {
+@@ -232,7 +246,7 @@ uint64_t bus_read32_slow(uint8_t *ctx, uint32_t dir) {
+         mark_3(ctx, al);
+ 
+         int64_t e = (int64_t)((uint64_t)(uintptr_t)p - inside - al);
+-        PT(ctx)->page[al >> 11] = (uint64_t)(e >> 2) | PAGETABLE_MISSING;
++        PT(ctx)->page[al >> 11] = bus_main_ram_page_watch(ctx, al, (uint64_t)(e >> 2) | PAGETABLE_MISSING);
+ 
+         return rd32(p);
+     }
+@@ -248,7 +262,7 @@ uint64_t bus_read32_slow(uint8_t *ctx, uint32_t dir) {
+         int64_t e = (int64_t)((uint64_t)(uintptr_t)base + (al & mask) - al);
+         uint64_t ent = (uint64_t)(e >> 2);
+         if (mark) ent |= PAGETABLE_MISSING;
+-        PT(ctx)->page[dir >> 11] = ent;
++        PT(ctx)->page[dir >> 11] = bus_main_ram_page_watch(ctx, dir, ent);
+ 
+         return rd32(base + ((uint64_t)r->mask & dir));
+     }
+@@ -282,7 +296,7 @@ static void mark_5(uint8_t *state, uint32_t dir, int64_t shift) {
+     *b |= 1u << ((dir >> 11) & 31);
+ 
+     uint64_t v = (uint64_t)(shift >> 2);
+-    PT(state)->page[dir >> 11] = v;
++    PT(state)->page[dir >> 11] = bus_main_ram_page_watch(state, dir, v);
+ }
+ 
+ void bus_write8_slow(uint8_t *state, unsigned dir, unsigned value) {
+@@ -350,7 +364,7 @@ static void mark_6(uint8_t *state, uint32_t dir, int64_t shift) {
+     *b |= 1u << ((dir >> 11) & 31);
+ 
+     uint64_t v = (uint64_t)(shift >> 2);
+-    PT(state)->page[dir >> 11] = v;
++    PT(state)->page[dir >> 11] = bus_main_ram_page_watch(state, dir, v);
+ }
+ 
+ void bus_write16_slow(uint8_t *state, unsigned dir, unsigned value) {
+@@ -416,7 +430,7 @@ static void mark_7(uint8_t *state, uint32_t dir, int64_t shift) {
+     *b |= 1u << ((dir >> 11) & 31);
+ 
+     uint64_t v = (uint64_t)(shift >> 2);
+-    PT(state)->page[dir >> 11] = v;
++    PT(state)->page[dir >> 11] = bus_main_ram_page_watch(state, dir, v);
+ }
+ 
+ void bus_write32_slow(uint8_t *state, unsigned dir, unsigned value) {
+diff --git a/src/cpu/pagetable.c b/src/cpu/pagetable.c
+index 8c2c1d3..702b11b 100644
+--- a/src/cpu/pagetable.c
++++ b/src/cpu/pagetable.c
+@@ -654,7 +654,7 @@ void pagetable_dtcm_remap(bus_t *bus, uint32_t base, uint32_t len) {
+             } else {
+                 v = 0x4000000000000000ULL;
+             }
+-            *(uint64_t *)(table + (uint64_t)page * 8) = v;
++            *(uint64_t *)(table + (uint64_t)page * 8) = bus_main_ram_page_watch(table, p, v);
+ 
+             p += 0x800;
+             if (end_old == p)
+@@ -808,7 +808,7 @@ void pagetable_itcm_resize(bus_t *bus, uint32_t updated_size) {
+             } else {
+                 v = 0x4000000000000000ULL;
+             }
+-            *(uint64_t *)(table + (uint64_t)page * 8) = v;
++            *(uint64_t *)(table + (uint64_t)page * 8) = bus_main_ram_page_watch(table, p, v);
+ 
+             p += 0x800;
+             if (old_size == p)
+-- 
+2.54.0 (Apple Git-157)
+

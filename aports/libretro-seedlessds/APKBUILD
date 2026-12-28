@@ -1,0 +1,116 @@
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+pkgname=libretro-seedlessds
+pkgver=0_git20261228
+pkgrel=0
+pkgdesc="SeedlessDS libretro core (Nintendo DS)"
+url="https://github.com/jheronimus/seedlessds"
+arch="aarch64"
+license="GPL-3.0-only"
+options="!strip !check"
+makedepends="cmake g++ mesa-dev patch zlib-dev"
+_upstream="51443c7f4f7219e82ac47db2cef29ee372a975b7"
+_luarev="3c55790ebee7148281cd00f44aa293e456b4da6d"
+source="$pkgname-$_upstream.tar.gz::https://github.com/SapphireRhodonite/SeedlessDS-Core/archive/$_upstream.tar.gz
+	lua-$_luarev.tar.gz::https://github.com/lua/lua/archive/$_luarev.tar.gz
+	libarchive-3.8.9.tar.xz::https://www.libarchive.org/downloads/libarchive-3.8.9.tar.xz
+	unarr-1.1.1.tar.xz::https://github.com/selmf/unarr/releases/download/v1.1.1/unarr-1.1.1.tar.xz
+	lzma920.tar.bz2::https://www.7-zip.org/a/lzma920.tar.bz2
+	0000-port-glue-platform-frontend.patch
+	0001-GPU2D-and-GPU3D-rendering-rework-and-register-shift-.patch
+	0002-Smoke-harness-boot-the-firmware-menu-and-dump-a-gues.patch
+	0003-JIT-log-the-guest-blocks-it-compiles-under-SEEDLESS_.patch
+	0004-Smoke-harness-dump-CPU-registers-every-60-frames.patch
+	0005-Smoke-harness-print-boot-state-bios-flags-secure-are.patch
+	0006-Smoke-harness-compare-guest-RAM-with-the-ROM-image-c.patch
+	0007-Smoke-harness-force-the-backdrop-palette-entry-palte.patch
+	0008-Smoke-harness-set-the-backdrop-through-palette-RAM-p.patch
+	0009-Cart-decrypt-the-secure-area-on-direct-boot-so-calls.patch
+	0010-Smoke-harness-write-PPM-in-RGB-order-and-paltest-ena.patch
+	0011-Smoke-harness-report-the-number-of-distinct-screen-c.patch
+	0012-Smoke-harness-print-ARM9-registers-every-frame-regs.patch
+	0013-Cart-clear-main-RAM-before-direct-boot-as-a-fresh-co.patch
+	0014-Smoke-harness-search-guest-memory-for-an-ARM9-regist.patch
+	0015-Link-libseedlessds_libretro.so-with-Wl-Bsymbolic-fun.patch
+	0016-Fix-swapped-red-and-blue-channels-in-libretro-fronte.patch
+	0017-Restore-main-RAM-page-watch-from-upstream.patch
+	0018-Drop-the-Wi-Fi-multiplayer-stack-and-firmware-boot-f.patch
+	0019-Fall-back-to-the-installed-game-database-path.patch
+	0020-Drop-the-lua-submodule-pointer.patch
+	game_database.xml"
+sha512sums="
+	deadae04f63e50c63c1995d5cd60a93d5d897963ddc730789d195ac4dc5bf4ba668a4ec911913ddd9c687b496555c9151f19d63ddb695ce172d77fd358adc393  seedlessds-51443c7f4f7219e82ac47db2cef29ee372a975b7.tar.gz
+	c54f677b41e750cf9ed82c8c753ff15b8d3ebeb23532f0d24e0f3cd7a61f3bad5d0258d8810153c3266112a5402e04c187d394878a7c6d5714be451005ecb660  lua-3c55790ebee7148281cd00f44aa293e456b4da6d.tar.gz
+	f37425417a9e3fdc194a2b892137452ddba6601c69e822598692d4d776c573a90e70aac4598d47c915615facc45d0c83fc46c24856ddf04afd7494b63bb9f137  libarchive-3.8.9.tar.xz
+	fd6074070afa25b86d4c879e3d59585d1c1a95625f1f649cdb6647a487f30a7e269d62726b08efb624d5f6aa7cf1af13b1ca279f015d6d5ad8fc6c9833dffcee  unarr-1.1.1.tar.xz
+	1c495530834107430a675fb48c006093edc301ec7a2c2f273efd62ff260f3056503bb2c3ddef63e82f5ff04b1347381055cf6cacd59eee9d451c4d841c13cd35  lzma920.tar.bz2
+	5c40c482a8f5607f4a68d0eb2436288608be3a110bd2a001d26203b998177799546d06d290a391ec5aa1434c5ec97fb80da70760e3a8ae10d73c64581a244664  0000-port-glue-platform-frontend.patch
+	ec1d7c7017462bcfd01478c3dd723dd80e1e407db618351d335839b1864c15d78784c045508f9b14b5440e9fef4b0de94b1d8e73f2453720211a318554f98be4  0001-GPU2D-and-GPU3D-rendering-rework-and-register-shift-.patch
+	f3dc678307d56f7db3e8503c07442d01004b1e26872541b3307af098833d4c8fb89f4a50a9dec01fec5d35621c5e3f9813904344da624439cbba2fae443d2415  0002-Smoke-harness-boot-the-firmware-menu-and-dump-a-gues.patch
+	c5644737362be89f6b55ddec69c8bdf1b2743579ed37de178ba21ff8169a8a6663ad9a47d34d166a93e2ebd482636b18b409d37a0c740faae5644e86f83c3c6f  0003-JIT-log-the-guest-blocks-it-compiles-under-SEEDLESS_.patch
+	d10c229e75cdfcc08bb97c695ab09624292c82bf14adc4da0385195280af1cf2c29f28f15ea1bc7b9587907dc78fce9a7f5cc5d93e9cd10d9f3a11c4b91e6e9d  0004-Smoke-harness-dump-CPU-registers-every-60-frames.patch
+	f1d4269583ec398caa80f9c38da99ee90e02afe22ab9dc45d1f6bae575243d03433d005bd44ba446cc4c147acb4b506717ea50c3bfdd941e2bab2f786afff1f7  0005-Smoke-harness-print-boot-state-bios-flags-secure-are.patch
+	5a16c325025afaaa5bafaeb436abe45004e68915d945b1e4bb8567442b04fcd66d975af25259f8a8e5599324f8fbb6e25e5397becf7b0f42ddd6fa17a6995372  0006-Smoke-harness-compare-guest-RAM-with-the-ROM-image-c.patch
+	ca622299d5dfdeec515c9660adef56ac9f854c3f9a22f35b65db27e5ad90c92bbef4873d90f1d2efb4fe43f2d7f82910beb9ee08b6f2384a370fca4f9c6b1723  0007-Smoke-harness-force-the-backdrop-palette-entry-palte.patch
+	5848cfca27615ca695147cb0d882e08a421916fa7b185930fccfa987f335c2742044afe30214e5040bff492207ee65614575418731dd01c3a0cbc99b62dcef14  0008-Smoke-harness-set-the-backdrop-through-palette-RAM-p.patch
+	469d73a2e13156b4ad3094292ea7af7355785310d9f5cbe34ad923cecb46e308e98a78c910304a5d9fb2e475dc2ae565be56887b2db32d33570f32655ba2e840  0009-Cart-decrypt-the-secure-area-on-direct-boot-so-calls.patch
+	3f830611c37c817540ccaa98b9377075fe2145fbda4214e546ffd437455730e73f2ef1a4804597f68d55db067ab96b82202dd5083256e2ff054e4cb80c1aee54  0010-Smoke-harness-write-PPM-in-RGB-order-and-paltest-ena.patch
+	5ce4f7ae6cf2fd1204b935c63cddb2bbf87a2667f6528085e8705c5dff0c91c17d029deba9a840546341ceaa2b73df0cd12296c16356f21a75b6869d870d72f3  0011-Smoke-harness-report-the-number-of-distinct-screen-c.patch
+	c34b922f7d7699dbe3c282449d606b68fa02bb47993098843d847c9ca6154665119a9f7d4b0deb0eb4066e49ef96cfe0d236c8552cf4208e0f56458f91602ffd  0012-Smoke-harness-print-ARM9-registers-every-frame-regs.patch
+	0381f8d9dd6e4601a93d73647e2130cf1e9dfb02cdd85e189cbf7e434b97886678d4acc2b93f2e0ab2f3c751f2594af2292027b785c79810dfe543301dac0acc  0013-Cart-clear-main-RAM-before-direct-boot-as-a-fresh-co.patch
+	069de22325ad56171d461ecce2ba5a41c456fb4695d7927f80a6f3cf9d442233ab1a5907be88637f2b3c5cc3a850d56a529fe019ad854576e323c78bdecfca57  0014-Smoke-harness-search-guest-memory-for-an-ARM9-regist.patch
+	b3b5874bce1bb5373f919b3170eb3958c6a39407570c40cfa12340ab23a929f65d3155f4ea73a8c311a271d2851af8573585c3f4aabbceca1b07d6d9ed05dc2d  0015-Link-libseedlessds_libretro.so-with-Wl-Bsymbolic-fun.patch
+	4226b818e9845700f74c4eeca23d10e9125bce00a7577c8df2e23610428f096ce1a314efda5aa2f25b242b9f8b19331afa225246b91b8b20f3742ff64a18bc60  0016-Fix-swapped-red-and-blue-channels-in-libretro-fronte.patch
+	7b1d0edef5e7377d122cc97e27efddec9a05b728bfd5a7eef30a707d9be29096a667361d2414e9feb3cbd7ef8c4436cd743e2e4f209d7f8435bd7954d99ca144  0017-Restore-main-RAM-page-watch-from-upstream.patch
+	76ade2e295d240aeb0283e67f41843b8d92c596836b07bcc471a7ae112336ad76845ca2564cc4999bf3c95220ddda0d2746c0f2172d8d862e06a141e2187584d  0018-Drop-the-Wi-Fi-multiplayer-stack-and-firmware-boot-f.patch
+	308b6fa13189a523315ab7a1af0a1909ec975bfbd68baf50ff7c5c6d28b99987e44fe4e743f148d8d65fe13a74120729bdbad05df5f67969c03353c446e90106  0019-Fall-back-to-the-installed-game-database-path.patch
+	1be773f953cca25aac1b4b0d58a71b5cad2ab79067dfc5a3b88a99aadaea51410d64722d8fadf8c7bdb154af8b6653bf2c4adadb3029ade7b0cda880291161a2  0020-Drop-the-lua-submodule-pointer.patch
+	7415c4e09bbc7fae938832aae2be3f9710a463e52da2e982bbe72ab4e08f0fbfd76f01e1322c8006fa2b5fde4fe298b749ba8b4a55cd4ae385fe9a9aad80b609  game_database.xml
+"
+builddir="$srcdir/SeedlessDS-Core-$_upstream"
+
+# The patch series mirrors jheronimus/seedlessds main on top of the pinned
+# upstream commit: the POSIX platform layer and libretro frontend, the GPU
+# raster rework, the IRQ/secure-area/direct-boot fixes, and the removal of
+# the Wi-Fi/multiplayer stack that the port added and then dropped as
+# unneeded for a single-player libretro core. Lua is not in the patches --
+# it is fetched at the exact submodule revision upstream pins and unpacked
+# into third_party/lua by prepare().
+prepare() {
+	cd "$builddir" || exit
+	cp -R "$srcdir/lua-$_luarev"/. third_party/lua/
+	# Upstream keeps CRLF in a handful of files the patches do not carry
+	# verbatim; normalize them so the hunks match.
+	sed -i 's/\r$//' \
+		.gitmodules \
+		port/x86/CMakeLists.txt \
+		src/CMakeLists.txt \
+		src/cpu/jit-arm64/memhooks.S \
+		src/frontend/CMakeLists.txt \
+		src/platform/android/CMakeLists.txt \
+		third_party/LICENSES.md
+	# The PGO profile targets upstream's Android clang build and our tree
+	# drops it; it is binary so no patch can carry the removal.
+	rm -f pgo/android-arm64-clang14.profdata
+	for p in "$srcdir"/*.patch; do
+		patch -p1 < "$p"
+	done
+	# CMake would otherwise download these at configure time; stage the
+	# pinned tarballs so the build stays offline.
+	mkdir -p tp
+	cp "$srcdir"/libarchive-3.8.9.tar.xz "$srcdir"/unarr-1.1.1.tar.xz \
+		"$srcdir"/lzma920.tar.bz2 tp/
+}
+
+build() {
+	cmake -G "Unix Makefiles" -B build \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DSEEDLESS_THIRD_PARTY_DIR="$builddir/tp"
+	cmake --build build -j"$(nproc)"
+}
+
+package() {
+	install -Dm755 build/libseedlessds_libretro.so \
+		"$pkgdir/usr/lib/libretro/seedlessds_libretro.so"
+	install -Dm644 "$srcdir/game_database.xml" \
+		"$pkgdir/usr/share/seedlessds/game_database.xml"
+}

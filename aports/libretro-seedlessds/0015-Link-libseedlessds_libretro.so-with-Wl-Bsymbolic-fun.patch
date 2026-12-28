@@ -1,0 +1,29 @@
+From d40510e71d36e57138ab656ed5ca85794ba7de75 Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 09:44:47 +0300
+Subject: [PATCH 15/19] Link libseedlessds_libretro.so with
+ -Wl,-Bsymbolic-functions
+
+The ARM64 JIT keeps guest r3 and r4 in x16 and x17 across internal hook calls.
+Without -Bsymbolic-functions, internal branches in memhooks.S and script.c go
+through AArch64 PLT stubs, which unconditionally clobber x16 and x17 with the
+GOT entry address and target function address.
+---
+ CMakeLists.txt | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 09da288..582ee1b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -22,6 +22,7 @@ target_include_directories(recon_fn PUBLIC
+ 
+ target_compile_definitions(recon_fn PRIVATE _GNU_SOURCE)
+ target_compile_options(recon_fn PRIVATE -O2 -fPIC -ffunction-sections -fdata-sections)
++target_link_options(recon_fn PRIVATE -Wl,-Bsymbolic-functions)
+ 
+ target_link_libraries(recon_fn
+     seedless_lua seedless_libarchive seedless_unarr seedless_lzma
+-- 
+2.54.0 (Apple Git-157)
+

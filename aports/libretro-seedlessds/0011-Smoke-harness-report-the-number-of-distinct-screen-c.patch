@@ -1,0 +1,60 @@
+From c381ee1f93d9338d3f6c1e99b513f0db51d21404 Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 06:24:37 +0300
+Subject: [PATCH 11/19] Smoke harness: report the number of distinct screen
+ colours
+
+---
+ tests/frontend_smoke.c | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/tests/frontend_smoke.c b/tests/frontend_smoke.c
+index 4467a25..766ed50 100644
+--- a/tests/frontend_smoke.c
++++ b/tests/frontend_smoke.c
+@@ -104,6 +104,25 @@ static void scan_screen(const uint32_t *src, unsigned *out_nz, uint32_t *out_has
+     *out_hash = h;
+ }
+ 
++/* Number of distinct colours, capped: a flat frame has 1. */
++static unsigned count_colors(const uint32_t *src, size_t colors[64])
++{
++    unsigned n = 0;
++    for (size_t i = 0; i < 256u * 192u; i++) {
++        uint32_t v = src[i] & 0xffffffu;
++        size_t j = 0;
++        for (; j < n; j++)
++            if (colors[j] == v)
++                break;
++        if (j == n) {
++            if (n == 64)
++                return 64;
++            colors[n++] = v;
++        }
++    }
++    return n;
++}
++
+ int main(int argc, char **argv)
+ {
+     const char *rom, *bios, *save;
+@@ -285,11 +304,14 @@ int main(int argc, char **argv)
+             fprintf(stderr, "[smoke] cp15 dtcm=%08x/%x itcm=%08x/%x\n",
+                     nds_machine.arm9.cp15->dtcm_region, nds_machine.arm9.cp15->dtcm_size,
+                     nds_machine.arm9.cp15->itcm_region, nds_machine.arm9.cp15->itcm_size);
++            size_t cols0[64], cols1[64];
++            unsigned ncol0 = count_colors(top0, cols0);
++            unsigned ncol1 = count_colors(top1, cols1);
+             fprintf(stderr,
+-                    "[smoke] f=%lu pc9=%08x pc7=%08x disp=%08x/%08x bg=%u/%u "
++                    "[smoke] f=%lu colors=%u/%u pc9=%08x pc7=%08x disp=%08x/%08x bg=%u/%u "
+                     "irq=%08x/%08x halt=%u/%u dtcm=%08x/%08x nz=%u/%u "
+                     "hash=%08x/%08x audio=%lu\n",
+-                    frame, nds_machine.arm9.pc, nds_machine.arm7.pc,
++                    frame, ncol0, ncol1, nds_machine.arm9.pc, nds_machine.arm7.pc,
+                     nds_machine.gpu.engine[0].dispcnt,
+                     nds_machine.gpu.engine[1].dispcnt,
+                     nds_machine.gpu.engine[0].bg_count,
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,48 @@
+From 1b99e92f7157263fabcbb495f4c0f5a2713c0b19 Mon Sep 17 00:00:00 2001
+From: jheronimus <jheronimus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 07:06:59 +0300
+Subject: [PATCH 12/19] Smoke harness: print ARM9 registers every frame
+ (--regs)
+
+---
+ tests/frontend_smoke.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/tests/frontend_smoke.c b/tests/frontend_smoke.c
+index 766ed50..78fcbb5 100644
+--- a/tests/frontend_smoke.c
++++ b/tests/frontend_smoke.c
+@@ -46,6 +46,7 @@ static int ram_dump;
+ static int cmp_rom;
+ static int pal_test;
+ static uint32_t pal_value;
++static int regs_every;
+ 
+ static void sink(const void *samples, unsigned bytes, void *user)
+ {
+@@ -153,6 +154,8 @@ int main(int argc, char **argv)
+             ram_dump = 1;
+         } else if (strcmp(argv[i], "--cmprom") == 0) {
+             cmp_rom = 1;
++        } else if (strcmp(argv[i], "--regs") == 0) {
++            regs_every = 1;
+         } else if (strcmp(argv[i], "--paltest") == 0 && i + 1 < argc) {
+             pal_test = 1;
+             pal_value = (uint32_t)strtoul(argv[++i], NULL, 16);
+@@ -251,6 +254,13 @@ int main(int argc, char **argv)
+         if (auto_flag && nds_machine.bus.dtcm != NULL)
+             *(uint32_t *)(nds_machine.bus.dtcm + 0x3ff8) |= 1u;
+ 
++        if (regs_every) {
++            const arm_t *a9 = &nds_machine.arm9;
++            fprintf(stderr, "[reg9] f=%lu r0-12=%08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x sp=%08x lr=%08x pc=%08x cpsr=%08x\n",
++                    frame, a9->r[0], a9->r[1], a9->r[2], a9->r[3], a9->r[4], a9->r[5],
++                    a9->r[6], a9->r[7], a9->r[8], a9->r[9], a9->r[10], a9->r[11], a9->r[12],
++                    a9->r[13], a9->r[14], a9->pc, a9->cpsr);
++        }
+         if (pal_test) {
+             /* Red backdrop plus BG0 enabled: BG0 reads VRAM tile 0, which is
+              * all zero, so the whole screen should show palette entry 0. */
+-- 
+2.54.0 (Apple Git-157)
+
