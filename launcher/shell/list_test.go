@@ -600,17 +600,11 @@ func rescrapeStub(t *testing.T, romsDir string) *library.Scraper {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api2/jeuRecherche.php", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"response":{"jeux":[`+
-			`{"id":"126","nom":"Sonic the Hedgehog","regions":{"wor":"World"},"systeme":{"id":"12","text":"Game Boy Advance"}},`+
-			`{"id":"127","nom":"Sonic 2","regions":{"us":"USA"},"systeme":{"id":"1","text":"Mega Drive"}}]}}`)
-	})
-	mux.HandleFunc("/api2/jeuInfos.php", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("jeuid") != "126" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_, _ = fmt.Fprintf(w, `{"response":{"jeu":{"medias":[`+
+			`{"id":"126","noms":[{"region":"wor","text":"Sonic the Hedgehog"}],"medias":[`+
 			`{"type":"ss","parent":"jeu","url":"%s/media/ss.png","format":"png","region":"wor"},`+
-			`{"type":"wheel","parent":"jeu","url":"%s/media/wheel.png","format":"png","region":"wor"}]}}}`, srvURL, srvURL)
+			`{"type":"wheel","parent":"jeu","url":"%s/media/wheel.png","format":"png","region":"wor"}],`+
+			`"systeme":{"id":"12","text":"Game Boy Advance"}},`+
+			`{"id":"127","noms":[{"region":"us","text":"Sonic 2"}],"medias":[],"systeme":{"id":"1","text":"Mega Drive"}}]}}`, srvURL, srvURL)
 	})
 	mux.HandleFunc("/media/", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(testPNG(t, 8, 6))

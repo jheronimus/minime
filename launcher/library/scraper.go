@@ -227,16 +227,39 @@ type SSMatch struct {
 	ID     string
 	Name   string
 	System string
-	Region string
+	medias []ssMedia
 }
 
-// Value renders the match's platform and region for the result list.
+// Value renders the match's platform for the result list.
 func (m SSMatch) Value() string {
-	value := strings.TrimSpace(m.System + " " + m.Region)
-	if value != "" {
-		return value
+	if m.System != "" {
+		return m.System
 	}
 	return "Unknown platform"
+}
+
+// ssName is one localized game name from a ScreenScraper search result.
+type ssName struct {
+	Region string `json:"region"`
+	Text   string `json:"text"`
+}
+
+// ssBestName picks the display name from ScreenScraper's localized names,
+// preferring the world and canonical ScreenScraper spellings.
+func ssBestName(names []ssName) string {
+	for _, region := range []string{"wor", "ss", "us", "eu", "jp"} {
+		for _, n := range names {
+			if n.Region == region && n.Text != "" {
+				return n.Text
+			}
+		}
+	}
+	for _, n := range names {
+		if n.Text != "" {
+			return n.Text
+		}
+	}
+	return ""
 }
 
 // ssQuery sends one API GET against base with q encoded as its query string.
@@ -260,10 +283,10 @@ func ssSearch(ctx context.Context, user, pass, query string) ([]SSMatch, error) 
 	var parsed struct {
 		Response struct {
 			Games []struct {
-				ID      string            `json:"id"`
-				Name    string            `json:"nom"`
-				Regions map[string]string `json:"regions"`
-				System  struct {
+				ID     string    `json:"id"`
+				Noms   []ssName  `json:"noms"`
+				Medias []ssMedia `json:"medias"`
+				System struct {
 					Name string `json:"text"`
 				} `json:"systeme"`
 			} `json:"jeux"`
@@ -278,18 +301,11 @@ func ssSearch(ctx context.Context, user, pass, query string) ([]SSMatch, error) 
 	}
 	matches := make([]SSMatch, 0, len(parsed.Response.Games))
 	for _, g := range parsed.Response.Games {
-		regions := make([]string, 0, len(g.Regions))
-		for _, name := range g.Regions {
-			if name != "" {
-				regions = append(regions, name)
-			}
-		}
-		slices.Sort(regions)
 		matches = append(matches, SSMatch{
 			ID:     g.ID,
-			Name:   g.Name,
+			Name:   ssBestName(g.Noms),
 			System: g.System.Name,
-			Region: strings.Join(regions, ", "),
+			medias: g.Medias,
 		})
 	}
 	return matches, nil
@@ -812,18 +828,12 @@ type SSMatchArt struct {
 	WheelExt string
 }
 
-// MatchArt fetches a match's screenshot and wheel art.
+// MatchArt fetches a match's screenshot and wheel art from the media list in
+// the search result. jeuInfos.php requires ROM fingerprint fields and ignores
+// jeuid, so the search result is the source of artwork for a chosen match.
 func (s *Scraper) MatchArt(ctx context.Context, match SSMatch) (SSMatchArt, error) {
-	user, pass := s.creds()
-	s.pace()
-	q := ssAPIQuery(user, pass)
-	q.Set("jeuid", match.ID)
-	medias, err := ssFetchMedias(ctx, q)
-	if err != nil {
-		return SSMatchArt{}, err
-	}
 	fetch := func(types ...string) (data []byte, format string) {
-		url, format, ok := ssPickMediaTypes(medias, types...)
+		url, format, ok := ssPickMediaTypes(match.medias, types...)
 		if !ok {
 			return nil, ""
 		}

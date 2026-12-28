@@ -613,14 +613,14 @@ func TestScraperOfflineWaitsForWiFi(t *testing.T) {
 	})
 }
 
-// TestSSSearchQueriesByName covers the rescrape flow's search endpoint: the request carries no system filter and the results keep id, name, platform and regions.
+// TestSSSearchQueriesByName covers the rescrape flow's search endpoint: the request carries no system filter, and results use ScreenScraper's noms and medias fields.
 func TestSSSearchQueriesByName(t *testing.T) {
 	var query url.Values
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query = r.URL.Query()
 		_, _ = io.WriteString(w, `{"response":{"jeux":[`+
-			`{"id":"126","nom":"Sonic the Hedgehog","regions":{"wor":"World","us":"USA"},"systeme":{"id":"1","text":"Mega Drive"}},`+
-			`{"id":"127","nom":"Sonic 2","regions":{},"systeme":{"id":"12","text":"Game Boy Advance"}}]}}`)
+			`{"id":"126","noms":[{"region":"us","text":"Sonic the Hedgehog"},{"region":"wor","text":"Sonic"}],"medias":[{"type":"ss","parent":"jeu","url":"https://example/ss.png","format":"png","region":"wor"}],"systeme":{"id":"1","text":"Mega Drive"}},`+
+			`{"id":"127","noms":[{"region":"ss","text":"Sonic 2"}],"medias":[],"systeme":{"id":"12","text":"Game Boy Advance"}}]}}`)
 	}))
 	defer srv.Close()
 	stubScraperEnv(t, srv.URL+"/api2/jeuInfos.php")
@@ -633,11 +633,14 @@ func TestSSSearchQueriesByName(t *testing.T) {
 	if len(matches) != 2 {
 		t.Fatalf("matches = %+v, want 2", matches)
 	}
-	if matches[0].ID != "126" || matches[0].Name != "Sonic the Hedgehog" || matches[0].System != "Mega Drive" {
+	if matches[0].ID != "126" || matches[0].Name != "Sonic" || matches[0].System != "Mega Drive" {
 		t.Errorf("match[0] = %+v", matches[0])
 	}
-	if matches[0].Region != "USA, World" {
-		t.Errorf("region = %q, want %q", matches[0].Region, "USA, World")
+	if len(matches[0].medias) != 1 || matches[0].medias[0].Type != "ss" {
+		t.Errorf("match[0].medias = %+v, want ss media", matches[0].medias)
+	}
+	if matches[1].Name != "Sonic 2" {
+		t.Errorf("match[1] = %+v", matches[1])
 	}
 	if v := matches[1].Value(); v != "Game Boy Advance" {
 		t.Errorf("value = %q, want platform name", v)
@@ -657,15 +660,6 @@ func TestScraperInteractiveRescrape(t *testing.T) {
 	pngData := testPNG(t, 8, 6)
 	var srvURL string
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api2/jeuInfos.php", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("jeuid") != "126" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_, _ = fmt.Fprintf(w, `{"response":{"jeu":{"medias":[`+
-			`{"type":"ss","parent":"jeu","url":"%s/media/ss.png","format":"png","region":"wor"},`+
-			`{"type":"wheel","parent":"jeu","url":"%s/media/wheel.png","format":"png","region":"us"}]}}}`, srvURL, srvURL)
-	})
 	mux.HandleFunc("/media/", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(pngData)
 	})
@@ -685,7 +679,15 @@ func TestScraperInteractiveRescrape(t *testing.T) {
 	}, nil, nil)
 	defer func() { _ = s.Close() }()
 
-	art, err := s.MatchArt(context.Background(), SSMatch{ID: "126", Name: "Sonic"})
+	match := SSMatch{
+		ID:   "126",
+		Name: "Sonic",
+		medias: []ssMedia{
+			{Type: "ss", Parent: "jeu", URL: srvURL + "/media/ss.png", Format: "png", Region: "wor"},
+			{Type: "wheel", Parent: "jeu", URL: srvURL + "/media/wheel.png", Format: "png", Region: "us"},
+		},
+	}
+	art, err := s.MatchArt(context.Background(), match)
 	if err != nil {
 		t.Fatalf("MatchArt: %v", err)
 	}
