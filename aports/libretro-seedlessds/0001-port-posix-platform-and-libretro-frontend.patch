@@ -1,0 +1,4592 @@
+diff --git a/include/libretro.h b/include/libretro.h
+new file mode 100644
+index 0000000..6703e39
+--- /dev/null
++++ b/include/libretro.h
+@@ -0,0 +1,253 @@
++#ifndef LIBRETRO_H
++#define LIBRETRO_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include <stdbool.h>
++#include <limits.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define RETRO_API_VERSION 1
++
++#define RETRO_DEVICE_TYPE_SHIFT 8
++#define RETRO_DEVICE_MASK ((1 << RETRO_DEVICE_TYPE_SHIFT) - 1)
++#define RETRO_DEVICE_BUILD_ID(base, id) (((base) << RETRO_DEVICE_TYPE_SHIFT) | (id))
++
++#define RETRO_DEVICE_NONE         0
++#define RETRO_DEVICE_JOYPAD       1
++#define RETRO_DEVICE_MOUSE        2
++#define RETRO_DEVICE_KEYBOARD     3
++#define RETRO_DEVICE_LIGHTGUN     4
++#define RETRO_DEVICE_ANALOG       5
++#define RETRO_DEVICE_POINTER      6
++
++#define RETRO_DEVICE_ID_POINTER_X        0
++#define RETRO_DEVICE_ID_POINTER_Y        1
++#define RETRO_DEVICE_ID_POINTER_PRESSED  2
++
++#define RETRO_DEVICE_ID_JOYPAD_B        0
++#define RETRO_DEVICE_ID_JOYPAD_Y        1
++#define RETRO_DEVICE_ID_JOYPAD_SELECT   2
++#define RETRO_DEVICE_ID_JOYPAD_START    3
++#define RETRO_DEVICE_ID_JOYPAD_UP       4
++#define RETRO_DEVICE_ID_JOYPAD_DOWN     5
++#define RETRO_DEVICE_ID_JOYPAD_LEFT     6
++#define RETRO_DEVICE_ID_JOYPAD_RIGHT    7
++#define RETRO_DEVICE_ID_JOYPAD_A        8
++#define RETRO_DEVICE_ID_JOYPAD_X        9
++#define RETRO_DEVICE_ID_JOYPAD_L       10
++#define RETRO_DEVICE_ID_JOYPAD_R       11
++#define RETRO_DEVICE_ID_JOYPAD_L2      12
++#define RETRO_DEVICE_ID_JOYPAD_R2      13
++#define RETRO_DEVICE_ID_JOYPAD_L3      14
++#define RETRO_DEVICE_ID_JOYPAD_R3      15
++
++#define RETRO_DEVICE_INDEX_ANALOG_LEFT   0
++#define RETRO_DEVICE_INDEX_ANALOG_RIGHT  1
++#define RETRO_DEVICE_ID_ANALOG_X         0
++#define RETRO_DEVICE_ID_ANALOG_Y         1
++
++#define RETRO_REGION_NTSC  0
++#define RETRO_REGION_PAL   1
++
++#define RETRO_MEMORY_SAVE_RAM    0
++#define RETRO_MEMORY_RTC         1
++#define RETRO_MEMORY_SYSTEM_RAM  2
++#define RETRO_MEMORY_VIDEO_RAM   3
++
++#define RETRO_ENVIRONMENT_SET_ROTATION  1
++#define RETRO_ENVIRONMENT_GET_OVERSCAN  2
++#define RETRO_ENVIRONMENT_GET_CAN_DUPLICATE 3
++#define RETRO_ENVIRONMENT_GET_CAN_DUPE RETRO_ENVIRONMENT_GET_CAN_DUPLICATE
++#define RETRO_ENVIRONMENT_SET_MESSAGE   6
++#define RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL 8
++#define RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY 9
++#define RETRO_ENVIRONMENT_SET_PIXEL_FORMAT 10
++#define RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS 11
++#define RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK 12
++#define RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE 13
++#define RETRO_ENVIRONMENT_GET_VARIABLE 15
++#define RETRO_ENVIRONMENT_SET_VARIABLES 16
++#define RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE 17
++#define RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME 18
++#define RETRO_ENVIRONMENT_GET_LOG_INTERFACE 27
++#define RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO 32
++#define RETRO_ENVIRONMENT_SET_CONTROLLER_INFO 35
++#define RETRO_ENVIRONMENT_SET_GEOMETRY 37
++#define RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY 31
++#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS 52
++#define RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE 23
++
++enum retro_rumble_effect
++{
++   RETRO_RUMBLE_STRONG = 0,
++   RETRO_RUMBLE_WEAK = 1,
++   RETRO_RUMBLE_DUMMY = INT_MAX
++};
++
++typedef bool (*retro_set_rumble_state_t)(unsigned port, enum retro_rumble_effect effect, uint16_t strength);
++
++struct retro_rumble_interface
++{
++   retro_set_rumble_state_t set_rumble_state;
++};
++
++enum retro_log_level
++{
++   RETRO_LOG_DEBUG = 0,
++   RETRO_LOG_INFO,
++   RETRO_LOG_WARN,
++   RETRO_LOG_ERROR,
++   RETRO_LOG_DUMMY = INT_MAX
++};
++
++typedef void (*retro_log_printf_t)(enum retro_log_level level, const char *fmt, ...);
++
++struct retro_log_callback
++{
++   retro_log_printf_t log;
++};
++
++struct retro_controller_description
++{
++   const char *desc;
++   unsigned id;
++};
++
++struct retro_controller_info
++{
++   const struct retro_controller_description *types;
++   unsigned num_types;
++};
++
++enum retro_pixel_format
++{
++   RETRO_PIXEL_FORMAT_0RGB1555 = 0,
++   RETRO_PIXEL_FORMAT_XRGB8888 = 1,
++   RETRO_PIXEL_FORMAT_RGB565   = 2,
++   RETRO_PIXEL_FORMAT_UNKNOWN  = INT_MAX
++};
++
++struct retro_message
++{
++   const char *msg;
++   unsigned frames;
++};
++
++struct retro_input_descriptor
++{
++   unsigned port;
++   unsigned device;
++   unsigned index;
++   unsigned id;
++   const char *description;
++};
++
++struct retro_variable
++{
++   const char *key;
++   const char *value;
++};
++
++struct retro_core_option_definition
++{
++   const char *key;
++   const char *desc;
++   const char *info;
++   struct {
++      const char *value;
++      const char *label;
++   } values[16];
++   const char *default_value;
++};
++
++struct retro_game_geometry
++{
++   unsigned base_width;
++   unsigned base_height;
++   unsigned max_width;
++   unsigned max_height;
++   float    aspect_ratio;
++};
++
++struct retro_system_timing
++{
++   double fps;
++   double sample_rate;
++};
++
++struct retro_system_av_info
++{
++   struct retro_game_geometry geometry;
++   struct retro_system_timing timing;
++};
++
++struct retro_system_info
++{
++   const char *library_name;
++   const char *library_version;
++   const char *valid_extensions;
++   bool        need_fullpath;
++   bool        block_extract;
++};
++
++struct retro_game_info
++{
++   const char *path;
++   const void *data;
++   size_t      size;
++   const char *meta;
++};
++
++typedef bool (*retro_environment_t)(unsigned cmd, void *data);
++typedef void (*retro_video_refresh_t)(const void *data, unsigned width, unsigned height, size_t pitch);
++typedef void (*retro_audio_sample_t)(int16_t left, int16_t right);
++typedef void (*retro_audio_sample_batch_t)(const int16_t *data, size_t frames);
++typedef void (*retro_input_poll_t)(void);
++typedef int16_t (*retro_input_state_t)(unsigned port, unsigned device, unsigned index, unsigned id);
++
++void retro_set_environment(retro_environment_t);
++void retro_set_video_refresh(retro_video_refresh_t);
++void retro_set_audio_sample(retro_audio_sample_t);
++void retro_set_audio_sample_batch(retro_audio_sample_batch_t);
++void retro_set_input_poll(retro_input_poll_t);
++void retro_set_input_state(retro_input_state_t);
++
++void retro_init(void);
++void retro_deinit(void);
++
++unsigned retro_api_version(void);
++
++void retro_get_system_info(struct retro_system_info *info);
++void retro_get_system_av_info(struct retro_system_av_info *info);
++
++void retro_set_controller_port_device(unsigned port, unsigned device);
++
++void retro_reset(void);
++void retro_run(void);
++
++size_t retro_serialize_size(void);
++bool retro_serialize(void *data, size_t size);
++bool retro_unserialize(const void *data, size_t size);
++
++void retro_cheat_reset(void);
++void retro_cheat_set(unsigned index, bool enabled, const char *code);
++
++bool retro_load_game(const struct retro_game_info *game);
++bool retro_load_game_special(unsigned game_type, const struct retro_game_info *info, size_t num_info);
++
++void retro_unload_game(void);
++
++unsigned retro_get_region(void);
++
++void *retro_get_memory_data(unsigned id);
++size_t retro_get_memory_size(unsigned id);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/include/seedlessds/nds.h b/include/seedlessds/nds.h
+index 7bdafc3..a0ea24e 100644
+--- a/include/seedlessds/nds.h
++++ b/include/seedlessds/nds.h
+@@ -51,6 +51,7 @@ nds_t *nds_create(const nds_platform_t *platform, uint32_t api_level,
+                   uint32_t script_overrides_high);
+ void nds_destroy(nds_t *nds);
+ int nds_load_rom(nds_t *nds, const nds_rom_open_t *open);
++int nds_take_archive_memory_limit(void);
+ int nds_insert_gba(nds_t *nds, const char *path, int state_slot, int in_cache_dir, uint64_t run_limit_us);
+ void nds_reset(nds_t *nds);
+ void nds_pause(nds_t *nds, int paused);
+@@ -67,6 +68,9 @@ const char *nds_info_string(nds_t *nds, char *buffer, size_t size);
+ #define NDS_ROM_ICON_PIXEL_BYTES 1024
+ #define NDS_ROM_ICON_TITLE_BYTES 256
+ 
++#define NDS_CARTRIDGE_HEADER_BYTES 32
++int nds_rom_header(const char *path, const char *name, uint8_t header[NDS_CARTRIDGE_HEADER_BYTES]);
++int nds_rom_read_section(const char *path, const char *name, int offset, uint8_t *data, int length);
+ int nds_rom_is_nds(const char *path);
+ int nds_rom_type(const char *path);
+ uint32_t nds_rom_size(const char *path);
+@@ -82,6 +86,8 @@ int nds_screenshot(nds_t *nds, void *rgba, size_t size);
+ void nds_clear_screens(nds_t *nds, uint32_t texture_top, uint32_t texture_bottom);
+ void nds_signal_screen(nds_t *nds);
+ void nds_wait_screen(nds_t *nds);
++void nds_request_screen_redraw(nds_t *nds);
++int nds_wait_screen_update(nds_t *nds);
+ void nds_render_frame(nds_t *nds, uint32_t first, uint32_t second, int flag);
+ void nds_draw_screen(nds_t *nds, uint32_t texture, uint32_t index);
+ void nds_draw_screen_ext(nds_t *nds, uint32_t texture, uint32_t index);
+@@ -101,6 +107,15 @@ int nds_state_slot(nds_t *nds);
+ void nds_autosave_interval(nds_t *nds, unsigned seconds);
+ 
+ void nds_input_set(nds_t *nds, const nds_input_t *input);
++void nds_set_early_input_pacing(nds_t *nds, int enabled);
++void nds_set_output_pacing(nds_t *nds, int enabled);
++void nds_record_output_ready(nds_t *nds, uint64_t token);
++void nds_complete_output_frame(nds_t *nds, uint64_t token, int consumed,
++                               uint64_t observed_token, uint64_t phase_ns, uint64_t rendered_token,
++                               uint64_t rendered_ns, uint64_t interval_ns, uint64_t buffer_released_ns,
++                               uint64_t completed_gpu_token);
++void nds_complete_output_gpu(nds_t *nds, uint64_t token, uint64_t completed_gpu_token);
++uint64_t nds_fx_frame_token(nds_t *nds);
+ void nds_accel(nds_t *nds, float x, float y, float z);
+ void nds_gyro(nds_t *nds, float x, float y, float z);
+ uint32_t nds_rumble_state(nds_t *nds);
+diff --git a/port/x86/CMakeLists.txt b/port/x86/CMakeLists.txt
+deleted file mode 100644
+index daccdec..0000000
+--- a/port/x86/CMakeLists.txt
++++ /dev/null
+@@ -1,15 +0,0 @@
+-cmake_minimum_required(VERSION 3.13)
+-project(seedless_port_x86 C)
+-
+-set(CMAKE_C_STANDARD 11)
+-
+-add_executable(seedless_port_x86
+-    main.c
+-    platform_posix.c
+-    api_stub.c
+-)
+-
+-target_include_directories(seedless_port_x86 PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../include)
+-target_link_libraries(seedless_port_x86 PRIVATE pthread)
+-target_compile_definitions(seedless_port_x86 PRIVATE _GNU_SOURCE)
+-target_compile_options(seedless_port_x86 PRIVATE -Wall -Wextra -Werror=incompatible-pointer-types)
+diff --git a/port/x86/api_stub.c b/port/x86/api_stub.c
+deleted file mode 100644
+index 93139fc..0000000
+--- a/port/x86/api_stub.c
++++ /dev/null
+@@ -1,40 +0,0 @@
+-
+-
+-
+-#include <stdlib.h>
+-#include <string.h>
+-
+-#include "seedlessds/nds.h"
+-#include "seedlessds/cpu_backend.h"
+-
+-struct nds { uint32_t frame; };
+-
+-static int  b_init(nds_t *m, arm_t *c)               { (void)m; (void)c; return 0; }
+-static void b_reset(arm_t *c)                        { (void)c; }
+-static uint32_t b_run(arm_t *c, uint32_t cycles)     { (void)c; return cycles; }
+-static void b_invalidate(arm_t *c, uint32_t a, uint32_t n) { (void)c; (void)a; (void)n; }
+-static void b_flush(arm_t *c)                        { (void)c; }
+-static void b_irq(arm_t *c)                          { (void)c; }
+-static void b_save(arm_t *c, state_stream_t *s)      { (void)c; (void)s; }
+-static void b_shutdown(arm_t *c)                     { (void)c; }
+-
+-static const cpu_backend_t interp = {
+-    "interp-stub", b_init, b_reset, b_run, b_invalidate, b_flush, b_irq, b_save, b_shutdown
+-};
+-
+-const cpu_backend_t *nds_cpu_backend_interp(void)   { return &interp; }
+-const cpu_backend_t *nds_cpu_backend_default(void)  { return &interp; }
+-
+-const char *nds_version_string(void) { return "SeedlessDS port x86 (stubs)"; }
+-
+-nds_t *nds_create(const nds_platform_t *platform, uint32_t api_level, uint32_t script_overrides_high)
+-{
+-    (void)platform; (void)api_level; (void)script_overrides_high;
+-    return (nds_t *)calloc(1, sizeof(nds_t));
+-}
+-
+-void nds_destroy(nds_t *nds) { free(nds); }
+-int  nds_load_rom(nds_t *nds, const nds_rom_open_t *open) { (void)open; return nds != 0; }
+-void nds_quit(nds_t *nds) { (void)nds; }
+-void nds_run_frame(nds_t *nds, const nds_input_t *input) { (void)input; if (nds) nds->frame++; }
+-uint32_t nds_frame_word(nds_t *nds) { return nds ? nds->frame : 0u; }
+diff --git a/port/x86/build.sh b/port/x86/build.sh
+deleted file mode 100644
+index 2d690b3..0000000
+--- a/port/x86/build.sh
++++ /dev/null
+@@ -1,11 +0,0 @@
+-#!/usr/bin/env bash
+-
+-set -e
+-HERE="$(cd "$(dirname "$0")" && pwd)"
+-OUT="${1:-/tmp/port-x86}"
+-mkdir -p "$OUT"
+-gcc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror=incompatible-pointer-types \
+-    -I"$HERE/../../include" \
+-    -o "$OUT/seedless_port_x86" \
+-    "$HERE/main.c" "$HERE/platform_posix.c" "$HERE/api_stub.c" -lpthread
+-echo "==> $OUT/seedless_port_x86"
+diff --git a/port/x86/main.c b/port/x86/main.c
+deleted file mode 100644
+index 8d628a0..0000000
+--- a/port/x86/main.c
++++ /dev/null
+@@ -1,47 +0,0 @@
+-#include <stdio.h>
+-#include <string.h>
+-
+-#include "seedlessds/nds.h"
+-#include "seedlessds/platform.h"
+-#include "seedlessds/cpu_backend.h"
+-#include "seedlessds/script.h"
+-
+-const nds_platform_t *port_platform(void);
+-
+-int main(int argc, char **argv)
+-{
+-    const cpu_backend_t *backend = nds_cpu_backend_interp();
+-    if (!backend) {
+-        fprintf(stderr, "no interp backend\n");
+-        return 1;
+-    }
+-    printf("backend: %s\n", backend->name ? backend->name : "(unnamed)");
+-    printf("version: %s\n", nds_version_string());
+-
+-    nds_t *nds = nds_create(port_platform(), 0, 0);
+-    if (!nds) {
+-        fprintf(stderr, "nds_create returned NULL\n");
+-        return 1;
+-    }
+-
+-    if (argc > 1) {
+-        nds_rom_open_t open_args;
+-        memset(&open_args, 0, sizeof open_args);
+-        open_args.path = argv[1];
+-        open_args.state_slot = -1;
+-        if (!nds_load_rom(nds, &open_args)) {
+-            fprintf(stderr, "nds_load_rom failed\n");
+-            nds_quit(nds);
+-            nds_destroy(nds);
+-            return 1;
+-        }
+-        nds_input_t input;
+-        memset(&input, 0, sizeof input);
+-        for (int f = 0; f < 3; f++) nds_run_frame(nds, &input);
+-        printf("frame: %u\n", nds_frame_word(nds));
+-    }
+-
+-    nds_quit(nds);
+-    nds_destroy(nds);
+-    return 0;
+-}
+diff --git a/port/x86/platform_posix.c b/port/x86/platform_posix.c
+deleted file mode 100644
+index 2102dc9..0000000
+--- a/port/x86/platform_posix.c
++++ /dev/null
+@@ -1,197 +0,0 @@
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include <string.h>
+-#include <time.h>
+-#include <unistd.h>
+-#include <fcntl.h>
+-#include <pthread.h>
+-#include <sys/mman.h>
+-#include <sys/stat.h>
+-
+-#include "seedlessds/platform.h"
+-
+-static void *f_open(void *user, const char *path, const char *mode)
+-{
+-    (void)user;
+-    return fopen(path, mode);
+-}
+-
+-static int f_open_fd(void *user, const char *path, int flags)
+-{
+-    (void)user;
+-    int b = O_RDONLY;
+-    if (flags & NDS_OPEN_READ_WRITE) b = O_RDWR;
+-    else if (flags & NDS_OPEN_WRITE) b = O_WRONLY | O_CREAT | O_TRUNC;
+-    else if (flags & NDS_OPEN_APPEND) b = O_WRONLY | O_CREAT | O_APPEND;
+-    return open(path, b, 0644);
+-}
+-
+-static int f_stat(void *user, const char *path, void *out)
+-{
+-    (void)user;
+-    return stat(path, (struct stat *)out);
+-}
+-
+-static int f_remove(void *user, const char *path)
+-{
+-    (void)user;
+-    return remove(path);
+-}
+-
+-static int f_resolve(void *user, const char *name, char *path, size_t size)
+-{
+-    (void)user;
+-    snprintf(path, size, "%s", name ? name : "");
+-    return 0;
+-}
+-
+-static int h_create(void *user, void *thread, nds_thread_fn fn, void *arg)
+-{
+-    (void)user;
+-    return pthread_create((pthread_t *)thread, NULL, fn, arg);
+-}
+-
+-static int h_join(void *user, void *thread)
+-{
+-    (void)user;
+-    return pthread_join(*(pthread_t *)thread, NULL);
+-}
+-
+-static int m_init(void *m)      { return pthread_mutex_init((pthread_mutex_t *)m, NULL); }
+-static int m_destroy(void *m)   { return pthread_mutex_destroy((pthread_mutex_t *)m); }
+-static int m_lock(void *m)      { return pthread_mutex_lock((pthread_mutex_t *)m); }
+-static int m_unlock(void *m)    { return pthread_mutex_unlock((pthread_mutex_t *)m); }
+-static int c_init(void *c)      { return pthread_cond_init((pthread_cond_t *)c, NULL); }
+-static int c_destroy(void *c)   { return pthread_cond_destroy((pthread_cond_t *)c); }
+-static int c_wait(void *c, void *m) { return pthread_cond_wait((pthread_cond_t *)c, (pthread_mutex_t *)m); }
+-static int c_signal(void *c)    { return pthread_cond_signal((pthread_cond_t *)c); }
+-static int c_broadcast(void *c) { return pthread_cond_broadcast((pthread_cond_t *)c); }
+-
+-static void h_sleep(uint64_t us)
+-{
+-    struct timespec t;
+-    t.tv_sec  = (time_t)(us / 1000000ull);
+-    t.tv_nsec = (long)((us % 1000000ull) * 1000ull);
+-    nanosleep(&t, NULL);
+-}
+-
+-static unsigned h_cpus(void *user)
+-{
+-    (void)user;
+-    long n = sysconf(_SC_NPROCESSORS_ONLN);
+-    return n > 0 ? (unsigned)n : 1u;
+-}
+-
+-static uint64_t t_now_us(void *user)
+-{
+-    (void)user;
+-    struct timespec t;
+-    clock_gettime(CLOCK_MONOTONIC, &t);
+-    return (uint64_t)t.tv_sec * 1000000ull + (uint64_t)(t.tv_nsec / 1000);
+-}
+-
+-static int64_t t_now_seconds(void *user)
+-{
+-    (void)user;
+-    return (int64_t)time(NULL);
+-}
+-
+-static void t_wall(void *user, nds_wall_clock_t *out)
+-{
+-    (void)user;
+-    time_t now = time(NULL);
+-    struct tm d;
+-    localtime_r(&now, &d);
+-    out->year = d.tm_year + 1900;
+-    out->month = d.tm_mon + 1;
+-    out->day = d.tm_mday;
+-    out->weekday = d.tm_wday;
+-    out->hour = d.tm_hour;
+-    out->minute = d.tm_min;
+-    out->second = d.tm_sec;
+-}
+-
+-static int a_open(void *user, unsigned rate, unsigned channels, nds_audio_fill_fn fill, void *fill_user)
+-{
+-    (void)user; (void)rate; (void)channels; (void)fill; (void)fill_user;
+-    return 0;
+-}
+-static void a_close(void *user) { (void)user; }
+-static int a_mic_open(void *user, unsigned rate) { (void)user; (void)rate; return 0; }
+-static int64_t a_mic_read(void *user, void *samples, int64_t frames)
+-{
+-    (void)user;
+-    if (samples && frames > 0) memset(samples, 0, (size_t)frames * 2u);
+-    return frames;
+-}
+-static void a_mic_close(void *user) { (void)user; }
+-
+-static void *x_alloc(void *user, size_t size)
+-{
+-    (void)user;
+-    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+-    return p == MAP_FAILED ? NULL : p;
+-}
+-
+-static int x_protect(void *user, void *address, size_t size, int mode)
+-{
+-    (void)user;
+-    int p = (mode == NDS_EXEC_READ_EXEC) ? (PROT_READ | PROT_EXEC) : (PROT_READ | PROT_WRITE);
+-    return mprotect(address, size, p);
+-}
+-
+-static void x_free(void *user, void *address, size_t size)
+-{
+-    (void)user;
+-    munmap(address, size);
+-}
+-
+-static void *x_reserve(void *user, size_t size)
+-{
+-    (void)user;
+-    void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+-    return p == MAP_FAILED ? NULL : p;
+-}
+-
+-static int x_alias(void *user, void *address, size_t size, int64_t offset)
+-{
+-    (void)user; (void)address; (void)size; (void)offset;
+-    return -1;
+-}
+-
+-static int x_unmap(void *user, void *address, size_t size)
+-{
+-    (void)user;
+-    return munmap(address, size);
+-}
+-
+-static void v_present(void *user, const void *frame, unsigned page)
+-{
+-    (void)user; (void)frame; (void)page;
+-}
+-static void v_signal(void *user) { (void)user; }
+-static void v_wait(void *user) { (void)user; }
+-
+-static void p_log(void *user, int level, const char *message)
+-{
+-    (void)user;
+-    fprintf(stderr, "[%d] %s\n", level, message ? message : "");
+-}
+-
+-static const nds_platform_t platform = {
+-    NULL,
+-    "posix-x86",
+-    { f_open, f_open_fd, f_stat, f_remove, f_resolve },
+-    { h_create, h_join, m_init, m_destroy, m_lock, m_unlock,
+-      c_init, c_destroy, c_wait, c_signal, c_broadcast, h_sleep, h_cpus },
+-    { t_now_us, t_now_seconds, t_wall },
+-    { a_open, a_close, a_mic_open, a_mic_read, a_mic_close },
+-    { x_alloc, x_protect, x_free, x_reserve, x_alias, x_unmap },
+-    { v_present, v_signal, v_wait },
+-    p_log,
+-};
+-
+-const nds_platform_t *port_platform(void)
+-{
+-    return &platform;
+-}
+diff --git a/src/frontend/CMakeLists.txt b/src/frontend/CMakeLists.txt
+index d3df9c3..b7562c2 100644
+--- a/src/frontend/CMakeLists.txt
++++ b/src/frontend/CMakeLists.txt
+@@ -1,14 +1,15 @@
+-target_sources(recon_fn PRIVATE
+-    ${CMAKE_CURRENT_LIST_DIR}/audio_out.c
+-    ${CMAKE_CURRENT_LIST_DIR}/audio_out_silence.c
+-    ${CMAKE_CURRENT_LIST_DIR}/font_image.c
+-    ${CMAKE_CURRENT_LIST_DIR}/mic_default_sample.c
+-    ${CMAKE_CURRENT_LIST_DIR}/cheats.c
+-    ${CMAKE_CURRENT_LIST_DIR}/input.c
+-    ${CMAKE_CURRENT_LIST_DIR}/input_record.c
+-    ${CMAKE_CURRENT_LIST_DIR}/mic.c
+-    ${CMAKE_CURRENT_LIST_DIR}/shaders.c
+-    ${CMAKE_CURRENT_LIST_DIR}/video_out.c
+-    ${CMAKE_CURRENT_LIST_DIR}/video_out_gl.c
+-    ${CMAKE_CURRENT_LIST_DIR}/frontend.c
+-)
++target_sources(recon_fn PRIVATE
++    ${CMAKE_CURRENT_LIST_DIR}/audio_out.c
++    ${CMAKE_CURRENT_LIST_DIR}/audio_out_silence.c
++    ${CMAKE_CURRENT_LIST_DIR}/font_image.c
++    ${CMAKE_CURRENT_LIST_DIR}/mic_default_sample.c
++    ${CMAKE_CURRENT_LIST_DIR}/cheats.c
++    ${CMAKE_CURRENT_LIST_DIR}/input.c
++    ${CMAKE_CURRENT_LIST_DIR}/input_record.c
++    ${CMAKE_CURRENT_LIST_DIR}/mic.c
++    ${CMAKE_CURRENT_LIST_DIR}/shaders.c
++    ${CMAKE_CURRENT_LIST_DIR}/video_out.c
++    ${CMAKE_CURRENT_LIST_DIR}/video_out_gl.c
++    ${CMAKE_CURRENT_LIST_DIR}/frontend.c
++    ${CMAKE_CURRENT_LIST_DIR}/libretro_seedlessds.c
++)
+diff --git a/src/frontend/archive/archive.c b/src/frontend/archive/archive.c
+index 5a46cae..a8f7f48 100644
+--- a/src/frontend/archive/archive.c
++++ b/src/frontend/archive/archive.c
+@@ -1,5 +1,16 @@
++#include <archive.h>
++#include <archive_entry.h>
++#include <unarr.h>
++#include <fcntl.h>
++#include <locale.h>
++#include <stdlib.h>
++#include <unistd.h>
++#if defined(__ANDROID__)
++#include <android/log.h>
++#endif
+ #include <stdint.h>
+ #include "hires_runtime.h"
++#include "seedlessds/nds.h"
+ #include "blob_symbols.h"
+ #include <stddef.h>
+ #include <string.h>
+@@ -59,7 +70,7 @@ void *archive_open_rom(const char *path, const char *cache,
+     int (*cmpi)(const char *, const char *) =
+         (int (*)(const char *, const char *))sym_libc_strcasecmp;
+ 
+-    if (cmpi(ext, ".nds") == 0) {
++    if (cmpi(ext, ".nds") == 0 || cmpi(ext, ".srl") == 0) {
+ 
+         *(uint32_t *)(b + 24) = 0;
+         *(uint64_t *)b = (uint64_t)(int64_t)fd;
+@@ -368,8 +379,8 @@ static void resolve(void) {
+     core_strrchr    = (char *(*)(const char *, int))sym_libc_strrchr;
+ }
+ 
+-int archive_rom_read_chunk(const char *path, uint32_t *out_size, void *dest,
+-                       uint32_t len, uint32_t shift) {
++static int read_named_chunk(const char *path, const char *name, uint32_t *out_size,
++                            void *dest, uint32_t len, uint32_t shift) {
+     resolve();
+ 
+     const char *s_nds  = ".nds";
+@@ -378,10 +389,10 @@ int archive_rom_read_chunk(const char *path, uint32_t *out_size, void *dest,
+     const char *s_rar  = ".rar";
+     const char *s_pat  = "nds";
+ 
+-    const char *ext = core_strrchr(path, 0x2e);
++    const char *ext = core_strrchr(name, 0x2e);
+     if (ext == 0) return -1;
+ 
+-    if (core_strcasecmp(ext, s_nds) == 0) {
++    if (core_strcasecmp(ext, s_nds) == 0 || core_strcasecmp(ext, ".srl") == 0) {
+ 
+         if (dest == 0)  return 0;
+         if (len == 0) return 0;
+@@ -423,6 +434,35 @@ int archive_rom_read_chunk(const char *path, uint32_t *out_size, void *dest,
+ }
+ 
+ 
++int archive_rom_read_chunk(const char *path, uint32_t *out_size, void *dest,
++                           uint32_t len, uint32_t shift)
++{
++    return read_named_chunk(path, path, out_size, dest, len, shift);
++}
++
++int nds_rom_header(const char *path, const char *name, uint8_t header[NDS_CARTRIDGE_HEADER_BYTES])
++{
++    uint32_t size = 0;
++    return path && name && header &&
++           read_named_chunk(path, name, &size, header, NDS_CARTRIDGE_HEADER_BYTES, 0) == 0 &&
++           size >= NDS_CARTRIDGE_HEADER_BYTES;
++}
++
++int nds_rom_read_section(const char *path, const char *name, int offset, uint8_t *data, int length)
++{
++    uint32_t size = 0;
++    if (!path || !name || !data || offset < 0 || length <= 0)
++        return -1;
++    if (read_named_chunk(path, name, &size, data, (uint32_t)length, (uint32_t)offset) == 0)
++        return length;
++    if (size == 0 || (uint32_t)offset > size)
++        return -1;
++    uint32_t available = size - (uint32_t)offset;
++    if (available == 0) return 0;
++    if (available >= (uint32_t)length) return -1;
++    return read_named_chunk(path, name, &size, data, available, (uint32_t)offset) == 0 ? (int)available : -1;
++}
++
+ int32_t archive_rom_extension_is_supported(const char *param_1)
+ {
+ 
+@@ -584,6 +624,54 @@ uint64_t archive_7z_window_sink_write(void *sink, const void *data, uint64_t siz
+ 
+ extern ISzAlloc recon_archive_alloc;
+ 
++static _Thread_local int archive_memory_limited;
++
++int nds_take_archive_memory_limit(void)
++{
++    int limited = archive_memory_limited;
++    archive_memory_limited = 0;
++    return limited;
++}
++
++static SRes archive_7z_allocation_status(const CSzCoderInfo *coder, uint32_t output)
++{
++    uint64_t required = output;
++    if (coder->MethodID == ARCHIVE_7Z_METHOD_LZMA2) {
++        if (coder->Props.size != 1 || coder->Props.data[0] > 40)
++            return SZ_ERROR_DATA;
++        unsigned prop = coder->Props.data[0];
++        required += prop == 40 ? UINT32_MAX : (2ULL | (prop & 1)) << (prop / 2 + 11);
++    } else if (coder->MethodID == ARCHIVE_7Z_METHOD_LZMA) {
++        CLzmaProps props;
++        if (LzmaProps_Decode(&props, coder->Props.data, coder->Props.size) != SZ_OK)
++            return SZ_ERROR_DATA;
++        required += props.dicSize;
++    }
++#if defined(__ANDROID__)
++    if (required == 0)
++        return SZ_OK;
++    FILE *info = fopen("/proc/meminfo", "r");
++    unsigned long long available_kib;
++    if (info) {
++        char line[128];
++        while (fgets(line, sizeof(line), info)) {
++            if (sscanf(line, "MemAvailable: %llu kB", &available_kib) == 1) {
++                fclose(info);
++                uint64_t available = available_kib * 1024;
++                const uint64_t reserve = 256ULL << 20;
++                return required + reserve <= available && required <= available - available / 4
++                    ? SZ_OK : SZ_ERROR_MEM;
++            }
++        }
++        fclose(info);
++    }
++    return required <= (64ULL << 20) ? SZ_OK : SZ_ERROR_MEM;
++#else
++    (void)required;
++    return SZ_OK;
++#endif
++}
++
+ 
+ 
+ 
+@@ -612,7 +700,7 @@ void *archive_7z_extract_by_extension(const char *path, const char *suffix, uint
+     uint64_t capacity = 0;
+     uint64_t idx = 0;
+     uint64_t offset = 0;
+-    uint32_t accumulated = 0;
++    uint64_t accumulated = 0;
+     uint32_t state_final = 0;
+     uint64_t reference = 0;
+     uint8_t *entries;
+@@ -734,7 +822,7 @@ void *archive_7z_extract_by_extension(const char *path, const char *suffix, uint
+         break;
+ 
+ no_matches:
+-        accumulated += rd32(reg + 8);
++        Buf_Free(name_buf, &recon_archive_alloc);
+         goto next;
+ 
+ next:
+@@ -744,13 +832,19 @@ next:
+             goto clear_listing;
+     }
+ 
+-    if (!found)
++    if (!found || ar->db.Files[idx].Size > UINT32_MAX)
++        goto clear_listing;
++    SRes allocation = archive_7z_allocation_status((const CSzCoderInfo *)source, dest ? 0 : *output_size);
++    if (allocation != SZ_OK) {
++        if (dest && allocation == SZ_ERROR_MEM)
++            archive_memory_limited = 1;
+         goto clear_listing;
++    }
+ 
+     if (dest != 0) {
+         ((one_t)((void *)FileOutStream_CreateVTable))(output);
+         if (((one_t)((void *)File_Construct))(output + 8),
+-            ((int (*)(void *, const char *))((void *)OutFile_Open))(output + 8, dest) == 0) {
++            ((int (*)(void *, const char *))((void *)OutFile_Open))(output + 8, dest) != 0) {
+             state_final = 1;
+             goto clear_direct;
+         }
+@@ -771,30 +865,30 @@ next:
+     {
+         int32_t first = (int32_t)ar->FolderStartFileIndex[map];
+         uint32_t last = (uint32_t)idx;
+-        uint64_t sum = 0;
+-        if ((uint32_t)first <= last) {
++        if ((uint32_t)first < last) {
+             uint32_t i;
+-            for (i = (uint32_t)first; i <= last; i++) {
+-                uint8_t *r = (uint8_t *)ar->db.Files + (uint64_t)i * 0x20;
+-                sum += rd32(r + 8);
+-            }
++            for (i = (uint32_t)first; i < last; i++)
++                accumulated += ar->db.Files[i].Size;
+         }
+-        remaining = sum;
+-        ARCHIVE_PROGRESS->total = sum;
++        remaining = accumulated + ar->db.Files[idx].Size;
++        ARCHIVE_PROGRESS->total = remaining;
+         ARCHIVE_PROGRESS->done = 0;
+     }
+ 
+     if (class == 0) {
+         void *dest = output;
+         if (accumulated != 0) {
+-            look->s.Skip(look, accumulated);
++            if (LookInStream_SeekTo(&look->s, selection + accumulated) != SZ_OK) {
++                state_final = 1;
++                goto clear_direct;
++            }
+             ARCHIVE_PROGRESS->done = ARCHIVE_PROGRESS->done + accumulated;
+             remaining -= accumulated;
+         }
+         while ((int64_t)remaining >= 1) {
+             uint64_t requested = remaining < 0x10000 ? remaining : 0x10000;
+             if (((read_t)(void *)look->s.Read)
+-                    (ctx, entry_b, &requested, requested) != 0) {
++                    (ctx, entry_b, &requested, requested) != 0 || requested == 0) {
+                 state_final = 1;
+                 goto clear_direct;
+             }
+@@ -812,14 +906,18 @@ next:
+     if (class == 0x30101) {
+         wr64(filter + 16, 0);
+         wr64(filter + 24, 0);
+-        ((init_t)((void *)LzmaDec_Allocate))(filter, ((CSzCoderInfo *)(void *)source)->Props.data, (uint32_t)((CSzCoderInfo *)(void *)source)->Props.size,
++        state_final = ((init_t)((void *)LzmaDec_Allocate))(filter, ((CSzCoderInfo *)(void *)source)->Props.data, (uint32_t)((CSzCoderInfo *)(void *)source)->Props.size,
+                                     obj + 24);
++        if (state_final != 0)
++            goto clear_special;
+         ((one_t)((void *)LzmaDec_Init))(filter);
+     } else {
+         wr64(filter + 16, 0);
+         wr64(filter + 24, 0);
+-        ((int (*)(void *, uint8_t, void *))((void *)Lzma2Dec_Allocate))
++        state_final = ((int (*)(void *, uint8_t, void *))((void *)Lzma2Dec_Allocate))
+             (filter, ((CSzCoderInfo *)(void *)source)->Props.data[0], obj + 24);
++        if (state_final != 0)
++            goto clear_special;
+         ((one_t)((void *)Lzma2Dec_Init))(filter);
+     }
+ 
+@@ -855,41 +953,19 @@ next:
+                  &src_len, code, &status);
+         }
+ 
+-        prev = dest_len;
++        if (state_final != 0)
++            goto clear_special;
++
++        prev = dest_len < remaining ? dest_len : remaining;
+         tmp = src_len;
+         remaining -= prev;
+-
+-        if (consumed < 1) {
+-            per_write = prev;
+-            counter = 0;
+-        } else {
+-            int64_t difference = (int64_t)consumed - (int64_t)prev;
+-            if (difference >= 0) {
+-                per_write = 0;
+-                counter = (uint64_t)difference;
+-            } else {
+-                per_write = (uint64_t)(-difference);
+-                counter = (uint64_t)difference;
+-            }
+-        }
+-
+-        if ((int64_t)remaining >= 0) {
++        {
++            uint64_t skipped = consumed < prev ? consumed : prev;
++            consumed -= skipped;
++            per_write = prev - skipped;
+             ARCHIVE_PROGRESS->done = ARCHIVE_PROGRESS->done + prev;
+             if (per_write != 0) {
+-            uint8_t *p = decoded + (consumed < prev ? consumed : 0);
+-                uint64_t written = out_stream->Write(output, p, per_write);
+-                if (written != per_write) {
+-                    state_final = 1;
+-                    goto clear_special;
+-                }
+-            }
+-        } else {
+-            per_write += (uint32_t)remaining;
+-            remaining = 0;
+-            ARCHIVE_PROGRESS->done = ARCHIVE_PROGRESS->total;
+-            if (per_write != 0) {
+-                uint8_t *p = decoded + (consumed < prev ? consumed : 0);
+-                uint64_t written = out_stream->Write(output, p, per_write);
++                uint64_t written = out_stream->Write(output, decoded + skipped, per_write);
+                 if (written != per_write) {
+                     state_final = 1;
+                     goto clear_special;
+@@ -897,20 +973,25 @@ next:
+             }
+         }
+ 
+-        if (state_final != 0 || (reference != UINT64_MAX && remaining == 0))
++        if (remaining == 0)
+             goto clear_special;
+         shift_block += tmp;
+-        reference -= prev;
+-        if (dest_len == 0 && tmp == 0)
++        reference -= dest_len;
++        if (dest_len == 0 && tmp == 0) {
++            state_final = 1;
+             goto clear_special;
++        }
+     }
+ 
+ clear_special:
+     ((two_t)((void *)LzmaDec_Free))(filter, obj + 24);
+ 
+ clear_direct:
++    if (remaining != 0)
++        state_final = 1;
+     if (dest != 0) {
+-        ((one_t)((void *)File_Close))(output + 8);
++        if (File_Close((CSzFile *)(void *)(output + 8)) != 0)
++            state_final = 1;
+         result = (void *)(uintptr_t)(remaining == 0);
+     } else {
+         result = memory;
+@@ -922,8 +1003,10 @@ clear_listing:
+     ((one_t)((void *)File_Close))(listing + 16);
+ 
+ end:
+-    if (state_final != 0 || rd32(output_size) == 0)
++    if (state_final != 0 || rd32(output_size) == 0) {
++        free(memory);
+         return NULL;
++    }
+     return result;
+ }
+ 
+@@ -1110,8 +1193,6 @@ int archive_7z_read_range(const char *container, const char *extension,
+     typedef uint64_t (*fn_unpack_size)(void *);
+     typedef uint64_t (*fn_resource)(void *, uint32_t, uint32_t);
+     typedef void (*fn_prepare)(void *, uint64_t);
+-    typedef void (*fn_header_a)(void *, void *, uint32_t, void *);
+-    typedef void (*fn_header_b)(void *, uint32_t, void *);
+     typedef void (*fn_start_a)(void *);
+     typedef void (*fn_start_b)(void *);
+     typedef void (*fn_close_parser)(void *, void *);
+@@ -1132,7 +1213,6 @@ int archive_7z_read_range(const char *container, const char *extension,
+     uint64_t capacity_name = 0;
+     uint64_t idx = 0;
+     uint64_t advance_reg = 0;
+-    uint32_t accumulated = 0;
+     uint32_t mark_output = 0;
+     uint32_t pending = dest_size;
+     int32_t result;
+@@ -1168,7 +1248,6 @@ int archive_7z_read_range(const char *container, const char *extension,
+     advance_reg = 0;
+     capacity_name = 0;
+     name = 0;
+-    accumulated = 0;
+ 
+     for (;;) {
+         CSzFileItem *regs = parser->db.Files;
+@@ -1220,6 +1299,7 @@ int archive_7z_read_range(const char *container, const char *extension,
+             uint64_t entry_size = reg->Size;
+             uint32_t left;
+             uint32_t threshold;
++            uint64_t entry_offset = (uint32_t)offset;
+             uint64_t unpack_size;
+             uint64_t resource;
+ 
+@@ -1228,10 +1308,14 @@ int archive_7z_read_range(const char *container, const char *extension,
+             pending = 0;
+             if (dest == 0 || dest_size == 0)
+                 goto output;
+-            if (entry_size < (uint64_t)((uint32_t)offset + dest_size))
++            if (offset < 0 || entry_size < (uint64_t)(uint32_t)offset + dest_size)
+                 goto error_output;
+ 
+-            threshold = accumulated + (uint32_t)offset;
++            for (uint32_t i = parser->FolderStartFileIndex[id_resource]; i < idx; i++)
++                entry_offset += parser->db.Files[i].Size;
++            if (entry_offset > UINT32_MAX)
++                goto error_output;
++            threshold = (uint32_t)entry_offset;
+             unpack_size = ((fn_unpack_size)((void *)SzFolder_GetUnpackSize))(description);
+             resource = ((fn_resource)((void *)SzArEx_GetFolderStreamPos))(parser, id_resource, 0);
+             ((fn_prepare)((void *)LookInStream_SeekTo))(block_output, resource);
+@@ -1252,7 +1336,7 @@ int archive_7z_read_range(const char *container, const char *extension,
+                     size_t chunk = left < ARCHIVE_7Z_BLOCK_BYTES ? left : ARCHIVE_7Z_BLOCK_BYTES;
+                     uint64_t written;
+ 
+-                    if (((fn_read_direct)block_output->s.Read)(block_output, block_entry, &chunk) != 0)
++                    if (((fn_read_direct)block_output->s.Read)(block_output, block_entry, &chunk) != 0 || chunk == 0)
+                         break;
+                     written = p->sink.write(&p->sink, block_entry, chunk);
+                     if (written != chunk)
+@@ -1267,12 +1351,17 @@ int archive_7z_read_range(const char *container, const char *extension,
+ 
+             p->decoder.decoder.probs = NULL;
+             p->decoder.decoder.dic = NULL;
++            if (archive_7z_allocation_status(source, 0) != SZ_OK)
++                goto error_output;
+             if (type == ARCHIVE_7Z_METHOD_LZMA) {
+-                ((fn_header_a)((void *)LzmaDec_Allocate))(&p->decoder.decoder, source->Props.data,
+-                                            (uint32_t)source->Props.size, &p->alloc);
++                result = LzmaDec_Allocate(&p->decoder.decoder, source->Props.data, source->Props.size, &p->alloc);
++                if (result != SZ_OK)
++                    goto end_compressed;
+                 ((fn_start_a)((void *)LzmaDec_Init))(&p->decoder.decoder);
+             } else if (type == ARCHIVE_7Z_METHOD_LZMA2) {
+-                ((fn_header_b)((void *)Lzma2Dec_Allocate))(&p->decoder, source->Props.data[0], &p->alloc);
++                result = Lzma2Dec_Allocate(&p->decoder, source->Props.data[0], &p->alloc);
++                if (result != SZ_OK)
++                    goto end_compressed;
+                 ((fn_start_b)((void *)Lzma2Dec_Init))(&p->decoder);
+             } else {
+                 goto error_output;
+@@ -1337,12 +1426,12 @@ int archive_7z_read_range(const char *container, const char *extension,
+ end_compressed:
+             LzmaDec_Free(&p->decoder.decoder, &p->alloc);
+             pending = p->request.remaining;
+-            mark_output = 1;
++            mark_output = (result == SZ_OK);
+             goto output;
+         }
+ 
+ no_matches:
+-        accumulated += (uint32_t)reg->Size;
++        Buf_Free(&p->name, &recon_archive_alloc);
+ next:
+         idx++;
+         advance_reg += sizeof(CSzFileItem);
+@@ -1483,7 +1572,7 @@ int32_t archive_zip_window_sink_write(void *sink, uint8_t *src, uint32_t delta)
+ typedef int64_t (*fn_lseek_16)(int32_t, int64_t, int32_t);
+ typedef void *(*fn_mmap_16)(void *, uint64_t, int32_t, int32_t, int32_t, int64_t);
+ typedef size_t (*fn_strlen)(const char *);
+-typedef int (*fn_memcmp)(const void *, const void *, size_t);
++typedef int (*fn_strncasecmp)(const char *, const char *, size_t);
+ typedef int32_t (*fn_munmap_16)(void *, uint64_t);
+ 
+ 
+@@ -1499,7 +1588,7 @@ int32_t archive_zip_find_entry(int32_t descriptor, const char *name,
+     static fn_lseek_16 core_lseek;
+     static fn_mmap_16 core_mmap;
+     static fn_strlen core_strlen;
+-    static fn_memcmp core_memcmp;
++    static fn_strncasecmp core_strncasecmp;
+     static fn_munmap_16 core_munmap;
+     int64_t signed_size;
+     uint64_t size;
+@@ -1586,10 +1675,12 @@ int32_t archive_zip_find_entry(int32_t descriptor, const char *name,
+             (int64_t)(uint64_t)len_file)
+             goto cleanup;
+ 
+-        if (!core_memcmp)
+-            core_memcmp = (fn_memcmp)sym_libc_memcmp;
+-        if (core_memcmp((const void *)(entry + 46 - (uint64_t)len_name +
+-                        (uint64_t)len_file), name, len_name) == 0) {
++        if (!core_strncasecmp)
++            core_strncasecmp = (fn_strncasecmp)sym_libc_strncasecmp;
++        if (len_name != 0 && len_file > len_name &&
++            rd8((const void *)(entry + 45 + len_file - len_name)) == '.' &&
++            core_strncasecmp((const char *)(entry + 46 + len_file - len_name),
++                             name, len_name) == 0) {
+             uintptr_t local = base + (uint64_t)offset_local;
+             uint32_t end_data;
+             uint32_t is_zero;
+@@ -2137,285 +2228,293 @@ cleanup:
+ 
+ 
+ 
+-int32_t archive_rar_memory_sink_write(int32_t mode, uint64_t *cursor, const void *src, uint64_t n)
+-{
+-
+-    if (mode != 1)
+-        return 0;
+-
+-    static void *(*s_memcpy)(void *, const void *, size_t);
+-    if (!s_memcpy)
+-        s_memcpy = (void *(*)(void *, const void *, size_t))sym_libc_memcpy;
+-
+-    ARCHIVE_PROGRESS->done = ARCHIVE_PROGRESS->done + n;
+-
+-    uint64_t dest = rd64(cursor);
+-    s_memcpy((void *)dest, src, (size_t)n);
++typedef struct rar_reader {
++    struct archive *archive;
++    ar_stream *solid_stream;
++    ar_archive *solid_archive;
++    const char *path;
++    int fd;
++    locale_t locale;
++    locale_t previous_locale;
++} rar_reader_t;
+ 
+-    uint64_t dest2 = rd64(cursor);
+-    wr64(cursor, dest2 + n);
+-
+-    return 1;
++static void rar_error(rar_reader_t *reader, const char *message)
++{
++    if (message == NULL && reader->archive != NULL)
++        message = archive_error_string(reader->archive);
++    if (message == NULL)
++        message = "Invalid or unsupported RAR archive";
++#if defined(__ANDROID__)
++    __android_log_print(ANDROID_LOG_ERROR, "reconDS", "RAR: %s", message);
++#else
++    fprintf(stderr, "RAR: %s\n", message);
++#endif
+ }
+ 
+-typedef unsigned long (*fn_fwrite_20)(const void *, unsigned long,
+-                                   unsigned long, void *);
+-
+-int archive_rar_file_sink_write(int32_t param_1, void *param_2, const void *param_3,
+-                       uint64_t param_4)
++static void rar_close(rar_reader_t *reader)
+ {
+-
+-    if (param_1 != 1)
+-        return 0;
+-
+-    ARCHIVE_PROGRESS->done = ARCHIVE_PROGRESS->done + param_4;
+-
+-    static fn_fwrite_20 core_fwrite;
+-    if (!core_fwrite) core_fwrite = (fn_fwrite_20)sym_libc_fwrite;
+-
+-    core_fwrite(param_3, 1, param_4, param_2);
+-
+-    return 1;
++    ar_close_archive(reader->solid_archive);
++    ar_close(reader->solid_stream);
++    if (reader->archive != NULL)
++        archive_read_free(reader->archive);
++    if (reader->fd >= 0)
++        close(reader->fd);
++    if (reader->locale != (locale_t)0) {
++        if (reader->previous_locale != (locale_t)0)
++            uselocale(reader->previous_locale);
++        freelocale(reader->locale);
++    }
+ }
+ 
+-#define _UNIX
+-#include "dll.hpp"
+-typedef void *(*fn_create_reader)(void *);
+-typedef int32_t (*fn_read_entry)(void *, void *);
+-typedef void (*fn_close_reader)(void *);
+-typedef int32_t (*fn_process_reader)(void *, uint32_t, void *, void *);
+-typedef void (*fn_install_output)(void *, void *, void *);
+-typedef char *(*fn_strrchr_chk)(const char *, int32_t, uint64_t);
+-typedef int32_t (*fn_strcasecmp)(const char *, const char *);
+-typedef void *(*fn_malloc_21)(uint64_t);
+-typedef void (*fn_free_21)(void *);
+-typedef int32_t (*fn_fclose_21)(void *);
+-
+-
+-void *archive_rar_extract_by_extension(const char *param_1, const char *extension,
+-                         uint32_t *output_size, const char *param_4)
++static int rar_open(rar_reader_t *reader, const char *path)
+ {
++    memset(reader, 0, sizeof *reader);
++    reader->fd = -1;
++    reader->path = path;
++    if (path == NULL)
++        return -1;
++    reader->locale = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
++    if (reader->locale == (locale_t)0)
++        reader->locale = newlocale(LC_CTYPE_MASK, "en_US.UTF-8", (locale_t)0);
++    if (reader->locale == (locale_t)0) {
++        rar_error(reader, "UTF-8 locale is unavailable");
++        return -1;
++    }
++    reader->previous_locale = uselocale(reader->locale);
++    if (reader->previous_locale == (locale_t)0) {
++        rar_error(reader, "Cannot select UTF-8 locale");
++        return -1;
++    }
++    reader->fd = recon_archive_open(path, O_RDONLY);
++    if (reader->fd < 0) {
++        rar_error(reader, "Cannot open archive");
++        return -1;
++    }
++    reader->archive = archive_read_new();
++    if (reader->archive == NULL)
++        return -1;
++    if (archive_read_support_filter_none(reader->archive) != ARCHIVE_OK ||
++        archive_read_support_format_rar(reader->archive) != ARCHIVE_OK ||
++        archive_read_support_format_rar5(reader->archive) != ARCHIVE_OK ||
++        archive_read_open_fd(reader->archive, reader->fd, 65536) != ARCHIVE_OK) {
++        rar_error(reader, NULL);
++        return -1;
++    }
++    return 0;
++}
+ 
+-    struct {
+-        void *output;
+-        struct RAROpenArchiveDataEx open_data;
+-        struct RARHeaderDataEx header;
+-    } frame;
+-    struct RAROpenArchiveDataEx *ctx = &frame.open_data;
+-    struct RARHeaderDataEx *buffer = &frame.header;
+-    void *reader;
+-    void *result = NULL;
+-    int32_t state;
+-
+-    _Static_assert(sizeof frame == 14584, "rar extract frame");
+-    wr32(output_size, 0);
+-    memset(&ctx->ArcNameW, 0, (size_t)((unsigned char *)ctx + sizeof *ctx - (unsigned char *)&ctx->ArcNameW));
+-    ctx->ArcName = (char *)param_1;
+-    ctx->OpenMode = 1;
+-
+-    reader = ((fn_create_reader)((void *)RAROpenArchiveEx))(ctx);
+-    if (ctx->OpenResult != 0)
+-        goto cleanup;
+-    if (((uint16_t)ctx->Flags & UINT16_C(0x185)) != 0)
+-        goto cleanup;
+-
+-    buffer->CmtBuf = NULL;
+-    state = ((fn_read_entry)((void *)RARReadHeaderEx))(reader, buffer);
+-    if (state != 0)
+-        goto cleanup;
+-
+-    for (;;) {
+-        char *point = ((fn_strrchr_chk)fortify_strrchr)(
+-            buffer->FileName, 0x2e, sizeof buffer->FileName);
+-
+-        if (point != NULL &&
+-            ((fn_strcasecmp)sym_libc_strcasecmp)(point + 1, extension) == 0) {
+-            uint32_t size = buffer->UnpSize;
+-
+-            wr32(output_size, size);
+-            ARCHIVE_PROGRESS->total = size;
+-            ARCHIVE_PROGRESS->done = 0;
+-
+-            if (param_4 != NULL) {
+-                void *stream = nds_platform_default()->files.open(nds_platform_default()->user, 
+-                    param_4, "wb");
+-
+-                ((fn_install_output)((void *)RARSetCallback))(
+-                    reader, (void *)archive_rar_file_sink_write, stream);
+-                result = ((fn_process_reader)((void *)RARProcessFile))(
+-                    reader, 1, NULL, NULL) == 0 ? (void *)(uintptr_t)1 : NULL;
+-                ((fn_fclose_21)sym_libc_fclose)(stream);
+-                goto cleanup;
++static int rar_find_solid(rar_reader_t *reader, const char *extension, uint32_t *size)
++{
++    archive_read_free(reader->archive);
++    reader->archive = NULL;
++    close(reader->fd);
++    reader->fd = -1;
++    reader->solid_stream = ar_open_file(reader->path);
++    if (reader->solid_stream == NULL)
++        return -1;
++    reader->solid_archive = ar_open_rar_archive(reader->solid_stream);
++    if (reader->solid_archive == NULL)
++        return -1;
++    while (ar_parse_entry(reader->solid_archive)) {
++        const char *name = ar_entry_get_name(reader->solid_archive);
++        const char *suffix = name == NULL ? NULL : strrchr(name, '.');
++        if (suffix != NULL && strcasecmp(suffix + 1, extension) == 0) {
++            size_t length = ar_entry_get_size(reader->solid_archive);
++            if (length > UINT32_MAX) {
++                rar_error(reader, "RAR entry size exceeds the core's 32-bit file limit");
++                return -1;
+             }
+-
+-            result = ((fn_malloc_21)sym_libc_malloc)(size);
+-            frame.output = result;
+-            if (result == NULL)
+-                goto cleanup;
+-
+-            ((fn_install_output)((void *)RARSetCallback))(
+-                reader, (void *)archive_rar_memory_sink_write, &frame.output);
+-            if (((fn_process_reader)((void *)RARProcessFile))(reader, 1, NULL, NULL) == 0)
+-                goto cleanup;
+-
+-            ((fn_free_21)sym_libc_free)(result);
+-            result = NULL;
+-            goto cleanup;
++            *size = (uint32_t)length;
++            return 0;
+         }
+-
+-        ((fn_process_reader)((void *)RARProcessFile))(reader, 0, NULL, NULL);
+-        state = ((fn_read_entry)((void *)RARReadHeaderEx))(reader, buffer);
+-        if (state != 0)
+-            goto cleanup;
+     }
+-
+-cleanup:
+-    ((fn_close_reader)((void *)RARCloseArchive))(reader);
+-    return result;
++    if (!ar_at_eof(reader->solid_archive))
++        rar_error(reader, "Cannot read solid RAR entry");
++    return -1;
+ }
+-#undef _UNIX
+ 
+-typedef void *(*fn_memcpy_22)(void *, const void *, uint64_t);
+-
+-int archive_rar_window_sink_write(const unsigned char *param_1, int param_2)
++static int rar_find(rar_reader_t *reader, const char *extension, uint32_t *size)
+ {
+-
+-    archive_rar_window_sink_t *g = &ARCHIVE_PROGRESS->rar_sink;
+-
+-    uint32_t pos_orig = g->position;
+-    uint32_t limit    = g->threshold;
+-
+-    uint32_t pos_new = pos_orig + (uint32_t)param_2;
+-    g->position = pos_new;
+-
+-    uint32_t excess = pos_new - limit;
+-    uint32_t free_final;
+-
+-    if (pos_new >= limit) {
+-
+-        uint32_t avail = g->room;
+-
+-        uint8_t *ptr = g->destination;
+-
+-        uint32_t before_threshold = limit - pos_orig;
+-        uint32_t copy = (excess > avail) ? avail : excess;
+-
+-        const void *src = (const void *)(param_1 + before_threshold);
+-        void *dst = ptr;
+-
+-        ((fn_memcpy_22)sym_libc_memcpy)(dst, src, (uint64_t)copy);
+-
+-        free_final = avail - copy;
+-        uint8_t *ptr_updated = ptr + copy;
+-        uint32_t limit_updated = limit + copy;
+-
+-        g->room = free_final;
+-        g->destination = ptr_updated;
+-        g->threshold = limit_updated;
+-    } else {
+-
+-        free_final = g->room;
++    struct archive_entry *entry;
++    int status;
++    if (extension == NULL)
++        return -1;
++    while ((status = archive_read_next_header(reader->archive, &entry)) == ARCHIVE_OK) {
++        const char *name = archive_entry_pathname_utf8(entry);
++        const char *suffix = name == NULL ? NULL : strrchr(name, '.');
++        if (archive_entry_filetype(entry) == AE_IFREG && suffix != NULL &&
++            strcasecmp(suffix + 1, extension) == 0) {
++            int64_t length = archive_entry_size(entry);
++            if (archive_entry_is_encrypted(entry)) {
++                rar_error(reader, "Encrypted RAR entries are unsupported");
++                return -1;
++            }
++            if (!archive_entry_size_is_set(entry) || length < 0 || length > UINT32_MAX) {
++                rar_error(reader, "RAR entry size exceeds the core's 32-bit file limit");
++                return -1;
++            }
++            *size = (uint32_t)length;
++            return 0;
++        }
++        if (archive_read_data_skip(reader->archive) != ARCHIVE_OK) {
++            rar_error(reader, NULL);
++            return -1;
++        }
+     }
+-
+-    return (free_final != 0) ? 1 : 0;
++    const char *error = archive_error_string(reader->archive);
++    if (status == ARCHIVE_FATAL && error != NULL &&
++        strcmp(error, "RAR solid archive support unavailable") == 0)
++        return rar_find_solid(reader, extension, size);
++    if (status != ARCHIVE_EOF)
++        rar_error(reader, NULL);
++    return -1;
+ }
+ 
+-#define _UNIX
+-#include "dll.hpp"
+-typedef void (*fnp_rar_set_process_data_proc)(unsigned char *obj, int (*v)(const unsigned char *, int));
+-typedef void *(*fn_rar_open)(void *desc);
+-typedef int   (*fn_header)(void *arch, void *info);
+-typedef int   (*fn_process)(void *arch, int op,
+-                             void *path, void *name);
+-typedef int   (*fn_rar_close)(void *arch);
+-extern void rar_set_process_data_proc(unsigned char *obj, uint64_t v);
+-#define OFF_CALLBACK 0x138ea8
+-
+-
+-int archive_rar_read_range(const char *name_file, const char *extension,
+-                       uint32_t *output_size, void *dest,
+-                       int len, int offset)
++static int rar_read_bytes(rar_reader_t *reader, void *destination, uint32_t size)
+ {
+-
+-    static char *(*p_strrchr_chk)(const char *, int, size_t);
+-    static int   (*p_strcasecmp)(const char *, const char *);
+-
+-    struct RAROpenArchiveDataEx desc;
+-    struct RARHeaderDataEx info;
+-    archive_rar_window_sink_t *g = &ARCHIVE_PROGRESS->rar_sink;
+-    const char    *name;
+-    void          *arch;
+-    int            ret;
+-    uint32_t       size;
+-
+-    if (!p_strrchr_chk) {
+-        p_strrchr_chk = (char *(*)(const char *, int, size_t))
+-                        fortify_strrchr;
+-        p_strcasecmp  = (int (*)(const char *, const char *))
+-                        sym_libc_strcasecmp;
++    if (reader->solid_archive != NULL) {
++        if (ar_entry_uncompress(reader->solid_archive, destination, size))
++            return 0;
++        rar_error(reader, "Cannot decompress solid RAR entry or checksum mismatch");
++        return -1;
+     }
+-
+-    wr32(output_size, 0);
+-
+-    memset(&desc, 0, sizeof desc);
+-    desc.ArcName = (char *)name_file;
+-    desc.OpenMode = 1;
+-
+-    arch = ((fn_rar_open)((void *)RAROpenArchiveEx))(&desc);
+-
+-    if (desc.OpenResult != 0) { ret = -1; goto close_fn; }
+-
+-    if (((uint16_t)desc.Flags & 0x185u) != 0) { ret = -1; goto close_fn; }
+-
+-    info.CmtBuf = NULL;
+-
+-    if (((fn_header)((void *)RARReadHeaderEx))(arch, &info) != 0) { ret = -1; goto close_fn; }
+-
+-    name = info.FileName;
+-
+-    for (;;) {
+-
+-        char *point = p_strrchr_chk(name, 0x2e, 0x400);
+-
+-        if (point != NULL && p_strcasecmp(point + 1, extension) == 0)
+-            break;
+-
+-        ((fn_process)((void *)RARProcessFile))(arch, 0, NULL, NULL);
+-
+-        if (((fn_header)((void *)RARReadHeaderEx))(arch, &info) != 0) { ret = -1; goto close_fn; }
++    uint8_t *cursor = destination;
++    while (size != 0) {
++        size_t count = size < 65536u ? size : 65536u;
++        la_ssize_t read = archive_read_data(reader->archive, cursor, count);
++        if (read <= 0) {
++            rar_error(reader, read == 0 ? "Truncated RAR entry" : NULL);
++            return -1;
++        }
++        cursor += read;
++        size -= (uint32_t)read;
+     }
++    return 0;
++}
+ 
+-    size = info.UnpSize;
+-    ret = 0;
+-    wr32(output_size, size);
+-
+-    if (dest == NULL) goto close_fn;
+-    if (len == 0)   goto close_fn;
+-
+-    if ((uint32_t)((uint32_t)offset + (uint32_t)len) > size) {
+-        ret = -1;
+-        goto close_fn;
++static int rar_finish_entry(rar_reader_t *reader)
++{
++    uint8_t extra;
++    if (reader->solid_archive != NULL)
++        return ar_entry_get_size(reader->solid_archive) == 0 ?
++            rar_read_bytes(reader, &extra, 0) : 0;
++    la_ssize_t read = archive_read_data(reader->archive, &extra, 1);
++    if (read != 0) {
++        rar_error(reader, read > 0 ? "RAR entry exceeds its declared size" : NULL);
++        return -1;
+     }
++    return 0;
++}
+ 
+-    g->destination = (uint8_t *)dest;
+-    g->room = (uint32_t)len;
+-    g->threshold = (uint32_t)offset;
+-    g->position = 0;
+-
+-    ((fnp_rar_set_process_data_proc)((void *)RARSetProcessDataProc))((unsigned char *)arch,
+-                       archive_rar_window_sink_write);
+-
+-    ((fn_process)((void *)RARProcessFile))(arch, 1, NULL, NULL);
+-
+-    ret = (g->room != 0) ? -1 : 0;
+-
+-close_fn:
+-
+-    ((fn_rar_close)((void *)RARCloseArchive))(arch);
++void *archive_rar_extract_by_extension(const char *path, const char *extension,
++                                       uint32_t *output_size, const char *destination)
++{
++    rar_reader_t reader;
++    uint32_t size = 0;
++    void *result = NULL;
++    FILE *stream = NULL;
++    if (output_size == NULL)
++        return NULL;
++    *output_size = 0;
++    if (rar_open(&reader, path) != 0 || rar_find(&reader, extension, &size) != 0)
++        goto done;
++    ARCHIVE_PROGRESS->total = size;
++    ARCHIVE_PROGRESS->done = 0;
++    if (destination != NULL) {
++        const nds_platform_t *platform = nds_platform_default();
++        uint8_t buffer[65536];
++        uint32_t remaining = size;
++        stream = platform->files.open(platform->user, destination, "wb");
++        if (stream == NULL) {
++            rar_error(&reader, "Cannot open extraction destination");
++            goto done;
++        }
++        while (remaining != 0) {
++            uint32_t count = remaining < sizeof buffer ? remaining : sizeof buffer;
++            if (rar_read_bytes(&reader, buffer, count) != 0)
++                goto done;
++            if (fwrite(buffer, 1, count, stream) != count) {
++                rar_error(&reader, "Cannot write extraction destination");
++                goto done;
++            }
++            remaining -= count;
++            ARCHIVE_PROGRESS->done += count;
++        }
++        int closed = fclose(stream);
++        stream = NULL;
++        if (closed != 0) {
++            rar_error(&reader, "Cannot finish extraction destination");
++            goto done;
++        }
++        if (rar_finish_entry(&reader) != 0)
++            goto done;
++        result = (void *)(uintptr_t)1;
++    } else {
++        result = malloc(size != 0 ? size : 1);
++        if (result == NULL)
++            goto done;
++        uint32_t position = 0;
++        while (position < size) {
++            uint32_t count = size - position < 65536u ? size - position : 65536u;
++            if (rar_read_bytes(&reader, (uint8_t *)result + position, count) != 0 ||
++                (position + count == size && rar_finish_entry(&reader) != 0)) {
++                free(result);
++                result = NULL;
++                goto done;
++            }
++            position += count;
++            ARCHIVE_PROGRESS->done += count;
++        }
++        if (size == 0 && rar_finish_entry(&reader) != 0) {
++            free(result);
++            result = NULL;
++            goto done;
++        }
++    }
++    *output_size = size;
++done:
++    if (stream != NULL)
++        fclose(stream);
++    rar_close(&reader);
++    return result;
++}
+ 
+-    return ret;
++int archive_rar_read_range(const char *path, const char *extension,
++                           uint32_t *output_size, void *destination, int length, int offset)
++{
++    rar_reader_t reader;
++    uint32_t size = 0;
++    int result = -1;
++    if (output_size == NULL)
++        return -1;
++    *output_size = 0;
++    if (length < 0 || offset < 0)
++        return -1;
++    if (rar_open(&reader, path) != 0 || rar_find(&reader, extension, &size) != 0)
++        goto done;
++    *output_size = size;
++    if (destination == NULL || length == 0) {
++        result = 0;
++        goto done;
++    }
++    if ((uint32_t)offset > size || (uint32_t)length > size - (uint32_t)offset)
++        goto done;
++    uint8_t buffer[65536];
++    uint32_t skip = (uint32_t)offset;
++    while (skip != 0) {
++        uint32_t count = skip < sizeof buffer ? skip : sizeof buffer;
++        if (rar_read_bytes(&reader, buffer, count) != 0)
++            goto done;
++        skip -= count;
++    }
++    if (rar_read_bytes(&reader, destination, (uint32_t)length) != 0)
++        goto done;
++    if ((uint32_t)offset + (uint32_t)length == size && rar_finish_entry(&reader) != 0)
++        goto done;
++    result = 0;
++done:
++    rar_close(&reader);
++    return result;
+ }
+-#undef _UNIX
+-#undef OFF_CALLBACK
+ 
+ archive_progress_t archive_progress_state;
+diff --git a/src/frontend/audio_out.c b/src/frontend/audio_out.c
+index f42a4a4..e298ce5 100644
+--- a/src/frontend/audio_out.c
++++ b/src/frontend/audio_out.c
+@@ -3,7 +3,7 @@
+ #include "hires_runtime.h"
+ #include "blob_symbols.h"
+ #include "core/nds_state.h"
+-#include "platform/android/audio.h"
++#include "platform/posix/audio.h"
+ #include "seedlessds/platform.h"
+ #include "frontend/audio_out.h"
+ #include "frontend/mic_default_sample.h"
+@@ -21,39 +21,27 @@ float audio_out_volume = 4.0f;
+ 
+ 
+ 
+-typedef uint32_t (*fn_vtable0)(void *this_, const void *buffer, uint32_t len);
+-
++/* Called once per buffer the frontend has taken: the SPU runs ahead by one
++ * buffer, so the mixer's own accounting lives here. */
+ void audio_out_queue_callback(void *caller, void *context) {
+-    unsigned int flag;
+-    unsigned int increment;
+     uint64_t accumulator;
+-    unsigned int counter;
+-    void *obj;
+-    void *vtable;
+-    fn_vtable0 method;
++    uint32_t counter;
++
++    (void)caller;
++    (void)context;
+ 
+-    flag = PLATFORM_AUDIO->closed;
+-    if (flag != 0) {
++    if (PLATFORM_AUDIO->closed != 0) {
+         return;
+     }
+ 
+-    increment = PLATFORM_AUDIO->buffer_samples;
+     accumulator = PLATFORM_AUDIO->accumulated;
+-    accumulator = accumulator + (uint64_t)increment;
++    accumulator = accumulator + (uint64_t)PLATFORM_AUDIO->buffer_samples;
+     PLATFORM_AUDIO->accumulated = accumulator;
+ 
+     counter = PLATFORM_AUDIO->queued;
+-
+     if ((int)counter > 0) {
+         PLATFORM_AUDIO->queued = counter - 1;
+-        return;
+     }
+-
+-    obj = PLATFORM_AUDIO->player_queue;
+-    vtable = rd_ptr(obj);
+-    method = (fn_vtable0)rd_ptr(vtable);
+-
+-    method(obj, audio_out_silence, increment << 1);
+ }
+ #undef BUFFER_OFF
+ 
+@@ -94,11 +82,11 @@ int audio_out_start(unsigned char *machine) {
+     platform_audio_t *g = PLATFORM_AUDIO;
+     unsigned char *out = (unsigned char *)&((spu_t *)machine)->mixer.output_capacity;
+ 
+-    ((void *(*)(void *, int, unsigned long))sym_libc_memset)(g, 0, 0x1e038);
+-
+     static const uint32_t audio_out_buffer_count[4]   = { 4u, 4u, 3u, 4u };
+     static const uint32_t audio_out_buffer_samples[4] = { 1470u, 2940u, 5880u, 5880u };
+ 
++    ((void *(*)(void *, int, unsigned long))sym_libc_memset)(g, 0, sizeof *g);
++
+     int32_t which = audio_out_mode;
+     uint32_t a, b;
+     if ((uint32_t)which > 3) {
+@@ -111,81 +99,7 @@ int audio_out_start(unsigned char *machine) {
+     g->buffer_samples = b;
+     g->mic_started = 0;
+ 
+-    ((void (*)(void *, uint32_t, void *, uint32_t, void *, void *))sym_libc_slCreateEngine)(
+-        &g->engine, 0, 0, 0, 0, 0);
+-
+-    void *engine = g->engine;
+-    ((void (*)(void *, uint32_t))method(engine, 0))(engine, 0);
+-
+-    engine = g->engine;
+-    ((void (*)(void *, SLInterfaceID, void *))method(engine, 24))(
+-        engine, SL_IID_ENGINE, &g->engine_itf);
+-
+-    void *im = g->engine_itf;
+-    ((void (*)(void *, void *, uint32_t, void *, void *))method(im, 56))(
+-        im, &g->output_mix, 0, 0, 0);
+-
+-    void *mix = g->output_mix;
+-    ((void (*)(void *, uint32_t))method(mix, 0))(mix, 0);
+-
+-    unsigned char m[128];
+-    static const uint32_t pcm_format_head[4] = { 2u, 2u, 44100000u, 16u };
+-    static const uint32_t pcm_format_tail[4] = { 16u, 16u, 3u, 2u };
+-    __builtin_memcpy(m + 64, pcm_format_head, 16);
+-    __builtin_memcpy(m + 76, pcm_format_tail, 16);
+-    *(uint32_t *)(m + 32) = 4;
+-    *(void **)(m + 48) = m + 96;
+-    *(void **)(m + 56) = m + 64;
+-    *(void **)(m + 16) = m + 32;
+-    *(uint64_t *)(m + 24) = 0;
+-    *(void **)(m + 40) = g->output_mix;
+-    *(uint32_t *)(m + 96) = 0x800007bdu;
+-    *(uint32_t *)(m + 100) = g->buffer_count;
+-    *(uint64_t *)(m + 8) = 0x100000001ull;
+-
+-    SLInterfaceID id_tail = SL_IID_BUFFERQUEUE;
+-    SLInterfaceID id_vol  = SL_IID_VOLUME;
+-    *(SLInterfaceID *)(m + 104) = id_tail;
+-    *(SLInterfaceID *)(m + 112) = id_vol;
+-
+-    im = g->engine_itf;
+-    ((void (*)(void *, void *, void *, void *, uint32_t, void *, void *))
+-        method(im, 16))(im, &g->player, m + 48, m + 16, 2, m + 104, m + 8);
+-
+-    void *rep = g->player;
+-    ((void (*)(void *, uint32_t))method(rep, 0))(rep, 0);
+-
+-    rep = g->player;
+-    ((void (*)(void *, SLInterfaceID, void *))method(rep, 24))(
+-        rep, SL_IID_PLAY, &g->play_itf);
+-
+-    rep = g->player;
+-    ((void (*)(void *, SLInterfaceID, void *))method(rep, 24))(rep, id_tail, &g->player_queue);
+-
+-    void *queue = g->player_queue;
+-    ((void (*)(void *, void *, void *))method(queue, 24))(
+-        queue, (void *)audio_out_queue_callback, 0);
+-
+-    rep = g->player;
+-    ((void (*)(void *, SLInterfaceID, void *))method(rep, 24))(rep, id_vol, &g->volume_itf);
+-
+-    void *play = g->play_itf;
+-    ((void (*)(void *, uint32_t))method(play, 0))(play, 3);
+-
+-    ((void *(*)(void *, int, unsigned long))sym_libc_memset)(g->buffers, 0, sizeof g->buffers);
+-
+-    uint32_t n = g->buffer_count;
+-    if (n != 0) {
+-        unsigned char *value = g->buffers;
+-        for (uint64_t i = 0; i < n; i++) {
+-            g->buffer_fill[i] = 0;
+-            void *c = g->player_queue;
+-            uint32_t size = g->buffer_samples << 1;
+-            ((void (*)(void *, void *, uint32_t))method(c, 0))(c, value, size);
+-            n = g->buffer_count;
+-            value += 0x2df0;
+-        }
+-    }
++    platform_audio_open(44100, 2);
+ 
+     uint32_t v = g->buffer_samples;
+     g->buffer_index = 0;
+@@ -207,23 +121,11 @@ int audio_out_stop_and_mute(spu_t *spu) {
+     if (bl->active != 0) {
+         bl->closed = 1;
+ 
+-        void **o1 = (void **)bl->player_queue;
+-        ((void (*)(void *))(*(void ***)o1)[1])(o1);
+-
+-        void **o2 = (void **)bl->play_itf;
+-        ((void (*)(void *, uint32_t))(*(void ***)o2)[0])(o2, 1);
+-
+         ((void *(*)(void *, int, unsigned long))sym_libc_memset)(
+             bl->buffers, 0, sizeof bl->buffers);
+ 
+-        if (bl->mic_started != 0) {
+-            void **o3 = (void **)bl->record_itf;
+-            if (o3 != 0) {
+-                ((void (*)(void *, uint32_t))(*(void ***)o3)[0])(o3, 1);
+-                void **o4 = (void **)bl->recorder_queue;
+-                ((void (*)(void *))(*(void ***)o4)[1])(o4);
+-            }
+-        }
++        if (bl->mic_started != 0)
++            bl->mic_started = 0;
+     }
+ 
+     spu->mixer.muted = 1;
+@@ -259,33 +161,15 @@ void audio_out_flush_queues(void)
+         return;
+ 
+     PLATFORM_AUDIO->closed = 1;
++    PLATFORM_AUDIO->queued = 0;
++    PLATFORM_AUDIO->buffer_index = 0;
++    PLATFORM_AUDIO->accumulated = 0;
+ 
+-    void *obj_a = PLATFORM_AUDIO->player_queue;
+-    void *vt_a  = rd_ptr(obj_a);
+-    ((fn_this)vt_slot(vt_a, 1))(obj_a);
+-
+-    void *obj_b = PLATFORM_AUDIO->play_itf;
+-    void *vt_b  = rd_ptr(obj_b);
+-    ((fn_this_i)vt_slot(vt_b, 0))(obj_b, 1);
+-
+-    ((fn_memset)sym_libc_memset)(PLATFORM_AUDIO->buffers, 0,
+-                                       sizeof PLATFORM_AUDIO->buffers);
+-
+-    if (PLATFORM_AUDIO->mic_started == 0)
+-        return;
+-
+-    void *obj_c = PLATFORM_AUDIO->record_itf;
+-    if (obj_c == NULL)
+-        return;
+-
+-    void *vt_c = rd_ptr(obj_c);
+-    ((fn_this_i)vt_slot(vt_c, 0))(obj_c, 1);
++    ((void *(*)(void *, int, unsigned long))sym_libc_memset)(
++        PLATFORM_AUDIO->buffers, 0, sizeof PLATFORM_AUDIO->buffers);
+ 
+-    void *obj_d = PLATFORM_AUDIO->recorder_queue;
+-    void *vt_d  = rd_ptr(obj_d);
+-    ((fn_this)vt_slot(vt_d, 1))(obj_d);
++    PLATFORM_AUDIO->mic_started = 0;
+ }
+-#undef OFF_FLAG2
+ 
+ void audio_out_set_volume_db(uint32_t vol) {
+ 
+diff --git a/src/frontend/cheats/db.c b/src/frontend/cheats/db.c
+index 0aab086..1bfc3c9 100644
+--- a/src/frontend/cheats/db.c
++++ b/src/frontend/cheats/db.c
+@@ -753,7 +753,7 @@ int db_load_cheat_index(cheats_t *obj, const char *path) {
+     cheat_index_entry_t *arr = (cheat_index_entry_t *)core_malloc((size_t)n * sizeof(cheat_index_entry_t));
+     obj->index = arr;
+ 
+-    core_fseek(f, 0, 0);
++    core_fseek(f, 256, 0);
+     core_fread(prev, 4, 4, f);
+ 
+     for (uint64_t i = 0; i < (uint64_t)n; i++) {
+diff --git a/src/frontend/cheats/engine.c b/src/frontend/cheats/engine.c
+index 8536466..71e542b 100644
+--- a/src/frontend/cheats/engine.c
++++ b/src/frontend/cheats/engine.c
+@@ -67,6 +67,10 @@ void cheats_run_codes(uint8_t *machine, cheat_entry_t *descriptor, uint32_t mask
+         group = op >> 28;
+         address = op & 0x0fffffffu;
+ 
++        if ((history & 1u) == 0 && group != 14 &&
++            op != 0xd0000000u && op != 0xd1000000u && op != 0xd2000000u)
++            continue;
++
+         switch (group) {
+         case 0:
+             address += accumulated;
+@@ -198,14 +202,14 @@ void cheats_run_codes(uint8_t *machine, cheat_entry_t *descriptor, uint32_t mask
+ 
+             switch (subgroup) {
+             case 0:
+-                accumulated = value;
++                history >>= (value == 0);
+                 break;
+ 
+             case 1:
+                 if (value != 0)
+                     break;
+                 repeat--;
+-                if (repeat == 0)
++                if ((int32_t)repeat <= 0)
+                     history = history_saved;
+                 else
+                     pc = pc_saved;
+@@ -215,7 +219,7 @@ void cheats_run_codes(uint8_t *machine, cheat_entry_t *descriptor, uint32_t mask
+                 if (value != 0)
+                     break;
+                 repeat--;
+-                if (repeat == 0) {
++                if ((int32_t)repeat <= 0) {
+                     accumulated = 0;
+                     value_current = 0;
+                     history = UINT32_MAX;
+@@ -311,10 +315,6 @@ void cheats_run_codes(uint8_t *machine, cheat_entry_t *descriptor, uint32_t mask
+             break;
+ 
+         case 14:
+-            history >>= (value == 0);
+-            break;
+-
+-        case 15:
+             if ((history & 1u) != 0 && value != 0) {
+                 uint32_t dest = address + accumulated;
+                 uint32_t left = value;
+@@ -341,6 +341,26 @@ void cheats_run_codes(uint8_t *machine, cheat_entry_t *descriptor, uint32_t mask
+             }
+             pc += (uint64_t)(((value + 7u) >> 2) & 0x3ffffffeu) << 2;
+             break;
++
++        case 15:
++            for (uint32_t left = value; left != 0; left--) {
++                uint8_t byte = (uint8_t)bus_read8(pages, accumulated);
++
++                page = entry_page(machine, address);
++                base = base_page(page);
++                if ((page & (UINT64_C(1) << 62)) == 0) {
++                    wr8(base + address, byte);
++                } else if ((page & (UINT64_C(1) << 63)) == 0) {
++                    bus_write8_slow(pages, address, byte);
++                } else if (rd8(base + address) != byte) {
++                    if (jit_watch_write8(notifier, address) == 0)
++                        notices++;
++                    wr8(base + address, byte);
++                }
++                accumulated++;
++                address++;
++            }
++            break;
+         }
+     }
+ 
+diff --git a/src/frontend/frontend.h b/src/frontend/frontend.h
+index 92a299e..6147be2 100644
+--- a/src/frontend/frontend.h
++++ b/src/frontend/frontend.h
+@@ -10,6 +10,7 @@
+ #define FRONTEND_CONFIG_WORDS 4
+ 
+ #define FRONTEND_CONFIG_SCREENSHOT_SWAP_RB (1ull << 23)
++#define FRONTEND_CONFIG_POINT_COLOR_CURVE (1ull << 51)
+ #define FRONTEND_CONFIG_SCREEN_MODE_SHIFT 40
+ #define FRONTEND_CONFIG_SCREEN_MODE_MASK 0xffull
+ 
+diff --git a/src/frontend/input.c b/src/frontend/input.c
+index 89fd64e..45aa7fb 100644
+--- a/src/frontend/input.c
++++ b/src/frontend/input.c
+@@ -1,16 +1,57 @@
+ #include <stdint.h>
++#include <pthread.h>
+ #include "hires_runtime.h"
+ #include "blob_symbols.h"
+ #include "core/nds_state.h"
+ #include "frontend/script/script_io.h"
+ #include <string.h>
+ #include <time.h>
++#if defined(__linux__)
++#include <errno.h>
++#include <unistd.h>
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#endif
+ #include "frontend/frontend.h"
+ #include "seedlessds/platform.h"
+ #include "core_internals.h"
+ #include "mem_access.h"
+ #include "seedlessds/control.h"
+ 
++static uint32_t pause_generation;
++static pthread_mutex_t input_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++void input_state_lock(void)
++{
++    pthread_mutex_lock(&input_mutex);
++}
++
++void input_state_unlock(void)
++{
++    pthread_mutex_unlock(&input_mutex);
++}
++
++void input_pause_notify(void)
++{
++    __atomic_add_fetch(&pause_generation, 1u, __ATOMIC_RELEASE);
++#if defined(__linux__)
++    syscall(SYS_futex, &pause_generation, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
++#endif
++}
++
++static void input_pause_wait(uint32_t generation)
++{
++#if defined(__linux__)
++    const struct timespec timeout = {0, 50000000};
++    if (syscall(SYS_futex, &pause_generation, FUTEX_WAIT_PRIVATE, generation, &timeout, NULL, 0) != 0
++        && errno != EAGAIN && errno != EINTR && errno != ETIMEDOUT)
++        nds_platform_default()->threads.sleep_us(50000);
++#else
++    (void)generation;
++    nds_platform_default()->threads.sleep_us(50000);
++#endif
++}
++
+ uint64_t input_hook_noop(uint64_t x0)
+ {
+     return x0;
+@@ -18,9 +59,12 @@ uint64_t input_hook_noop(uint64_t x0)
+ 
+ void input_state_reset(void) {
+     frontend_t *g = FRONTEND;
+-    *(volatile uint32_t *)&g->buttons      = 0;
+-    *(volatile uint8_t  *)&g->touch_down   = 0;
+-    *(volatile uint64_t *)&g->touch_x      = 0;
++    input_state_lock();
++    g->buttons = 0;
++    g->touch_down = 0;
++    g->touch_x = 0;
++    g->touch_y = 0;
++    input_state_unlock();
+     *(volatile uint8_t  *)&g->accel_valid = 0;
+     *(volatile uint8_t  *)&g->gyro_valid = 0;
+ }
+@@ -68,6 +112,7 @@ void input_poll_and_pause(uint8_t *ctx) {
+     frontend_t *g = FRONTEND;
+     uint8_t *dst = ctx + C_DST;
+ 
++    input_state_lock();
+     if (ctx[C_MODE] != 2) {
+         uint32_t bot = g->buttons;
+         uint32_t masked = g->buttons_mask;
+@@ -87,6 +132,7 @@ void input_poll_and_pause(uint8_t *ctx) {
+ 
+     dst[12] = g->touch_down;
+     memcpy(dst + 4, &g->touch_x, sizeof g->touch_x + sizeof g->touch_y);
++    input_state_unlock();
+ 
+     uint32_t has = 0;
+     if (g->accel_valid != 0) {
+@@ -109,8 +155,9 @@ void input_poll_and_pause(uint8_t *ctx) {
+     nds_control_frame_boundary();
+     nds_control_poll_state(g->machine);
+     uint32_t request = (g->state_saving != 0);
++    uint32_t generation = __atomic_load_n(&pause_generation, __ATOMIC_ACQUIRE);
+ 
+-    if ((g->pause_request != 0 || nds_control_pause_requested()) && g->quit_request == 0) {
++    if ((__atomic_load_n(&g->pause_request, __ATOMIC_ACQUIRE) != 0 || nds_control_pause_requested()) && __atomic_load_n(&g->quit_request, __ATOMIC_ACQUIRE) == 0) {
+         do {
+             nds_control_pause_acknowledge(1);
+             nds_control_poll_state(g->machine);
+@@ -126,13 +173,14 @@ void input_poll_and_pause(uint8_t *ctx) {
+                 cheats_load_entry_by_key(&c->cart.cheats, rd32(q), rd32(q + 4));
+                 g->cheats_update_request = 0;
+             }
+-            nds_platform_default()->threads.sleep_us(50000);
++            input_pause_wait(generation);
+ 
+             pacer_init((unsigned char *)g->machine);
+ 
+             platform_doublebuffer_signal();
+             request = (g->state_saving != 0);
+-        } while ((g->pause_request != 0 || nds_control_pause_requested()) && g->quit_request == 0);
++            generation = __atomic_load_n(&pause_generation, __ATOMIC_ACQUIRE);
++        } while ((__atomic_load_n(&g->pause_request, __ATOMIC_ACQUIRE) != 0 || nds_control_pause_requested()) && __atomic_load_n(&g->quit_request, __ATOMIC_ACQUIRE) == 0);
+         nds_control_pause_acknowledge(0);
+     }
+ 
+@@ -151,7 +199,7 @@ void input_poll_and_pause(uint8_t *ctx) {
+         }
+     }
+ 
+-    if (g->quit_request != 0) { wr32(dst, 0x4000000u); return; }
++    if (__atomic_load_n(&g->quit_request, __ATOMIC_ACQUIRE) != 0) { wr32(dst, 0x4000000u); return; }
+ 
+     if (g->rom_load_request != 0) {
+         nds_t *c = g->machine;
+@@ -162,7 +210,7 @@ void input_poll_and_pause(uint8_t *ctx) {
+ 
+         if (cart_open_rom(&c->cart, g->rom_path) == 0)
+             load(g, 1);
+-        g->quit_request = 1;
++        __atomic_store_n(&g->quit_request, 1, __ATOMIC_RELEASE);
+         return;
+     }
+ 
+diff --git a/src/frontend/libretro_seedlessds.c b/src/frontend/libretro_seedlessds.c
+new file mode 100644
+index 0000000..4da2a7b
+--- /dev/null
++++ b/src/frontend/libretro_seedlessds.c
+@@ -0,0 +1,571 @@
++/* The libretro frontend for SeedlessDS.
++ *
++ * Everything the emulator used to get from an Android application (paths,
++ * audio sink, input) arrives through the libretro ABI here. The core library
++ * itself stays frontend-agnostic: this file owns the retro_* entry points, the
++ * environment callback, the system/save directory mapping and the input
++ * translation.
++ *
++ * Video: the two 256x192 screens are stacked vertically into one 256x384
++ * XRGB8888 frame, in BGRX byte order as the frontend expects. Audio: the mixer
++ * hands finished int16 stereo blocks to the sink and they go straight to the
++ * frontend's batch callback; the frontend owns the device and its pacing.
++ */
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <pthread.h>
++
++#include <libretro.h>
++
++#include "seedlessds/nds.h"
++#include "seedlessds/platform.h"
++#include "platform/posix/audio.h"
++#include "frontend/video_out_gl.h"
++#include "core/nds_state.h"
++
++extern nds_t nds_machine;
++
++extern void recon_present_set_mode(unsigned mode);
++
++#define SCREEN_WIDTH 256
++#define SCREEN_HEIGHT 192
++#define FRAME_WIDTH SCREEN_WIDTH
++#define FRAME_HEIGHT SCREEN_HEIGHT
++#define FRAME_PIXELS (FRAME_WIDTH * FRAME_HEIGHT)
++#define SCREEN_PIXELS (SCREEN_WIDTH * SCREEN_HEIGHT)
++
++/* DraStic option bits. Sound and audio output on, the rest at the defaults
++ * the frontend leaves alone. Threaded 3D stays off: the worker path hangs
++ * the boot before the display comes on (see docs/28-seedlessds.md). */
++#define DS_CONFIG_DEFAULT ((UINT64_C(1) << 31) | (UINT64_C(1) << 26))
++
++#define DS_FPS 59.8261
++#define DS_SAMPLE_RATE 44100.0
++
++static retro_environment_t env_cb;
++static retro_video_refresh_t video_cb;
++static retro_audio_sample_batch_t audio_batch_cb;
++static retro_input_poll_t input_poll_cb;
++static retro_input_state_t input_state_cb;
++
++static nds_t *core;
++static bool loaded;
++/* Single-screen layout: the bottom (interactive) screen is the default, and
++ * L2 swaps between the two, matching the DraStic wrapper. */
++static bool active_bottom = true;
++static bool l2_was_down;
++static unsigned frame_count;
++
++static char system_dir[1024];
++static char save_dir[1024];
++
++static uint32_t *frame;      /* FRAME_PIXELS of BGRX */
++static uint32_t *screen_top; /* SCREEN_PIXELS of RGBA from the core */
++static uint32_t *screen_bottom;
++static pthread_t emu_thread;
++static int emu_running;
++static int load_failed;
++static nds_rom_open_t rom_open;
++
++static void *emulation_main(void *unused)
++{
++    (void)unused;
++    if (!nds_load_rom(core, &rom_open)) {
++        load_failed = 1;
++        nds_signal_screen(core);
++    }
++    return NULL;
++}
++
++#define AUDIO_RING_SAMPLES (32768 * 2)
++static int16_t audio_ring[AUDIO_RING_SAMPLES];
++static unsigned audio_head;
++static unsigned audio_tail;
++static pthread_mutex_t audio_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++/* The core's input bit order: UP, DOWN, LEFT, RIGHT, A, B, X, Y, L, R,
++ * START, SELECT, lid. */
++enum {
++    DS_KEY_UP = 1u << 0,
++    DS_KEY_DOWN = 1u << 1,
++    DS_KEY_LEFT = 1u << 2,
++    DS_KEY_RIGHT = 1u << 3,
++    DS_KEY_A = 1u << 4,
++    DS_KEY_B = 1u << 5,
++    DS_KEY_X = 1u << 6,
++    DS_KEY_Y = 1u << 7,
++    DS_KEY_L = 1u << 8,
++    DS_KEY_R = 1u << 9,
++    DS_KEY_START = 1u << 10,
++    DS_KEY_SELECT = 1u << 11,
++};
++
++static void copy_dir(char *dest, size_t size, const char *src)
++{
++    if (src == NULL || *src == '\0') {
++        snprintf(dest, size, ".");
++        return;
++    }
++    snprintf(dest, size, "%s", src);
++}
++
++static bool environment_begin(unsigned cmd, void *data)
++{
++    switch (cmd) {
++    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
++        const enum retro_pixel_format *format = data;
++        return format != NULL && *format == RETRO_PIXEL_FORMAT_XRGB8888;
++    }
++    case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
++        if (system_dir[0] == '\0') {
++            system_dir[0] = '.';
++            system_dir[1] = '\0';
++        }
++        *(const char **)data = system_dir;
++        return true;
++    case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
++        if (save_dir[0] == '\0') {
++            save_dir[0] = '.';
++            save_dir[1] = '\0';
++        }
++        *(const char **)data = save_dir;
++        return true;
++    case RETRO_ENVIRONMENT_GET_CAN_DUPLICATE:
++        *(bool *)data = true;
++        return true;
++    case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
++    case RETRO_ENVIRONMENT_SET_GEOMETRY:
++        return true;
++    case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
++        *(bool *)data = false;
++        return true;
++    case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
++        return true;
++    default:
++        return false;
++    }
++}
++
++void retro_set_environment(retro_environment_t cb)
++{
++    env_cb = cb;
++}
++
++void retro_set_video_refresh(retro_video_refresh_t cb)
++{
++    video_cb = cb;
++}
++
++void retro_set_audio_sample(retro_audio_sample_t cb)
++{
++    (void)cb;
++}
++
++void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
++{
++    audio_batch_cb = cb;
++}
++
++void retro_set_input_poll(retro_input_poll_t cb)
++{
++    input_poll_cb = cb;
++}
++
++void retro_set_input_state(retro_input_state_t cb)
++{
++    input_state_cb = cb;
++}
++
++static void sink_deliver(const void *samples, unsigned bytes, void *user)
++{
++    const unsigned count = bytes / 2;
++    const int16_t *src = samples;
++    unsigned i;
++
++    (void)user;
++    pthread_mutex_lock(&audio_mutex);
++    for (i = 0; i < count; i++) {
++        unsigned next = (audio_tail + 1) % AUDIO_RING_SAMPLES;
++        if (next == audio_head)
++            break;
++        audio_ring[audio_tail] = src[i];
++        audio_tail = next;
++    }
++    pthread_mutex_unlock(&audio_mutex);
++}
++
++static void drain_audio(void)
++{
++    enum { CHUNK = 2048 };
++    int16_t block[CHUNK];
++    unsigned n = 0;
++
++    pthread_mutex_lock(&audio_mutex);
++    while (audio_head != audio_tail) {
++        block[n++] = audio_ring[audio_head];
++        audio_head = (audio_head + 1) % AUDIO_RING_SAMPLES;
++        if (n == CHUNK) {
++            pthread_mutex_unlock(&audio_mutex);
++            if (audio_batch_cb != NULL)
++                audio_batch_cb(block, n / 2);
++            n = 0;
++            pthread_mutex_lock(&audio_mutex);
++        }
++    }
++    pthread_mutex_unlock(&audio_mutex);
++
++    if (n >= 2 && audio_batch_cb != NULL)
++        audio_batch_cb(block, n / 2);
++}
++
++
++/* The software path must read the same page the GL frontend uploads after a
++ * flip: video_out_upload_screen_textures uses page[(~page_parity) & 1],
++ * while video_out_screen_buffer() (and nds_screens_rgba behind it) reads
++ * page[page_parity], which is the page the next frame will draw into. */
++static const uint32_t *display_page_screen(int screen)
++{
++    uint32_t selector = (VIDEO_OUT_GL->page_parity ^ 1u) & 1u;
++    const uint32_t *base = (const uint32_t *)VIDEO_OUT_GL->page[selector];
++    const size_t step_words = VIDEO_OUT_GL_SCREEN_PAGE_BYTES / 4u;
++    return base + (screen ? step_words : 0);
++}
++
++static int read_screens_software(void)
++{
++    const uint32_t *s0 = display_page_screen(0);
++    const uint32_t *s1 = display_page_screen(1);
++    if (s0 == NULL || s1 == NULL)
++        return 0;
++    for (size_t i = 0; i < SCREEN_PIXELS; i++) {
++        uint32_t v0 = s0[i], v1 = s1[i];
++        /* Core page is R,G,B,X bytes (GL_RGBA); swap R/B once to B,G,R,X
++         * (XRGB8888) for the libretro frontend. */
++        screen_top[i] = (v0 & 0xff00u) | (v0 << 16) | ((v0 >> 16) & 0xffu) | 0xff000000u;
++        screen_bottom[i] = (v1 & 0xff00u) | (v1 << 16) | ((v1 >> 16) & 0xffu) | 0xff000000u;
++    }
++    return 1;
++}
++
++void retro_init(void)
++{
++}
++
++void retro_deinit(void)
++{
++    free(frame);
++    free(screen_top);
++    free(screen_bottom);
++    frame = NULL;
++    screen_top = NULL;
++    screen_bottom = NULL;
++    loaded = false;
++}
++
++unsigned retro_api_version(void)
++{
++    return RETRO_API_VERSION;
++}
++
++void retro_get_system_info(struct retro_system_info *info)
++{
++    memset(info, 0, sizeof *info);
++    info->library_name = "SeedlessDS";
++    info->library_version = "1.0.1";
++    info->valid_extensions = "nds|zip";
++    info->need_fullpath = true;
++    info->block_extract = true;
++}
++
++void retro_get_system_av_info(struct retro_system_av_info *info)
++{
++    memset(info, 0, sizeof *info);
++    info->geometry.base_width = FRAME_WIDTH;
++    info->geometry.base_height = FRAME_HEIGHT;
++    info->geometry.max_width = FRAME_WIDTH;
++    info->geometry.max_height = FRAME_HEIGHT;
++    info->geometry.aspect_ratio = (float)FRAME_WIDTH / (float)FRAME_HEIGHT;
++    info->timing.fps = DS_FPS;
++    info->timing.sample_rate = DS_SAMPLE_RATE;
++}
++
++void retro_set_controller_port_device(unsigned port, unsigned device)
++{
++    (void)port;
++    (void)device;
++}
++
++void retro_reset(void)
++{
++    if (core != NULL)
++        nds_reset(core);
++}
++
++static uint32_t read_input(void)
++{
++    uint32_t keys = 0;
++
++    if (input_state_cb == NULL)
++        return 0;
++
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP))    keys |= DS_KEY_UP;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN))  keys |= DS_KEY_DOWN;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT))  keys |= DS_KEY_LEFT;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT)) keys |= DS_KEY_RIGHT;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A))     keys |= DS_KEY_A;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B))     keys |= DS_KEY_B;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X))     keys |= DS_KEY_X;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y))     keys |= DS_KEY_Y;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L))     keys |= DS_KEY_L;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R))     keys |= DS_KEY_R;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START)) keys |= DS_KEY_START;
++    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT)) keys |= DS_KEY_SELECT;
++
++    /* L2 toggles which of the two screens is shown. */
++    {
++        bool l2_down = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2) != 0;
++        if (l2_down && !l2_was_down)
++            active_bottom = !active_bottom;
++        l2_was_down = l2_down;
++    }
++
++    return keys;
++}
++
++static void dump_ppm(const char *path, const uint32_t *src)
++{
++    FILE *f = fopen(path, "wb");
++    if (f == NULL)
++        return;
++    fprintf(f, "P6\n%u %u\n255\n", FRAME_WIDTH, FRAME_HEIGHT);
++    for (size_t i = 0; i < SCREEN_PIXELS; i++) {
++        uint32_t v = src[i];
++        unsigned char rgb[3];
++        rgb[0] = (unsigned char)((v >> 16) & 0xffu);
++        rgb[1] = (unsigned char)((v >> 8) & 0xffu);
++        rgb[2] = (unsigned char)(v & 0xffu);
++        fwrite(rgb, 1, 3, f);
++    }
++    fclose(f);
++}
++
++static void dump_frame_once(void)
++{
++    static int done;
++    const char *path = getenv("SEEDLESS_DUMP_FRAME");
++    char name[512];
++
++    if (done || path == NULL || frame_count != 600)
++        return;
++    done = 1;
++    snprintf(name, sizeof name, "%s.top", path);
++    dump_ppm(name, screen_top);
++    snprintf(name, sizeof name, "%s.bottom", path);
++    dump_ppm(name, screen_bottom);
++}
++
++void retro_run(void)
++{
++    nds_input_t input;
++    int touch_down;
++    int touch_x;
++    int touch_y;
++
++    if (!loaded || core == NULL)
++        return;
++
++    drain_audio();
++
++    if (input_poll_cb != NULL)
++        input_poll_cb();
++
++    memset(&input, 0, sizeof input);
++    input.keys = read_input();
++
++    touch_down = 0;
++    touch_x = 0;
++    touch_y = 0;
++    if (input_state_cb != NULL) {
++        int16_t pressed = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED);
++        if (pressed != 0) {
++            int16_t x = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
++            int16_t y = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
++            /* The pointer is reported over the 256x192 output; the DS touch
++             * screen is the bottom panel. */
++            touch_down = 1;
++            touch_x = ((int)x + 0x8000) * SCREEN_WIDTH / 0x10000;
++            touch_y = ((int)y + 0x8000) * SCREEN_HEIGHT / 0x10000;
++        }
++    }
++    input.touch_down = touch_down;
++    input.touch_x = touch_x;
++    input.touch_y = touch_y;
++
++    /* The emulation thread runs on its own; this waits for the next presented
++     * frame and then feeds input for it. */
++    if (nds_wait_screen_update(core) >= 0)
++        nds_run_frame(core, &input);
++
++    if (video_cb != NULL && frame != NULL && read_screens_software()) {
++        memcpy(frame, active_bottom ? screen_bottom : screen_top,
++               SCREEN_PIXELS * sizeof *frame);
++        video_cb(frame, FRAME_WIDTH, FRAME_HEIGHT, FRAME_WIDTH * 4);
++        frame_count++;
++        dump_frame_once();
++    }
++
++    drain_audio();
++}
++
++size_t retro_serialize_size(void)
++{
++    return 0;
++}
++
++bool retro_serialize(void *data, size_t size)
++{
++    (void)data;
++    (void)size;
++    return false;
++}
++
++bool retro_unserialize(const void *data, size_t size)
++{
++    (void)data;
++    (void)size;
++    return false;
++}
++
++void retro_cheat_reset(void)
++{
++}
++
++void retro_cheat_set(unsigned index, bool enabled, const char *code)
++{
++    (void)index;
++    (void)enabled;
++    (void)code;
++}
++
++bool retro_load_game(const struct retro_game_info *game)
++{
++    const char *dir = NULL;
++
++    if (game == NULL || game->path == NULL)
++        return false;
++
++    if (env_cb != NULL) {
++        enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
++        env_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
++
++        if (env_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir))
++            copy_dir(system_dir, sizeof system_dir, dir);
++        dir = NULL;
++        if (env_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir))
++            copy_dir(save_dir, sizeof save_dir, dir);
++    }
++
++    setenv("SEEDLESS_ROOT", system_dir, 1);
++    setenv("SEEDLESS_SAVE_ROOT", save_dir, 1);
++
++    frame = malloc(FRAME_PIXELS * sizeof *frame);
++    screen_top = malloc(SCREEN_PIXELS * sizeof *screen_top);
++    screen_bottom = malloc(SCREEN_PIXELS * sizeof *screen_bottom);
++    if (frame == NULL || screen_top == NULL || screen_bottom == NULL) {
++        retro_deinit();
++        return false;
++    }
++
++    core = nds_create(NULL, 0, 0);
++    if (core == NULL) {
++        retro_deinit();
++        return false;
++    }
++
++    nds_apply_config(core, DS_CONFIG_DEFAULT);
++
++    memset(&rom_open, 0, sizeof rom_open);
++    rom_open.path = game->path;
++    rom_open.state_slot = -1;
++    rom_open.config_bits = DS_CONFIG_DEFAULT;
++
++    /* Predicate present mode makes the emulation thread signal a condition
++     * variable at every frame flip, which is what frames the frontend waits
++     * on. */
++    recon_present_set_mode(1u);
++
++    platform_audio_set_sink(sink_deliver, NULL);
++    platform_audio_open(DS_SAMPLE_RATE, 2);
++
++    load_failed = 0;
++    {
++        /* The emulation thread runs the interpreter/JIT dispatch on its own
++         * stack and musl's default pthread stack is far too small for it. */
++        pthread_attr_t attr;
++        int rc;
++
++        pthread_attr_init(&attr);
++        pthread_attr_setstacksize(&attr, 16u * 1024u * 1024u);
++        rc = pthread_create(&emu_thread, &attr, emulation_main, NULL);
++        pthread_attr_destroy(&attr);
++        if (rc != 0) {
++            retro_deinit();
++            return false;
++        }
++    }
++    emu_running = 1;
++
++    /* The machine reset flips the screen once while it initialises; absorb
++     * that flip and wait for the first frame the emulation loop presents so
++     * the frontend never polls input into a half-built machine. */
++    nds_wait_screen_update(core);
++    nds_wait_screen_update(core);
++
++    if (load_failed) {
++        retro_deinit();
++        return false;
++    }
++
++    loaded = true;
++    return true;
++}
++
++bool retro_load_game_special(unsigned game_type, const struct retro_game_info *info, size_t num_info)
++{
++    (void)game_type;
++    (void)info;
++    (void)num_info;
++    return false;
++}
++
++void retro_unload_game(void)
++{
++    if (core != NULL) {
++        platform_audio_close();
++        nds_quit(core);
++        nds_pause(core, 1);
++    }
++    loaded = false;
++}
++
++unsigned retro_get_region(void)
++{
++    return RETRO_REGION_NTSC;
++}
++
++void *retro_get_memory_data(unsigned id)
++{
++    (void)id;
++    return NULL;
++}
++
++size_t retro_get_memory_size(unsigned id)
++{
++    (void)id;
++    return 0;
++}
+diff --git a/src/frontend/mic.c b/src/frontend/mic.c
+index c1a521e..e36c888 100644
+--- a/src/frontend/mic.c
++++ b/src/frontend/mic.c
+@@ -3,7 +3,7 @@
+ #include "hires_runtime.h"
+ #include "blob_symbols.h"
+ #include "core/nds_state.h"
+-#include "platform/android/audio.h"
++#include "platform/posix/audio.h"
+ #include "frontend/audio_out.h"
+ #include "mem_access.h"
+ 
+@@ -14,8 +14,8 @@
+ 
+ 
+ 
+-typedef uint32_t (*fn_enqueue)(void *queue, void *buffer, uint32_t size);
+-
++/* No capture device: the recorder's queue callback only tracks the in-flight
++ * sample slot count. */
+ void mic_capture_queue_callback(void *caller, void *context)
+ {
+     (void)caller;
+@@ -24,19 +24,10 @@ void mic_capture_queue_callback(void *caller, void *context)
+     if (PLATFORM_AUDIO->closed != 0)
+         return;
+ 
+-    uint32_t count = PLATFORM_AUDIO->mic_total;
+-    count = count - 1u;
+-    if (count != 0) {
+-        PLATFORM_AUDIO->mic_total = count;
+-        return;
+-    }
+-
+-    void *queue = PLATFORM_AUDIO->recorder_queue;
+-    void *table = rd_ptr(queue);
+-    void *enqueue = rd_ptr(table);
+-
+-    ((fn_enqueue)enqueue)(queue, PLATFORM_AUDIO->mic_buffers[5], 0x1000u);
++    if (PLATFORM_AUDIO->mic_total > 0)
++        PLATFORM_AUDIO->mic_total--;
+ }
++
+ #undef OFF_AUDIO_ACTIVE
+ #undef QUEUE_OFF
+ #undef OFF_COUNTER
+@@ -57,145 +48,17 @@ void mic_capture_queue_callback(void *caller, void *context)
+ #define OFF_RODATA_SLES     0x10a0a0
+ #define OFF_CALLBACK_FN     0x1d6b4
+ 
+-int mic_init_recorder(long param_1)
++int mic_init_recorder(long param_1, int use_device)
+ {
++    unsigned char *ctx = (unsigned char *)(unsigned long)param_1;
+ 
+-    unsigned char *ctx  = (unsigned char *)(unsigned long)param_1;
+-
+-    {
+-        uint32_t rate = 44100;
+-        ((spu_t *)ctx)->mixer.mic_rate = rate;
+-    }
+-    {
+-        void *(*p_memset)(void *, int, unsigned long) =
+-            (void *(*)(void *, int, unsigned long))sym_libc_memset;
+-        p_memset(((spu_t *)ctx)->mic_buffer, 0, sizeof ((spu_t *)ctx)->mic_buffer);
+-    }
+-
+-    uint32_t audio_on = audio_out_enabled;
+-
+-    if (audio_on != 0) {
+-        void *record_obj;
+-        record_obj = PLATFORM_AUDIO->recorder;
+-
+-        if (record_obj == NULL) {
+-
+-            static const uint32_t loc_io_init[6] = { 3u, 1u, 0xFFFFFFFFu, 0u, 0u, 0u };
+-            unsigned char loc_io[24];
+-            memcpy(loc_io, loc_io_init, sizeof(loc_io));
+-            struct { void *pLocator; void *pFormat; } audio_src = { loc_io, NULL };
+-
+-            uint64_t loc_bq = 0x5800007bdULL;
+-            static const uint32_t fmt_pcm_init[7] = { 2u, 1u, 44100000u, 16u, 16u, 4u, 2u };
+-            unsigned char fmt_pcm[28];
+-            memcpy(fmt_pcm, fmt_pcm_init, sizeof(fmt_pcm));
+-            struct { void *pLocator; void *pFormat; } audio_snk = { &loc_bq, fmt_pcm };
+-
+-            SLInterfaceID iid_asbq = SL_IID_ANDROIDSIMPLEBUFFERQUEUE;
+-
+-            uint32_t required = 1;
+-
+-            void *engine_obj;
+-            engine_obj = PLATFORM_AUDIO->engine_itf;
+-            void *engine_vt;
+-            memcpy(&engine_vt, engine_obj, sizeof(void *));
+-            void *m_create;
+-            memcpy(&m_create, (unsigned char *)engine_vt + 0x18, sizeof(void *));
+-
+-            int rc = ((int (*)(void *, void *, void *, void *, unsigned,
+-                                void *, void *))m_create)
+-                        (engine_obj, &PLATFORM_AUDIO->recorder,
+-                         &audio_src, &audio_snk, required,
+-                         &iid_asbq, &required);
+-
+-            if (rc == 0) {
+-                record_obj = PLATFORM_AUDIO->recorder;
+-                void *vt;
+-                memcpy(&vt, record_obj, sizeof(void *));
+-                void *m_realize;
+-                memcpy(&m_realize, vt, sizeof(void *));
+-                rc = ((int (*)(void *, unsigned))m_realize)(record_obj, 0);
+-            }
+-
+-            if (rc != 0) {
+-
+-                return -1;
+-            }
+-
+-            record_obj = PLATFORM_AUDIO->recorder;
+-            {
+-                void *vt;
+-                memcpy(&vt, record_obj, sizeof(void *));
+-                void *m_getiface;
+-                memcpy(&m_getiface, (unsigned char *)vt + 0x18, sizeof(void *));
+-
+-                SLInterfaceID iid_record = SL_IID_RECORD;
+-
+-                ((int (*)(void *, SLInterfaceID, void *))m_getiface)
+-                    (record_obj, iid_record, &PLATFORM_AUDIO->record_itf);
+-                ((int (*)(void *, SLInterfaceID, void *))m_getiface)
+-                    (record_obj, iid_asbq, &PLATFORM_AUDIO->recorder_queue);
+-            }
+-            {
+-                void *bufq_itf;
+-                bufq_itf = PLATFORM_AUDIO->recorder_queue;
+-                void *vt;
+-                memcpy(&vt, bufq_itf, sizeof(void *));
+-                void *m_regcb;
+-                memcpy(&m_regcb, (unsigned char *)vt + 0x18, sizeof(void *));
+-                void *callback = (void *)(mic_capture_queue_callback);
+-                ((int (*)(void *, void *, void *))m_regcb)(bufq_itf, callback, NULL);
+-            }
+-        }
+-
+-        {
+-            void *record_itf;
+-            record_itf = PLATFORM_AUDIO->record_itf;
+-            void *bufq_itf;
+-            bufq_itf = PLATFORM_AUDIO->recorder_queue;
+-
+-            void *vt_r;
+-            memcpy(&vt_r, record_itf, sizeof(void *));
+-            void *m_setstate;
+-            memcpy(&m_setstate, vt_r, sizeof(void *));
+-            ((int (*)(void *, unsigned))m_setstate)(record_itf, 1);
+-
+-            void *vt_b;
+-            memcpy(&vt_b, bufq_itf, sizeof(void *));
+-            void *m_clear;
+-            memcpy(&m_clear, (unsigned char *)vt_b + 8, sizeof(void *));
+-            ((int (*)(void *))m_clear)(bufq_itf);
+-
+-            void *m_enqueue;
+-            memcpy(&m_enqueue, vt_b, sizeof(void *));
+-            ((int (*)(void *, void *, unsigned))m_enqueue)
+-                (bufq_itf, PLATFORM_AUDIO->mic_buffers[0], PLATFORM_AUDIO_MIC_BUFFER_BYTES);
+-            ((int (*)(void *, void *, unsigned))m_enqueue)
+-                (bufq_itf, PLATFORM_AUDIO->mic_buffers[1], PLATFORM_AUDIO_MIC_BUFFER_BYTES);
+-
+-            ((int (*)(void *, unsigned))m_setstate)(record_itf, 3);
+-
+-            *(volatile uint8_t  *)&PLATFORM_AUDIO->mic_started = 1;
+-            *(volatile uint8_t  *)&PLATFORM_AUDIO->mic_slot = 0;
+-            *(volatile uint32_t *)&PLATFORM_AUDIO->mic_total = 2;
+-        }
+-    }
++    ((spu_t *)ctx)->mixer.mic_rate = 44100;
++    memset(((spu_t *)ctx)->mic_buffer, 0, sizeof ((spu_t *)ctx)->mic_buffer);
+ 
++    /* No capture device on this platform: the synthetic sample loop is the
++     * only microphone, so a device request still succeeds with it loaded. */
++    (void)use_device;
+     ((spu_t *)ctx)->mixer.mic_sample_bytes = 1;
+     ((spu_t *)ctx)->mixer.mic_loaded = 1;
+     return 0;
+ }
+-#undef OFF_FLAG_AUDIO_ON
+-#undef OFF_ENGINE_OBJ
+-#undef OFF_RECORD_OBJ
+-#undef OFF_RECORD_ITF
+-#undef OFF_BUFQ_ITF
+-#undef OFF_CAPBUF1
+-#undef OFF_CAPBUF2
+-#undef OFF_FLAG_A
+-#undef OFF_FLAG_B
+-#undef OFF_FLAG_C
+-#undef OFF_GOT_IID_ASBQ
+-#undef OFF_GOT_IID_RECORD
+-#undef OFF_RODATA_SLES
+-#undef OFF_CALLBACK_FN
+diff --git a/src/frontend/video_out.c b/src/frontend/video_out.c
+index 1af1182..76ff759 100644
+--- a/src/frontend/video_out.c
++++ b/src/frontend/video_out.c
+@@ -12,6 +12,7 @@
+ #include "frontend/script/script_io.h"
+ #include "seedlessds/platform.h"
+ #include "core_internals.h"
++#include "gpu/output_color.h"
+ #include "mem_access.h"
+ #include "seedlessds/control.h"
+ 
+@@ -764,6 +765,7 @@ void video_out_dump_screen_rgb565(void *dest, unsigned int screen) {
+     uint32_t row;
+ 
+     if (video_out_pixel_size() == 2u) {
++        int curve = output_uses_color_curve();
+         uint32_t pal = line >> 1;
+         for (row = 0; row != ROWS; row++) {
+             uint32_t idx = 0;
+@@ -771,7 +773,7 @@ void video_out_dump_screen_rgb565(void *dest, unsigned int screen) {
+             do {
+                 uint16_t v = rd16(src + (uint64_t)idx * 2u);
+                 idx += step;
+-                wr16(dst + off, v);
++                wr16(dst + off, curve ? output_curve_to_rgb565(v) : v);
+                 off += 2u;
+             } while (off != ROW_BYTES);
+             src += (uint64_t)pal * 2u;
+diff --git a/src/frontend/video_out_gl.c b/src/frontend/video_out_gl.c
+index 949e351..0214325 100644
+--- a/src/frontend/video_out_gl.c
++++ b/src/frontend/video_out_gl.c
+@@ -256,6 +256,7 @@ void video_out_gl_render_frame(uint32_t param_1, uint32_t param_2,
+     uint32_t idx_sel = (~VIDEO_OUT_GL->page_parity) & 1u;
+     if (recon_page_latched <= 1u) { idx_sel = recon_page_latched; recon_page_latched = 0xffu; }
+     const uint8_t *lvar3 = VIDEO_OUT_GL->page[idx_sel];
++    recon_output_render_token = recon_output_page_token[idx_sel];
+     int32_t  iVar1   = (int32_t)VIDEO_OUT_GL->screen_mode[idx];
+     int32_t  iVar2   = (int32_t)VIDEO_OUT_GL->screen_mode[idx ^ 1u];
+ 
+diff --git a/src/platform/android/JNI_OnLoad.c b/src/platform/android/JNI_OnLoad.c
+deleted file mode 100644
+index 2e501d8..0000000
+--- a/src/platform/android/JNI_OnLoad.c
++++ /dev/null
+@@ -1,61 +0,0 @@
+-#include "hires_runtime.h"
+-#include "blob_symbols.h"
+-#include "frontend/frontend.h"
+-#include "platform/android/jni_contract.h"
+-
+-#include <jni.h>
+-#include <stdint.h>
+-
+-#define CLASS_PATHS SEEDLESS_JNI_CLASS_PATHS
+-#define CLASS_CACHE SEEDLESS_JNI_CLASS_CACHE
+-#define SIG_OPEN  SEEDLESS_JNI_SIG_OPEN
+-
+-
+-jint JNI_OnLoad(JavaVM *vm, void *reserved)
+-{
+-
+-    (void)reserved;
+-
+-    JNIEnv *env = 0;
+-    jclass class;
+-    void *reference;
+-
+-    FRONTEND->jni.vm = vm;
+-    (void)(*vm)->GetEnv(vm, (void **)&env, 0x10006u);
+-
+-    class = (*env)->FindClass(env, CLASS_PATHS);
+-
+-    reference = (*env)->NewGlobalRef(env, class);
+-
+-    FRONTEND->jni.core_class = reference;
+-    reference = (*env)->GetFieldID(env, reference, SEEDLESS_JNI_FIELD_PATH,
+-        "Ljava/lang/String;");
+-
+-    FRONTEND->jni.core_method_a = reference;
+-    class = FRONTEND->jni.core_class;
+-    reference = (*env)->GetFieldID(env, class, SEEDLESS_JNI_FIELD_FD, SEEDLESS_JNI_SIG_FD);
+-
+-    FRONTEND->jni.core_method_b = reference;
+-    class = FRONTEND->jni.core_class;
+-    reference = (*env)->GetFieldID(env, class, SEEDLESS_JNI_FIELD_NAME, SEEDLESS_JNI_SIG_STRING);
+-
+-    FRONTEND->jni.core_method_c = reference;
+-    class = (*env)->FindClass(env, CLASS_CACHE);
+-
+-    reference = (*env)->NewGlobalRef(env, class);
+-
+-    FRONTEND->jni.files_class = reference;
+-    reference = (*env)->GetStaticMethodID(env, reference, SEEDLESS_JNI_METHOD_OPEN,
+-        SIG_OPEN);
+-
+-    FRONTEND->jni.files_method_a = reference;
+-    class = FRONTEND->jni.files_class;
+-    reference = (*env)->GetStaticMethodID(env, class, "rename", "(Ljava/lang/String;Ljava/lang/String;)Z");
+-
+-    FRONTEND->jni.files_method_b = reference;
+-    class = FRONTEND->jni.files_class;
+-    reference = (*env)->GetStaticMethodID(env, class, "remove", "(Ljava/lang/String;)Z");
+-    FRONTEND->jni.files_method_c = reference;
+-
+-    return 0x10006u;
+-}
+diff --git a/src/platform/android/JNI_OnUnload.c b/src/platform/android/JNI_OnUnload.c
+deleted file mode 100644
+index db2197b..0000000
+--- a/src/platform/android/JNI_OnUnload.c
++++ /dev/null
+@@ -1,30 +0,0 @@
+-#include "hires_runtime.h"
+-#include "blob_symbols.h"
+-#include "frontend/frontend.h"
+-
+-#include <jni.h>
+-#include <stdint.h>
+-
+-
+-void JNI_OnUnload(JavaVM *vm, void *reserved)
+-{
+-
+-    (void)vm;
+-    (void)reserved;
+-
+-    frontend_jni_t *jni = &FRONTEND->jni;
+-    JavaVM *manager = jni->vm;
+-    JNIEnv *volatile obj_output;
+-
+-    (*manager)->GetEnv(manager, (void **)&obj_output, 0x10006u);
+-
+-    JNIEnv *object_first = obj_output;
+-    jobject resource_first = jni->core_class;
+-    (*object_first)->DeleteGlobalRef(object_first, resource_first);
+-    jni->core_class = 0;
+-
+-    JNIEnv *obj_second = obj_output;
+-    jobject resource_second = jni->files_class;
+-    (*obj_second)->DeleteGlobalRef(obj_second, resource_second);
+-    jni->files_class = 0;
+-}
+diff --git a/src/platform/android/audio.c b/src/platform/android/audio.c
+deleted file mode 100644
+index e5c7295..0000000
+--- a/src/platform/android/audio.c
++++ /dev/null
+@@ -1,196 +0,0 @@
+-#include "hires_runtime.h"
+-#include "blob_symbols.h"
+-#include "core/nds_state.h"
+-#include <stdint.h>
+-#include <string.h>
+-#include "platform/android/audio.h"
+-#include "frontend/audio_out.h"
+-#include "frontend/mic_default_sample.h"
+-#include "core_internals.h"
+-#include "mem_access.h"
+-
+-typedef void    (*fn_vcall3)(void*, void*, int32_t);
+-
+-void platform_audio_output_feed_frame(spu_t *spu)
+-{
+-
+-    static void *(*s_memcpy)(void*, const void*, size_t);
+-    static void *(*s_memset)(void*, int, size_t);
+-    if (!s_memcpy) s_memcpy = (void *(*)(void*, const void*, size_t))sym_libc_memcpy;
+-    if (!s_memset) s_memset = (void *(*)(void*, int, size_t))sym_libc_memset;
+-
+-    unsigned char *ctx = (unsigned char *)spu;
+-    if (spu->mixer.muted != 0)      goto L_5;
+-    if (PLATFORM_AUDIO->closed != 0)          goto L_5;
+-
+-    if (spu->mixer.mic_enabled != 0 &&
+-        spu->mixer.mic_init_pending != 0 &&
+-        spu->mixer.mic_init_failed == 0) {
+-        spu->mixer.mic_init_pending = 0;
+-        int32_t r = mic_init_recorder((long)(unsigned long)ctx);
+-        if (r < 0) spu->mixer.mic_init_failed = 1;
+-    }
+-
+-    {
+-        uint32_t count = spu->output_written;
+-        platform_audio_t *au = PLATFORM_AUDIO;
+-        nds_capture_audio(ctx, count & 0x7fffffffu);
+-
+-        if (spu->mixer.mic_loaded != 0) {
+-
+-            if (PLATFORM_AUDIO->sound_disabled == 0) goto L_conv;
+-            {
+-                uint32_t n = count & 0x7fffffffu;
+-                if (n != 0) {
+-                    unsigned char *table = (unsigned char *)PLATFORM_AUDIO->mic_samples;
+-                    uint32_t idx   = PLATFORM_AUDIO->mic_sample_index;
+-                    uint32_t half = MIC_DEFAULT_SAMPLE_BYTES >> 1;
+-                    unsigned char *dst = spu->mic_buffer;
+-                    for (uint32_t i = 0; i < n; i++) {
+-                        int16_t sample = rd16s(table + (size_t)idx * 2);
+-                        uint32_t nidx = idx + 1;
+-                        idx = (nidx >= half) ? 0u : nidx;
+-
+-                        int32_t v  = sample;
+-                        int32_t r1 = v >> 2;
+-                        int32_t r2 = v << 1;
+-                        int32_t av = (v < 0) ? -v : v;
+-                        int32_t sel = (av < 0x2000) ? r1 : r2;
+-                        if (sel > 32767)  sel = 32767;
+-                        if (sel < -32767) sel = -32767;
+-
+-                        PLATFORM_AUDIO->mic_sample_index = idx;
+-                        wr16(dst, (int16_t)sel);
+-                        dst += 2;
+-                    }
+-                }
+-            }
+-
+-        }
+-
+-    L_1:
+-
+-        if (PLATFORM_AUDIO->mic_enabled != 0) goto L_4;
+-
+-    L_2:
+-
+-        {
+-            uint32_t w9 = PLATFORM_AUDIO->queued;
+-            uint32_t w8 = PLATFORM_AUDIO->buffer_count;
+-            if (w9 >= w8) goto L_4;
+-        }
+-
+-        {
+-            uint32_t idx = au->buffer_index;
+-            uint32_t table_val = au->buffer_fill[idx];
+-            unsigned char *channel = au->buffers + (size_t)idx * PLATFORM_AUDIO_BUFFER_BYTES;
+-            unsigned char *dst   = channel + (size_t)table_val * 2;
+-
+-            s_memcpy(dst, ctx, (size_t)count << 1);
+-
+-            uint32_t table_val2 = au->buffer_fill[idx];
+-            uint32_t updated = table_val2 + PLATFORM_AUDIO_SAMPLES_PER_FRAME;
+-            au->buffer_fill[idx] = updated;
+-
+-            uint32_t cap = au->buffer_samples;
+-            if (updated < cap) goto L_4;
+-
+-            {
+-
+-                void *obj1 = au->player_queue;
+-                unsigned char *arg1 = channel;
+-                void *vt1 = rd_ptr(obj1);
+-                fn_vcall3 fn1 = (fn_vcall3)rd_ptr(vt1);
+-                fn1(obj1, arg1, (int32_t)(cap << 1));
+-            }
+-            {
+-                uint32_t idx2 = au->buffer_index;
+-                au->buffer_fill[idx2] = 0;
+-                uint32_t cap2 = au->buffer_count;
+-                uint32_t gen  = au->queued;
+-                uint32_t nw   = idx2 + 1;
+-                uint32_t q    = nw / cap2;
+-                uint32_t r    = nw - q * cap2;
+-                au->buffer_index = r;
+-                au->queued = gen + 1;
+-            }
+-            goto L_4;
+-        }
+-
+-    L_conv:
+-
+-        {
+-            void *engine = PLATFORM_AUDIO->record_itf;
+-            if (engine == NULL) goto L_3;
+-
+-            uint32_t n = count & 0x7fffffffu;
+-            if (n != 0) {
+-
+-                float gain = audio_out_volume;
+-                unsigned char *source  = (unsigned char *)au->mix;
+-                unsigned char *dest = spu->mic_buffer;
+-                for (uint32_t i = 0; i < n; i++) {
+-                    int16_t sample = rd16s(source + (size_t)i * 2);
+-                    float normalized = (float)sample * (1.0f / 32768.0f);
+-                    float mag = normalized * (gain * normalized);
+-                    float with_sign = (sample < 0) ? -(mag * 32768.0f) : (mag * 32768.0f);
+-                    int32_t v = (int32_t)with_sign;
+-                    if (v > 32767)  v = 32767;
+-                    if (v < -32767) v = -32767;
+-                    wr16(dest + (size_t)i * 2, (int16_t)v);
+-                }
+-            }
+-
+-            if (audio_out_enabled != 0) {
+-                uint32_t slot = au->mic_slot;
+-                unsigned char *src = au->mic_buffers[slot];
+-                unsigned char *dst = (unsigned char *)au->mix;
+-                s_memcpy(dst, src, 0x1000);
+-
+-                uint32_t total = au->mic_total;
+-                if (total <= 4) {
+-                    uint32_t updated_slot = ((slot + 1u) & 0xffu) % PLATFORM_AUDIO_MIC_QUEUE_DEPTH;
+-                    au->mic_slot = (uint8_t)updated_slot;
+-                    au->mic_total = total + 1u;
+-
+-                    void *obj2 = au->recorder_queue;
+-                    unsigned char *arg2 = au->mic_buffers[updated_slot];
+-                    void *vt2 = rd_ptr(obj2);
+-                    fn_vcall3 fn2 = (fn_vcall3)rd_ptr(vt2);
+-                    fn2(obj2, arg2, (int32_t)n);
+-
+-                    if (PLATFORM_AUDIO->mic_enabled != 0) goto L_4;
+-                    goto L_2;
+-                }
+-            }
+-            goto L_1;
+-        }
+-
+-    L_3:
+-
+-        s_memset(spu->mic_buffer, 0, (size_t)count << 2);
+-        if (PLATFORM_AUDIO->mic_enabled == 0) goto L_2;
+-        goto L_4;
+-
+-    L_4:
+-
+-        {
+-            uint64_t g68 = PLATFORM_AUDIO->accumulated;
+-            g68 -= (uint64_t)(count & 0x7fffffffu);
+-            PLATFORM_AUDIO->accumulated = g68;
+-        }
+-        spu->output_written = 0;
+-        return;
+-    }
+-
+-L_5:
+-
+-    spu->output_written = 0;
+-    return;
+-}
+-#undef G1
+-#undef G2
+-#undef G3
+-#undef RD
+-
+-platform_audio_t platform_audio_state;
+diff --git a/src/platform/android/files.c b/src/platform/android/files.c
+deleted file mode 100644
+index 52d1b09..0000000
+--- a/src/platform/android/files.c
++++ /dev/null
+@@ -1,180 +0,0 @@
+-#include <stdlib.h>
+-#include <stdint.h>
+-#include <dlfcn.h>
+-#include "hires_runtime.h"
+-#include "blob_symbols.h"
+-#include <stddef.h>
+-#include <string.h>
+-#include "frontend/frontend.h"
+-#include <jni.h>
+-#include "mem_access.h"
+-
+-static void (*core_free)(void *);
+-
+-static void free_core(void *p) {
+-    if (!core_free) core_free = (void (*)(void *))sym_libc_free;
+-    core_free(p);
+-}
+-
+-void files_descriptor_free(void **obj) {
+-    free_core(obj[0]);
+-    free_core(obj[2]);
+-    free_core(obj);
+-}
+-
+-static void *(*core_malloc)(size_t);
+-static char *(*core_strdup)(const char *);
+-
+-static void *slot(void *env, int n) {
+-    void **table = *(void ***)env;
+-    return table[n];
+-}
+-
+-void *files_jni_call_static_method_build_result(const char *arg0, const char *arg1) {
+-    if (!core_malloc) {
+-        core_malloc = (void *(*)(size_t))sym_libc_malloc;
+-        core_strdup = (char *(*)(const char *))sym_libc_strdup;
+-    }
+-    void **slot_vm = &FRONTEND->jni.vm;
+-    void **fields    = &FRONTEND->jni.core_method_a;
+-    void **class_ref  = &FRONTEND->jni.files_class;
+-
+-    void *vm = *slot_vm;
+-    void *env = 0;
+-    int lo_hook = 0;
+-
+-    {
+-        int (*get)(void *, void **, int) =
+-            (int (*)(void *, void **, int))slot(vm, 6);
+-        int rc = get(vm, &env, 0x10006);
+-
+-        if (rc == -2) {
+-            void *vm2 = *slot_vm;
+-            int (*hook)(void *, void **, void *) =
+-                (int (*)(void *, void **, void *))slot(vm2, 4);
+-            hook(vm2, &env, 0);
+-            lo_hook = 1;
+-        }
+-    }
+-
+-    void *(*new_str)(void *, const char *) = (void *(*)(void *, const char *))slot(env, 167);
+-    void *s0 = new_str(env, arg0);
+-    void *s1 = new_str(env, arg1);
+-
+-    void *(*call)(void *, void *, void *, void *, void *) =
+-        (void *(*)(void *, void *, void *, void *, void *))slot(env, 114);
+-    void *obj = call(env, class_ref[0], class_ref[1], s0, s1);
+-
+-    void *res = 0;
+-    if (obj != 0) {
+-        void *(*field_obj)(void *, void *, void *) =
+-            (void *(*)(void *, void *, void *))slot(env, 95);
+-        void *(*open_str)(void *, void *, void *) =
+-            (void *(*)(void *, void *, void *))slot(env, 169);
+-        int  (*field_int)(void *, void *, void *) =
+-            (int (*)(void *, void *, void *))slot(env, 100);
+-        void (*close_str)(void *, void *, void *) =
+-            (void (*)(void *, void *, void *))slot(env, 170);
+-
+-        void *j0 = field_obj(env, obj, fields[0]);
+-        void *c0 = open_str(env, j0, 0);
+-        int   n1 = field_int(env, obj, fields[1]);
+-        void *j2 = field_obj(env, obj, fields[2]);
+-        void *c2 = open_str(env, j2, 0);
+-
+-        unsigned char *r = (unsigned char *)core_malloc(24);
+-        *(void **)(r + 0)  = core_strdup((const char *)c0);
+-        *(uint32_t *)(r + 8) = (uint32_t)n1;
+-        *(void **)(r + 16) = core_strdup((const char *)c2);
+-        res = r;
+-
+-
+-        close_str(env, j2, c2);
+-        close_str(env, j0, c0);
+-
+-        void (*release)(void *, void *) = (void (*)(void *, void *))slot(env, 23);
+-        release(env, obj);
+-    }
+-
+-    void (*release)(void *, void *) = (void (*)(void *, void *))slot(env, 23);
+-    release(env, s1);
+-    release(env, s0);
+-
+-    if (lo_hook) {
+-        void *vm2 = *slot_vm;
+-        void (*unhook)(void *) = (void (*)(void *))slot(vm2, 5);
+-        unhook(vm2);
+-    }
+-    return res;
+-}
+-
+-
+-uint32_t files_jni_env_invoke_and_release(const char *arg0, const char *arg1)
+-{
+-
+-    JNIEnv *local = 0;
+-    JavaVM *root = FRONTEND->jni.vm;
+-    int32_t state = (*root)->GetEnv(root, (void **)&local, 0x10006u);
+-    JNIEnv *ctx = state == -2 ? 0 : local;
+-    uint32_t tmp = ctx == 0;
+-
+-    if (tmp) {
+-        root = FRONTEND->jni.vm;
+-        (*root)->AttachCurrentThread(root, &local, 0);
+-        ctx = local;
+-    }
+-
+-    jstring first = (*ctx)->NewStringUTF(ctx, arg0);
+-    jstring second = (*ctx)->NewStringUTF(ctx, arg1);
+-    jclass value1 = FRONTEND->jni.files_class;
+-    jmethodID value2 = FRONTEND->jni.files_method_b;
+-    jboolean result = (*ctx)->CallStaticBooleanMethod(
+-        ctx, value1, value2, first, second);
+-
+-    (*ctx)->DeleteLocalRef(ctx, first);
+-    (*ctx)->DeleteLocalRef(ctx, second);
+-
+-    if (tmp) {
+-        root = FRONTEND->jni.vm;
+-        (*root)->DetachCurrentThread(root);
+-    }
+-
+-    return result == 0;
+-}
+-
+-
+-
+-uint32_t files_jni_env_invoke_alternate(void *arg)
+-{
+-
+-    JavaVM *manager = FRONTEND->jni.vm;
+-    JNIEnv *obj = 0;
+-
+-    int32_t state = (*manager)->GetEnv(manager, (void **)&obj, 0x10006u);
+-
+-    if (state == -2)
+-        obj = 0;
+-
+-    uint32_t alternate = (obj == 0);
+-    if (alternate) {
+-
+-        manager = FRONTEND->jni.vm;
+-        (*manager)->AttachCurrentThread(manager, &obj, 0);
+-    }
+-
+-    jstring resource = (*obj)->NewStringUTF(obj, arg);
+-
+-    jboolean result = (*obj)->CallStaticBooleanMethod(obj, FRONTEND->jni.files_class,
+-                                                      FRONTEND->jni.files_method_b, resource);
+-
+-    (*obj)->DeleteLocalRef(obj, resource);
+-
+-    if (alternate) {
+-
+-        manager = FRONTEND->jni.vm;
+-        (*manager)->DetachCurrentThread(manager);
+-    }
+-
+-    return result == 0;
+-}
+-
+diff --git a/src/platform/android/jni_contract.h b/src/platform/android/jni_contract.h
+deleted file mode 100644
+index 1ede8d2..0000000
+--- a/src/platform/android/jni_contract.h
++++ /dev/null
+@@ -1,17 +0,0 @@
+-#ifndef SEEDLESS_JNI_CONTRACT_H
+-#define SEEDLESS_JNI_CONTRACT_H
+-
+-#define SEEDLESS_JNI_CLASS_CACHE "com/seedlessds/app/filesystem/SeedlessPathCache"
+-#define SEEDLESS_JNI_CLASS_PATHS "com/seedlessds/app/filesystem/NativePathHandle"
+-#define SEEDLESS_JNI_SIG_OPEN \
+-    "(Ljava/lang/String;Ljava/lang/String;)L" SEEDLESS_JNI_CLASS_PATHS ";"
+-
+-#define SEEDLESS_JNI_METHOD_OPEN "open"
+-#define SEEDLESS_JNI_FIELD_FD    "fileFd"
+-#define SEEDLESS_JNI_FIELD_NAME "fileName"
+-#define SEEDLESS_JNI_FIELD_PATH  "filePath"
+-
+-#define SEEDLESS_JNI_SIG_FD     "I"
+-#define SEEDLESS_JNI_SIG_STRING "Ljava/lang/String;"
+-
+-#endif
+diff --git a/src/platform/crash_report.c b/src/platform/crash_report.c
+index 1fe9b6e..904a357 100644
+--- a/src/platform/crash_report.c
++++ b/src/platform/crash_report.c
+@@ -1,13 +1,16 @@
+ #ifdef __ANDROID__
+ 
+ #include <android/log.h>
++#include <errno.h>
+ #include <fcntl.h>
+ #include <signal.h>
+ #include <stdint.h>
+ #include <string.h>
+ #include <sys/mman.h>
++#include <sys/prctl.h>
+ #include <sys/stat.h>
+ #include <sys/system_properties.h>
++#include <sys/syscall.h>
+ #include <unistd.h>
+ #include <ucontext.h>
+ 
+@@ -19,6 +22,7 @@ static char          cr_zip[512];
+ static char          cr_rom[512];
+ static uint32_t      cr_table[256];
+ static int           cr_installed;
++static unsigned long cr_module_base;
+ static int           cr_fd_saf = -1;
+ static int           cr_fd_log = -1;
+ 
+@@ -98,6 +102,7 @@ static void cr_w(int fd, const void *p, size_t n)
+     size_t total = n;
+     while (n) {
+         ssize_t k = write(fd, b, n);
++        if (k < 0 && errno == EINTR) continue;
+         if (k <= 0) break;
+         b += k; n -= (size_t)k;
+     }
+@@ -142,6 +147,138 @@ static int cr_file(int fd, const char *name, const char *path, uint32_t cap)
+     return 1;
+ }
+ 
++struct cr_mapping {
++    uintptr_t start;
++    uintptr_t end;
++    uintptr_t file_offset;
++    int executable;
++    char path[512];
++};
++
++static int cr_hex(const char **pos, uintptr_t *number)
++{
++    const char *begin = *pos;
++    uintptr_t value = 0;
++    for (;;) {
++        const char c = **pos;
++        unsigned digit;
++        if (c >= '0' && c <= '9') digit = (unsigned)(c - '0');
++        else if (c >= 'a' && c <= 'f') digit = (unsigned)(c - 'a' + 10);
++        else break;
++        if (value > (UINTPTR_MAX - digit) / 16) return 0;
++        value = value * 16 + digit;
++        ++*pos;
++    }
++    *number = value;
++    return *pos != begin;
++}
++
++static int cr_parse_mapping(const char *line, struct cr_mapping *mapping)
++{
++    const char *p = line;
++    size_t pos = 0;
++    if (!cr_hex(&p, &mapping->start) || *p++ != '-' || !cr_hex(&p, &mapping->end)
++            || *p++ != ' ' || cr_len(p) < 5) return 0;
++    mapping->executable = p[2] == 'x';
++    p += 4;
++    while (*p == ' ') ++p;
++    if (!cr_hex(&p, &mapping->file_offset)) return 0;
++    for (int field = 0; field < 2; ++field) {
++        while (*p == ' ') ++p;
++        if (!*p) return 0;
++        while (*p && *p != ' ') ++p;
++    }
++    while (*p == ' ') ++p;
++    cr_put(mapping->path, &pos, sizeof mapping->path, *p ? p : "[anonymous]");
++    return mapping->start < mapping->end;
++}
++
++static void cr_write_thread(int fd, const ucontext_t *context)
++{
++    static char chunk[4096], line[4096], info[4096];
++    struct cr_mapping mapping, pc_map = {0}, lr_map = {0}, stack_map = {0};
++    const uintptr_t pc = context->uc_mcontext.pc, lr = context->uc_mcontext.regs[30];
++    const uintptr_t sp = context->uc_mcontext.sp;
++    size_t used = 0, pos = 0, exec_size = 0;
++    int overflow = 0, missing_maps = 0;
++    int maps = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
++    if (maps >= 0) {
++        for (;;) {
++            ssize_t n = read(maps, chunk, sizeof chunk);
++            if (n < 0 && errno == EINTR) continue;
++            if (n <= 0) { if (n < 0) missing_maps = 1; break; }
++            for (ssize_t i = 0; i < n; ++i) {
++                if (chunk[i] != '\n') {
++                    if (used < sizeof line - 1) line[used++] = chunk[i];
++                    else overflow = 1;
++                    continue;
++                }
++                line[used] = 0;
++                if (overflow) missing_maps = 1;
++                if (cr_parse_mapping(line, &mapping)) {
++                    if (mapping.executable && used + 1 <= sizeof cr_arena - exec_size) {
++                        memcpy(cr_arena + exec_size, line, used);
++                        exec_size += used;
++                        cr_arena[exec_size++] = 10;
++                    } else if (mapping.executable) missing_maps = 1;
++                    if (pc >= mapping.start && pc < mapping.end) pc_map = mapping;
++                    if (lr >= mapping.start && lr < mapping.end) lr_map = mapping;
++                    if (sp >= mapping.start && sp < mapping.end) stack_map = mapping;
++                }
++                used = 0;
++                overflow = 0;
++            }
++        }
++        close(maps);
++        if (used) missing_maps = 1;
++    } else missing_maps = 1;
++    if (exec_size) cr_entry_write(fd, "executable-maps.txt", cr_arena, (uint32_t)exec_size);
++    cr_put(info, &pos, sizeof info, "pid ");
++    cr_put_u(info, &pos, sizeof info, (uint64_t)getpid(), 0);
++    cr_put(info, &pos, sizeof info, " tid ");
++    cr_put_u(info, &pos, sizeof info, (uint64_t)syscall(__NR_gettid), 0);
++    char thread_name[16] = {0};
++    if (syscall(__NR_prctl, PR_GET_NAME, thread_name, 0L, 0L, 0L) == 0) {
++        cr_put(info, &pos, sizeof info, " name ");
++        cr_put(info, &pos, sizeof info, thread_name);
++    }
++    const uintptr_t registers[] = {pc, lr, sp};
++    const struct cr_mapping *regions[] = {&pc_map, &lr_map, &stack_map};
++    const char *labels[] = {"\npc ", "\nlr ", "\nsp "};
++    for (size_t i = 0; i < 3; ++i) {
++        const struct cr_mapping *region = regions[i];
++        cr_put(info, &pos, sizeof info, labels[i]);
++        cr_put_u(info, &pos, sizeof info, registers[i], 1);
++        if (!region->end) { cr_put(info, &pos, sizeof info, " unmapped or maps unavailable"); continue; }
++        cr_put(info, &pos, sizeof info, " mapping ");
++        cr_put_u(info, &pos, sizeof info, region->start, 1);
++        cr_put(info, &pos, sizeof info, "-");
++        cr_put_u(info, &pos, sizeof info, region->end, 1);
++        cr_put(info, &pos, sizeof info, region->executable ? " executable " : " non-executable ");
++        cr_put(info, &pos, sizeof info, region->path);
++        cr_put(info, &pos, sizeof info, " mapping_file_offset 0x");
++        cr_put_u(info, &pos, sizeof info, region->file_offset, 1);
++        cr_put(info, &pos, sizeof info, " address_file_offset 0x");
++        cr_put_u(info, &pos, sizeof info, region->file_offset + (registers[i] - region->start), 1);
++    }
++    ssize_t copied = 0;
++    if (stack_map.end) {
++        size_t count = stack_map.end - sp;
++        if (count > 16384) count = 16384;
++        int mem = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
++        if (mem >= 0) {
++            do { copied = pread(mem, cr_arena, count, (off_t)sp); } while (copied < 0 && errno == EINTR);
++            close(mem);
++            if (copied > 0) cr_entry_write(fd, "stack.bin", cr_arena, (uint32_t)copied);
++        }
++    }
++    cr_put(info, &pos, sizeof info, missing_maps ? "\nexecutable_maps partial" : "\nexecutable_maps complete");
++    cr_put(info, &pos, sizeof info, "\nstack_bytes_from_sp ");
++    cr_put_u(info, &pos, sizeof info, copied > 0 ? (uint64_t)copied : 0, 0);
++    cr_put(info, &pos, sizeof info, "\n");
++    cr_entry_write(fd, "thread.txt", (const unsigned char *)info, (uint32_t)pos);
++}
++
+ static int cr_log_tail(int fd)
+ {
+     off_t end, start;
+@@ -227,8 +364,9 @@ static void cr_handle(int sig, siginfo_t *si, void *uc)
+     size_t o = 0, ao;
+     int fd, i, has_rom, sav_ok, log_ok, in_folder_rom = 1;
+ 
+-    if (cr_installed != 1) _exit(128 + sig);
+-    cr_installed = 2;
++    int expected = 1;
++    if (!__atomic_compare_exchange_n(&cr_installed, &expected, 2, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++        _exit(128 + sig);
+ 
+     {
+         unsigned long long pc = (unsigned long long)u->uc_mcontext.pc;
+@@ -305,7 +443,7 @@ static void cr_handle(int sig, siginfo_t *si, void *uc)
+     cr_put(txt, &o, sizeof txt, "\nrom: ");
+     cr_put(txt, &o, sizeof txt, has_rom ? cr_rom : "unknown");
+     {
+-        unsigned long base = nds_module_base();
++        unsigned long base = cr_module_base;
+         cr_put(txt, &o, sizeof txt, "\n\nbase: 0x");
+         cr_put_u(txt, &o, sizeof txt, (uint64_t)base, 1);
+         cr_put(txt, &o, sizeof txt,
+@@ -313,18 +451,6 @@ static void cr_handle(int sig, siginfo_t *si, void *uc)
+     }
+     cr_put_u(txt, &o, sizeof txt, (uint64_t)u->uc_mcontext.pc, 1);
+ 
+-    {
+-        unsigned long base = nds_module_base();
+-        unsigned long rel = (unsigned long)u->uc_mcontext.pc - base;
+-        if (base && (unsigned long)u->uc_mcontext.pc > base && rel < (64UL << 20)) {
+-            cr_put(txt, &o, sizeof txt, "   (librecon_fn.so + 0x");
+-            cr_put_u(txt, &o, sizeof txt, (uint64_t)rel, 1);
+-            cr_put(txt, &o, sizeof txt, ")");
+-        } else {
+-            cr_put(txt, &o, sizeof txt,
+-                   "   (outside librecon_fn.so)");
+-        }
+-    }
+     cr_put(txt, &o, sizeof txt, "\nsp:   0x");
+     cr_put_u(txt, &o, sizeof txt, (uint64_t)u->uc_mcontext.sp, 1);
+     cr_put(txt, &o, sizeof txt, "\nlr:   0x");
+@@ -339,6 +465,7 @@ static void cr_handle(int sig, siginfo_t *si, void *uc)
+     }
+ 
+     cr_entry_write(fd, "REPORT.txt", (const unsigned char *)txt, (uint32_t)o);
++    cr_write_thread(fd, u);
+ 
+     o = 0;
+     cr_put(txt, &o, sizeof txt, "model: ");
+@@ -416,6 +543,7 @@ void recon_crash_install(void)
+ 
+     if (cr_installed) return;
+ 
++    cr_module_base = nds_module_base();
+     cr_table_init();
+ 
+     ss.ss_sp = stack;
+@@ -429,7 +557,7 @@ void recon_crash_install(void)
+     sigemptyset(&sa.sa_mask);
+     for (i = 0; i < (int)(sizeof signals / sizeof signals[0]); i++)
+         sigaction(signals[i], &sa, 0);
+-    cr_installed = 1;
++    __atomic_store_n(&cr_installed, 1, __ATOMIC_RELEASE);
+ 
+     __android_log_print(4, "reconDS", "CRASH REPORT installed (%d signals)",
+                         (int)(sizeof signals / sizeof signals[0]));
+diff --git a/src/platform/android/CMakeLists.txt b/src/platform/posix/CMakeLists.txt
+similarity index 60%
+rename from src/platform/android/CMakeLists.txt
+rename to src/platform/posix/CMakeLists.txt
+index 0e22f49..8fc2a55 100644
+--- a/src/platform/android/CMakeLists.txt
++++ b/src/platform/posix/CMakeLists.txt
+@@ -1,7 +1,6 @@
+-target_sources(recon_fn PRIVATE
+-    ${CMAKE_CURRENT_LIST_DIR}/audio.c
+-    ${CMAKE_CURRENT_LIST_DIR}/crash.c
+-    ${CMAKE_CURRENT_LIST_DIR}/files.c
+-    ${CMAKE_CURRENT_LIST_DIR}/JNI_OnLoad.c
+-    ${CMAKE_CURRENT_LIST_DIR}/JNI_OnUnload.c
+-)
++target_sources(recon_fn PRIVATE
++    ${CMAKE_CURRENT_LIST_DIR}/audio.c
++    ${CMAKE_CURRENT_LIST_DIR}/crash.c
++    ${CMAKE_CURRENT_LIST_DIR}/files.c
++)
++target_include_directories(recon_fn PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../..)
+diff --git a/src/platform/posix/audio.c b/src/platform/posix/audio.c
+new file mode 100644
+index 0000000..69b7584
+--- /dev/null
++++ b/src/platform/posix/audio.c
+@@ -0,0 +1,154 @@
++/* The playback sink and the SPU's per-frame feed.
++ *
++ * The core mixes into platform_audio_state.buffers and hands each full buffer
++ * to platform_audio_enqueue, which forwards the block to the frontend's audio
++ * callback. The device is the frontend's: it resamples and paces playback, so
++ * this file owns no thread, no ring and no sound card. Emulation pacing comes
++ * from the frontend's frame controller like every other libretro core.
++ *
++ * Microphone capture has no device here. The mixer still runs the synthetic
++ * sample loop, so a game that opens the microphone hears the stock sample
++ * instead of silence, and nothing else about the frame changes.
++ */
++
++#include <stdint.h>
++#include <stddef.h>
++#include <string.h>
++#include <stdlib.h>
++
++#include "hires_runtime.h"
++#include "blob_symbols.h"
++#include "core/nds_state.h"
++#include "platform/posix/audio.h"
++#include "frontend/audio_out.h"
++#include "frontend/mic_default_sample.h"
++#include "core_internals.h"
++#include "mem_access.h"
++
++extern void audio_out_queue_callback(void *caller, void *context);
++
++platform_audio_t platform_audio_state;
++
++static platform_audio_sink_fn audio_sink;
++static void *audio_sink_user;
++
++void platform_audio_set_sink(platform_audio_sink_fn sink, void *user)
++{
++    audio_sink = sink;
++    audio_sink_user = user;
++}
++
++int platform_audio_open(unsigned rate, unsigned channels)
++{
++    (void)rate;
++    (void)channels;
++    return 0;
++}
++
++void platform_audio_close(void)
++{
++    audio_sink = NULL;
++    audio_sink_user = NULL;
++}
++
++int platform_audio_enqueue(const void *samples, unsigned bytes)
++{
++    if (audio_sink == NULL)
++        return 0;
++    audio_sink(samples, bytes, audio_sink_user);
++    /* The frontend has taken the block: one buffer's worth of room is back. */
++    if (getenv("SEEDLESS_AUDIO_NO_CB") == NULL)
++        audio_out_queue_callback(NULL, NULL);
++    return 0;
++}
++
++void platform_audio_output_feed_frame(spu_t *spu)
++{
++    unsigned char *ctx = (unsigned char *)spu;
++    platform_audio_t *au = PLATFORM_AUDIO;
++    uint32_t count;
++    uint32_t n;
++    uint32_t index;
++    uint32_t filled;
++
++    if (spu->mixer.muted != 0) {
++        spu->output_written = 0;
++        return;
++    }
++    if (au->closed != 0) {
++        spu->output_written = 0;
++        return;
++    }
++
++    /* No capture device: the mixer always takes the synthetic sample path. */
++    if (spu->mixer.mic_enabled && spu->mixer.mic_init_pending) {
++        spu->mixer.mic_init_pending = 0;
++        if (au->mic_started)
++            nds_subsystem_notify_shutdown_pair(ctx);
++        if (!spu->mixer.mic_loaded)
++            mic_init_recorder((long)(uintptr_t)ctx, 0);
++    }
++
++    count = spu->output_written;
++    n = count & 0x7fffffffu;
++    nds_capture_audio(ctx, n);
++
++    /* The synthetic microphone loop refills mic_buffer while the mixer is
++     * recording; with the mixer idle it is zeroed so the game reads silence. */
++    if (spu->mixer.mic_loaded != 0 && au->sound_disabled != 0 && n != 0) {
++        unsigned char *table = (unsigned char *)au->mic_samples;
++        uint32_t idx = au->mic_sample_index;
++        uint32_t half = MIC_DEFAULT_SAMPLE_BYTES >> 1;
++        unsigned char *dst = spu->mic_buffer;
++
++        for (uint32_t i = 0; i < n; i++) {
++            int16_t sample = rd16s(table + (size_t)idx * 2);
++            uint32_t nidx = idx + 1;
++            int32_t v;
++            int32_t sel;
++
++            idx = (nidx >= half) ? 0u : nidx;
++
++            v = sample;
++            sel = ((v < 0) ? -v : v) < 0x2000 ? (v >> 2) : (v << 1);
++            if (sel > 32767) sel = 32767;
++            if (sel < -32767) sel = -32767;
++
++            au->mic_sample_index = idx;
++            wr16(dst, (int16_t)sel);
++            dst += 2;
++        }
++    } else if (spu->mixer.mic_loaded != 0) {
++        memset(spu->mic_buffer, 0, (size_t)n << 2);
++    }
++
++    if (au->mic_enabled != 0) {
++        au->accumulated -= (uint64_t)n;
++        spu->output_written = 0;
++        return;
++    }
++
++    if (au->queued >= au->buffer_count) {
++        au->accumulated -= (uint64_t)n;
++        spu->output_written = 0;
++        return;
++    }
++
++    index = au->buffer_index;
++    filled = au->buffer_fill[index];
++    memcpy(au->buffers + (size_t)index * PLATFORM_AUDIO_BUFFER_BYTES + (size_t)filled * 2,
++           ctx, (size_t)n << 1);
++    filled += PLATFORM_AUDIO_SAMPLES_PER_FRAME;
++    au->buffer_fill[index] = filled;
++
++    if (filled >= au->buffer_samples) {
++        platform_audio_enqueue(au->buffers + (size_t)index * PLATFORM_AUDIO_BUFFER_BYTES,
++                               au->buffer_samples << 1);
++        au->buffer_fill[index] = 0;
++        au->buffer_index = (index + 1u) % au->buffer_count;
++        au->queued++;
++    }
++
++    au->accumulated -= (uint64_t)n;
++    spu->output_written = 0;
++}
+diff --git a/src/platform/android/audio.h b/src/platform/posix/audio.h
+similarity index 61%
+rename from src/platform/android/audio.h
+rename to src/platform/posix/audio.h
+index f63cafb..b081143 100644
+--- a/src/platform/android/audio.h
++++ b/src/platform/posix/audio.h
+@@ -4,6 +4,9 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++struct spu;
++typedef struct spu spu_t;
++
+ #define PLATFORM_AUDIO_BUFFERS 8
+ #define PLATFORM_AUDIO_BUFFER_BYTES 0x2df0u
+ #define PLATFORM_AUDIO_MIC_BUFFERS 6
+@@ -11,22 +14,13 @@
+ #define PLATFORM_AUDIO_MIC_QUEUE_DEPTH 5u
+ #define PLATFORM_AUDIO_SAMPLES_PER_FRAME 0x5beu
+ 
++/* The mixer's buffer bookkeeping. The frontend owns the device: it receives
++ * each finished buffer through the sink hook in audio.c and decides its own
++ * pacing, so no playback object graph lives here. */
+ typedef struct platform_audio {
+     uint8_t restart_pending;
+-    uint8_t unmapped_0[7];
+     struct nds *machine;
+-    void *engine;
+-    void *engine_itf;
+-    void *output_mix;
+-    void *player;
+-    void *play_itf;
+-    void *player_queue;
+-    void *recorder;
+-    void *record_itf;
+-    void *recorder_queue;
+-    void *volume_itf;
+     uint32_t buffer_index;
+-    uint32_t unmapped_2;
+     uint64_t accumulated;
+     uint32_t queued;
+     uint32_t closed;
+@@ -36,32 +30,30 @@ typedef struct platform_audio {
+     uint8_t buffers[PLATFORM_AUDIO_BUFFERS * PLATFORM_AUDIO_BUFFER_BYTES];
+     uint8_t mic_buffers[PLATFORM_AUDIO_MIC_BUFFERS][PLATFORM_AUDIO_MIC_BUFFER_BYTES];
+     uint8_t mic_slot;
+-    uint8_t unmapped_3;
+     int16_t mix[PLATFORM_AUDIO_MIC_BUFFER_BYTES / 2];
+-    uint8_t unmapped_4[2];
+     uint32_t buffer_fill[PLATFORM_AUDIO_BUFFERS];
+     uint32_t mic_total;
+-    uint32_t unmapped_5;
+     void *mic_samples;
+     uint32_t mic_sample_index;
+     uint32_t sound_disabled;
+     uint8_t mic_started;
+-    uint8_t unmapped_6[7];
+     uint32_t mic_enabled;
+     uint16_t volume_millibel;
+-    uint8_t unmapped_7[2];
+ } platform_audio_t;
+ 
+ extern platform_audio_t platform_audio_state;
+ 
+-typedef const struct SLInterfaceID_ *SLInterfaceID;
++#define PLATFORM_AUDIO (&platform_audio_state)
+ 
+-extern const SLInterfaceID SL_IID_ANDROIDSIMPLEBUFFERQUEUE;
+-extern const SLInterfaceID SL_IID_BUFFERQUEUE;
+-extern const SLInterfaceID SL_IID_ENGINE;
+-extern const SLInterfaceID SL_IID_PLAY;
+-extern const SLInterfaceID SL_IID_RECORD;
+-extern const SLInterfaceID SL_IID_VOLUME;
++/* The frontend installs the sink before the first frame. samples is interleaved
++ * signed 16-bit stereo; the frontend converts and paces it. */
++typedef void (*platform_audio_sink_fn)(const void *samples, unsigned bytes, void *user);
++
++void platform_audio_set_sink(platform_audio_sink_fn sink, void *user);
++int platform_audio_open(unsigned rate, unsigned channels);
++void platform_audio_close(void);
++int platform_audio_enqueue(const void *samples, unsigned bytes);
++
++void platform_audio_output_feed_frame(spu_t *spu);
+ 
+-#define PLATFORM_AUDIO (&platform_audio_state)
+ #endif
+diff --git a/src/platform/android/crash.c b/src/platform/posix/crash.c
+similarity index 100%
+rename from src/platform/android/crash.c
+rename to src/platform/posix/crash.c
+diff --git a/src/platform/posix/files.c b/src/platform/posix/files.c
+new file mode 100644
+index 0000000..5bc2d59
+--- /dev/null
++++ b/src/platform/posix/files.c
+@@ -0,0 +1,125 @@
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/stat.h>
++#include <sys/types.h>
++
++#include "core/data_paths.h"
++
++static const char *root(void)
++{
++    const char *r = getenv("SEEDLESS_ROOT");
++    return (r && *r) ? r : ".";
++}
++
++static const char *save_root(void)
++{
++    const char *r = getenv("SEEDLESS_SAVE_ROOT");
++    return (r && *r) ? r : root();
++}
++
++/* The card layouts the emulator was written against are flat: the BIOS and
++ * firmware images live in one directory under their common names, saves in
++ * another. libretro hands the core a system directory and a save directory, so
++ * the core's relative names are translated here. */
++static const struct {
++    const char *internal;
++    const char *external;
++} path_aliases[] = {
++    { "system/nds_bios_arm9.bin", "bios9.bin" },
++    { "system/nds_bios_arm7.bin", "bios7.bin" },
++    { "system/nds_firmware.bin", "firmware.bin" },
++    { "system/nds_firmware_modified.bin", "nds_firmware_modified.bin" },
++    { "system/nds_bios_arm9_replacement.bin", "nds_bios_arm9_replacement.bin" },
++    { "system/nds_bios_arm7_replacement.bin", "nds_bios_arm7_replacement.bin" },
++};
++
++static void resolve(char *dest, size_t size, const char *path)
++{
++    const char *f = path ? path : "";
++    const size_t n = sizeof(DATA_SYSTEM_DIR "/") - 1;
++    if (!strncmp(f, DATA_SYSTEM_DIR "/", n)) f += n;
++    if (f[0] == '/') { snprintf(dest, size, "%s", f); return; }
++    if (!strncmp(f, DATA_USER_DIR "/", sizeof(DATA_USER_DIR)) ) {
++        snprintf(dest, size, "%s/%s", save_root(), f + sizeof(DATA_USER_DIR));
++        return;
++    }
++    for (size_t i = 0; i < sizeof(path_aliases) / sizeof(path_aliases[0]); i++) {
++        if (!strcmp(f, path_aliases[i].internal)) {
++            snprintf(dest, size, "%s/%s", root(), path_aliases[i].external);
++            return;
++        }
++    }
++    snprintf(dest, size, "%s/%s", root(), f);
++}
++
++static int open_flags_for_mode(const char *m)
++{
++    if (!m || !*m) return O_RDONLY;
++    int plus = strchr(m, '+') != NULL;
++    switch (m[0]) {
++        case 'w': return plus ? (O_RDWR | O_CREAT | O_TRUNC)  : (O_WRONLY | O_CREAT | O_TRUNC);
++        case 'a': return plus ? (O_RDWR | O_CREAT | O_APPEND) : (O_WRONLY | O_CREAT | O_APPEND);
++        case 'r':
++        default:  return plus ? O_RDWR : O_RDONLY;
++    }
++}
++
++static void create_parents(const char *path)
++{
++    char t[1024];
++    snprintf(t, sizeof t, "%s", path);
++    char *bar = strrchr(t, '/');
++    if (!bar) return;
++    *bar = 0;
++    for (char *p = t + 1; *p; p++)
++        if (*p == '/') { *p = 0; mkdir(t, 0755); *p = '/'; }
++    mkdir(t, 0755);
++}
++
++void files_descriptor_free(void **obj)
++{
++    free(obj[0]);
++    free(obj[2]);
++    free(obj);
++}
++
++void *files_jni_call_static_method_build_result(const char *arg0, const char *arg1)
++{
++    char complete[1024];
++    const char *mode = arg1 ? arg1 : "rb";
++    resolve(complete, sizeof complete, arg0);
++
++    int flags = open_flags_for_mode(mode);
++    if (flags & O_CREAT) create_parents(complete);
++
++    int fd = open(complete, flags, 0644);
++    if (fd < 0) return 0;
++
++    unsigned char *r = (unsigned char *)malloc(24);
++    if (!r) { close(fd); return 0; }
++    *(void **)(r + 0)     = strdup(complete);
++    *(uint32_t *)(r + 8)  = (uint32_t)fd;
++    *(void **)(r + 16)    = strdup(complete);
++    return r;
++}
++
++uint32_t files_jni_env_invoke_and_release(const char *arg0, const char *arg1)
++{
++    (void)arg0; (void)arg1;
++    return 0;
++}
++
++uint32_t files_jni_env_invoke_alternate(void *arg)
++{
++    (void)arg;
++    return 0;
++}
++
++void __android_log_print(int prio, const char *tag, const char *fmt, ...)
++{
++    (void)prio; (void)tag; (void)fmt;
++}
+diff --git a/src/platform/threads.c b/src/platform/threads.c
+index 646ecd1..a62fcaa 100644
+--- a/src/platform/threads.c
++++ b/src/platform/threads.c
+@@ -1,6 +1,7 @@
+ #include <string.h>
+ #include "seedlessds/platform.h"
+ #include <stdint.h>
++#include <errno.h>
+ #include "hires_runtime.h"
+ #include "blob_symbols.h"
+ #include "present_hook.h"
+@@ -8,6 +9,7 @@
+ #include <stdlib.h>
+ #include <time.h>
+ #include <pthread.h>
++#include "seedlessds/nds.h"
+ 
+ static int (*core_lock)(void *);
+ static int (*core_unlock)(void *);
+@@ -15,6 +17,336 @@ static int (*core_signal)(void *);
+ 
+ void (*recon_present_flip_hook)(const void *page, unsigned idx);
+ 
++static pthread_mutex_t output_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t output_condition;
++static pthread_once_t output_once = PTHREAD_ONCE_INIT;
++static int output_pacing;
++static uint64_t output_issued;
++static uint64_t output_completed;
++static uint64_t output_completed_ns;
++static uint64_t output_deferred_token;
++static uint64_t output_deferred_deadline_ns;
++static uint64_t output_gpu_completed_token;
++static uint64_t output_latch_token;
++static uint64_t output_latch_ns;
++static uint64_t output_observed_latch_ns;
++static struct {
++    uint64_t token;
++    uint64_t input_ns;
++    uint64_t handoff_ns;
++} output_inputs[16];
++static uint64_t output_budget_history[60];
++static uint64_t output_budget_ns;
++static uint64_t output_budget_token;
++static uint64_t output_budget_updated_ns;
++static uint64_t output_budget_rendered_ns;
++static unsigned output_budget_count;
++static unsigned output_budget_index;
++uint64_t recon_output_page_token[2];
++__thread uint64_t recon_output_render_token;
++
++#define OUTPUT_PERIOD_NS 16666667u
++
++static uint64_t output_clock_ns(void)
++{
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
++}
++
++static void output_condition_init(void)
++{
++    pthread_condattr_t attributes;
++    pthread_condattr_init(&attributes);
++#ifndef __APPLE__
++    pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
++#endif
++    pthread_cond_init(&output_condition, &attributes);
++    pthread_condattr_destroy(&attributes);
++}
++
++static void output_phase_reset(void)
++{
++    output_deferred_token = 0;
++    output_deferred_deadline_ns = 0;
++    output_gpu_completed_token = 0;
++    output_latch_token = 0;
++    output_latch_ns = 0;
++    output_observed_latch_ns = 0;
++    memset(output_inputs, 0, sizeof output_inputs);
++    output_budget_ns = 0;
++    output_budget_token = 0;
++    output_budget_updated_ns = 0;
++    output_budget_rendered_ns = 0;
++    output_budget_count = 0;
++    output_budget_index = 0;
++}
++
++void nds_set_output_pacing(nds_t *nds, int enabled)
++{
++    (void)nds;
++    pthread_once(&output_once, output_condition_init);
++    pthread_mutex_lock(&output_mutex);
++    if (output_pacing != (enabled != 0)) {
++        output_completed = output_issued;
++        output_completed_ns = 0;
++        output_phase_reset();
++        __atomic_store_n(&output_pacing, enabled != 0, __ATOMIC_RELEASE);
++        pthread_cond_broadcast(&output_condition);
++    }
++    pthread_mutex_unlock(&output_mutex);
++}
++
++void recon_output_publish_page(unsigned page)
++{
++    recon_output_page_token[page] = 0;
++    if (!__atomic_load_n(&output_pacing, __ATOMIC_ACQUIRE)) return;
++    pthread_mutex_lock(&output_mutex);
++    if (output_pacing) recon_output_page_token[page] = ++output_issued;
++    pthread_mutex_unlock(&output_mutex);
++}
++
++void recon_output_sample_input(void)
++{
++    if (!__atomic_load_n(&output_pacing, __ATOMIC_ACQUIRE)) return;
++    pthread_mutex_lock(&output_mutex);
++    if (output_pacing && output_issued != UINT64_MAX) {
++        uint64_t token = output_issued + 1u;
++        unsigned index = token % 16u;
++        output_inputs[index].token = token;
++        output_inputs[index].input_ns = output_clock_ns();
++        output_inputs[index].handoff_ns = 0;
++    }
++    pthread_mutex_unlock(&output_mutex);
++}
++
++void nds_record_output_ready(nds_t *nds, uint64_t token)
++{
++    (void)nds;
++    if (!token) return;
++    pthread_mutex_lock(&output_mutex);
++    unsigned index = token % 16u;
++    if (output_pacing && token > output_completed && token <= output_issued
++        && output_inputs[index].token == token && output_inputs[index].input_ns
++        && !output_inputs[index].handoff_ns) {
++        uint64_t now = output_clock_ns();
++        if (now >= output_inputs[index].input_ns)
++            output_inputs[index].handoff_ns = now;
++    }
++    pthread_mutex_unlock(&output_mutex);
++}
++
++static void output_budget_observe(uint64_t token, uint64_t rendered_ns, uint64_t buffer_released_ns, uint64_t now)
++{
++    unsigned index = token % 16u;
++    uint64_t input_ns = output_inputs[index].input_ns;
++    if (token <= output_budget_token || output_inputs[index].token != token
++        || !input_ns || rendered_ns <= input_ns || rendered_ns > now
++        || now - input_ns > 8u * OUTPUT_PERIOD_NS)
++        return;
++    if (now < output_budget_updated_ns || now - output_budget_updated_ns > 8u * OUTPUT_PERIOD_NS) {
++        output_budget_count = 0;
++        output_budget_index = 0;
++        output_budget_rendered_ns = 0;
++    }
++    uint64_t duration = rendered_ns - input_ns;
++    uint64_t handoff_ns = output_inputs[index].handoff_ns;
++    uint64_t overlap = 0;
++    if (token - output_budget_token == 1u && handoff_ns >= input_ns
++        && handoff_ns <= rendered_ns && output_budget_rendered_ns > handoff_ns
++        && output_budget_rendered_ns < rendered_ns)
++        overlap = output_budget_rendered_ns - handoff_ns;
++    if (handoff_ns >= input_ns && handoff_ns <= rendered_ns
++        && buffer_released_ns > handoff_ns && buffer_released_ns < rendered_ns
++        && buffer_released_ns - handoff_ns > overlap)
++        overlap = buffer_released_ns - handoff_ns;
++    duration -= overlap;
++    output_budget_history[output_budget_index] = duration;
++    output_budget_index = (output_budget_index + 1u) % 60u;
++    if (output_budget_count < 60u) output_budget_count++;
++    output_budget_ns = 0;
++    for (unsigned i = 0; i < output_budget_count; i++)
++        if (output_budget_history[i] > output_budget_ns) output_budget_ns = output_budget_history[i];
++    output_budget_token = token;
++    output_budget_updated_ns = now;
++    output_budget_rendered_ns = rendered_ns;
++}
++
++static int output_wait_until(uint64_t deadline)
++{
++#ifdef __APPLE__
++    uint64_t now = output_clock_ns();
++    if (now >= deadline) return 1;
++    uint64_t wait = deadline - now;
++    struct timespec remaining = {(time_t)(wait / 1000000000u), (long)(wait % 1000000000u)};
++    return pthread_cond_timedwait_relative_np(&output_condition, &output_mutex, &remaining);
++#else
++    struct timespec absolute = {(time_t)(deadline / 1000000000u), (long)(deadline % 1000000000u)};
++    return pthread_cond_timedwait(&output_condition, &output_mutex, &absolute);
++#endif
++}
++
++static void output_phase_observe(uint64_t token, uint64_t latch_ns)
++{
++    if (token == output_latch_token && latch_ns == output_observed_latch_ns) return;
++    if (token <= output_latch_token) {
++        output_phase_reset();
++        return;
++    }
++    output_latch_token = token;
++    output_latch_ns = latch_ns;
++    output_observed_latch_ns = latch_ns;
++}
++
++static uint64_t output_phase_deadline(uint64_t target, uint64_t now)
++{
++    if (!output_completed_ns || !output_latch_ns || target < output_latch_token
++        || target - output_latch_token > 8u)
++        return 0;
++    uint64_t span = target - output_latch_token;
++    if (span > (UINT64_MAX - output_latch_ns) / OUTPUT_PERIOD_NS) return 0;
++    uint64_t projected = output_latch_ns + span * OUTPUT_PERIOD_NS;
++    uint64_t budget = output_budget_ns && now >= output_budget_updated_ns
++        && now - output_budget_updated_ns <= 8u * OUTPUT_PERIOD_NS
++        ? output_budget_ns + OUTPUT_PERIOD_NS / 4u : OUTPUT_PERIOD_NS;
++    if (budget >= OUTPUT_PERIOD_NS) {
++        uint64_t advance = budget - OUTPUT_PERIOD_NS;
++        return projected > advance ? projected - advance : 0;
++    }
++    uint64_t delay = OUTPUT_PERIOD_NS - budget;
++    return projected <= UINT64_MAX - delay ? projected + delay : 0;
++}
++
++static uint64_t output_phase_limit(uint64_t now, uint64_t wait_ns, uint64_t desired)
++{
++    uint64_t earliest = now + wait_ns;
++    uint64_t latest = now + 2u * OUTPUT_PERIOD_NS - 1u;
++    if (desired < earliest) return earliest;
++    return desired < latest ? desired : latest;
++}
++
++int recon_wait_output_phase(uint64_t work_us, uint64_t nominal_wait_us, uint32_t nominal_debt_ticks, int allow_overlap)
++{
++    if (!__atomic_load_n(&output_pacing, __ATOMIC_ACQUIRE)
++        || nominal_wait_us > (OUTPUT_PERIOD_NS + 999u) / 1000u)
++        return 0;
++    pthread_mutex_lock(&output_mutex);
++    uint64_t target = output_issued;
++    uint64_t now = output_clock_ns();
++    if (!output_pacing || !output_completed_ns || !output_latch_ns
++        || output_completed > target || now < output_completed_ns
++        || now - output_completed_ns > 8u * OUTPUT_PERIOD_NS
++        || now < output_observed_latch_ns || now - output_observed_latch_ns > 8u * OUTPUT_PERIOD_NS
++        || now > UINT64_MAX - 2u * OUTPUT_PERIOD_NS) {
++        pthread_mutex_unlock(&output_mutex);
++        return 0;
++    }
++    uint64_t wait_ns = nominal_wait_us >= (OUTPUT_PERIOD_NS + 999u) / 1000u
++        ? OUTPUT_PERIOD_NS : nominal_wait_us * 1000u;
++    uint64_t desired = output_phase_deadline(target, now);
++    if (!desired) {
++        pthread_mutex_unlock(&output_mutex);
++        return 0;
++    }
++    uint64_t limit = work_us >= (OUTPUT_PERIOD_NS + 999u) / 1000u
++        ? now + wait_ns : output_phase_limit(now, wait_ns, desired);
++    uint64_t pending_limit = now + 2u * OUTPUT_PERIOD_NS - 1u;
++    if (allow_overlap && nominal_debt_ticks && target && output_completed == target - 1u) {
++        output_deferred_token = target;
++        output_deferred_deadline_ns = pending_limit;
++        pthread_mutex_unlock(&output_mutex);
++        return 0;
++    }
++    int waited = 0;
++    while (output_pacing && output_completed_ns && output_latch_ns
++           && output_completed <= target) {
++        unsigned index = target % 16u;
++        uint64_t input_ns = output_inputs[index].input_ns;
++        if (output_inputs[index].token == target && input_ns && input_ns <= now
++            && now - input_ns <= 8u * OUTPUT_PERIOD_NS) {
++            uint64_t correction_limit = OUTPUT_PERIOD_NS / 60u;
++            if (output_gpu_completed_token && output_gpu_completed_token < target
++                && target - output_gpu_completed_token == 1u)
++                correction_limit = OUTPUT_PERIOD_NS / 4u;
++            uint64_t correction_ns = (uint64_t)nominal_debt_ticks * 1000u / 3u;
++            if (correction_ns > correction_limit) correction_ns = correction_limit;
++            uint64_t recovery_limit = input_ns + OUTPUT_PERIOD_NS - correction_ns;
++            if (recovery_limit < now + wait_ns) recovery_limit = now + wait_ns;
++            if (recovery_limit < limit) limit = recovery_limit;
++        }
++        uint64_t deadline = output_completed < target ? pending_limit : limit;
++        if (output_clock_ns() >= deadline) break;
++        waited = 1;
++        if (output_wait_until(deadline) != 0) break;
++    }
++    pthread_mutex_unlock(&output_mutex);
++    return waited;
++}
++
++void nds_complete_output_frame(nds_t *nds, uint64_t token, int consumed,
++                               uint64_t observed_token, uint64_t phase_ns, uint64_t rendered_token,
++                               uint64_t rendered_ns, uint64_t interval_ns, uint64_t buffer_released_ns,
++                               uint64_t completed_gpu_token)
++{
++    (void)nds;
++    if (!token) return;
++    pthread_mutex_lock(&output_mutex);
++    if (token > output_completed && token <= output_issued) {
++        output_completed = token;
++        output_gpu_completed_token = consumed && completed_gpu_token && completed_gpu_token < token
++            && token - completed_gpu_token == 1u ? completed_gpu_token : 0;
++        output_completed_ns = consumed ? output_clock_ns() : 0;
++        unsigned index = token % 16u;
++        if (consumed && output_inputs[index].token == token && !output_inputs[index].handoff_ns)
++            output_inputs[index].handoff_ns = output_completed_ns;
++        if (consumed && observed_token && observed_token <= token && token - observed_token <= 8u
++            && interval_ns && interval_ns <= UINT64_MAX / 8u && phase_ns
++            && phase_ns <= output_completed_ns && output_completed_ns - phase_ns <= 8u * interval_ns) {
++            output_phase_observe(observed_token, phase_ns);
++            if (output_latch_token == observed_token && rendered_token
++                && rendered_token <= token && token - rendered_token <= 8u)
++                output_budget_observe(rendered_token, rendered_ns, buffer_released_ns, output_completed_ns);
++        } else output_phase_reset();
++        pthread_cond_broadcast(&output_condition);
++    }
++    pthread_mutex_unlock(&output_mutex);
++}
++
++void nds_complete_output_gpu(nds_t *nds, uint64_t token, uint64_t completed_gpu_token)
++{
++    (void)nds;
++    if (!token || !completed_gpu_token || completed_gpu_token >= token
++        || token - completed_gpu_token != 1u) return;
++    pthread_mutex_lock(&output_mutex);
++    if (output_pacing && output_completed == token && output_completed_ns && output_latch_ns
++        && output_gpu_completed_token != completed_gpu_token) {
++        output_gpu_completed_token = completed_gpu_token;
++        pthread_cond_broadcast(&output_condition);
++    }
++    pthread_mutex_unlock(&output_mutex);
++}
++
++uint64_t nds_fx_frame_token(nds_t *nds)
++{
++    (void)nds;
++    return recon_output_render_token;
++}
++
++#undef OUTPUT_PERIOD_NS
++
++static void output_wait_previous(void)
++{
++    if (!__atomic_load_n(&output_pacing, __ATOMIC_ACQUIRE)) return;
++    pthread_mutex_lock(&output_mutex);
++    while (output_pacing && output_deferred_token && output_completed < output_deferred_token
++           && output_clock_ns() < output_deferred_deadline_ns) {
++        if (output_wait_until(output_deferred_deadline_ns) != 0) break;
++    }
++    output_deferred_token = 0;
++    output_deferred_deadline_ns = 0;
++    pthread_mutex_unlock(&output_mutex);
++}
++
+ int platform_doublebuffer_flip_signal(void) {
+     if (!core_lock) {
+         core_lock   = nds_platform_default()->threads.mutex_lock;
+@@ -25,9 +357,11 @@ int platform_doublebuffer_flip_signal(void) {
+     void *mutex = g->mutex;
+     void *cond  = g->cond;
+ 
++    output_wait_previous();
+     core_lock(mutex);
+     g->page_parity = (~g->page_parity) & 1;
+     recon_page_scale_tag[(~g->page_parity) & 1u] = recon_scale_out;
++    recon_output_publish_page((~g->page_parity) & 1u);
+     if (recon_present_flip_hook) {
+         uint32_t idx = g->page_parity;
+         recon_present_flip_hook(g->page[idx], idx);
+@@ -38,6 +372,41 @@ int platform_doublebuffer_flip_signal(void) {
+     return core_unlock(mutex);
+ }
+ 
++static int screen_redraw_pending;
++
++void nds_request_screen_redraw(nds_t *nds)
++{
++    (void)nds;
++    video_out_gl_t *g = VIDEO_OUT_GL;
++    const nds_platform_t *platform = nds_platform_default();
++    platform->threads.mutex_lock(g->mutex);
++    if (recon_present_mode & RECON_PRESENT_PREDICATE) {
++        screen_redraw_pending = 1;
++        platform->threads.cond_signal(g->cond);
++    }
++    platform->threads.mutex_unlock(g->mutex);
++}
++
++int nds_wait_screen_update(nds_t *nds)
++{
++    (void)nds;
++    video_out_gl_t *g = VIDEO_OUT_GL;
++    const nds_platform_t *platform = nds_platform_default();
++    platform->threads.mutex_lock(g->mutex);
++    if (!(recon_present_mode & RECON_PRESENT_PREDICATE)) {
++        screen_redraw_pending = 0;
++        platform->threads.mutex_unlock(g->mutex);
++        return -1;
++    }
++    while (recon_present_seen == recon_present_flips && !screen_redraw_pending)
++        platform->threads.cond_wait(g->cond, g->mutex);
++    int frame_ready = recon_present_seen != recon_present_flips;
++    if (frame_ready) recon_present_seen = recon_present_flips;
++    screen_redraw_pending = 0;
++    platform->threads.mutex_unlock(g->mutex);
++    return frame_ready;
++}
++
+ int platform_doublebuffer_wait(void) {
+ 
+     void *m = VIDEO_OUT_GL->mutex;
+@@ -89,6 +458,16 @@ int recon_pthread_create_1(void *thread, const void *attr, void *(*routine)(void
+ int recon_pthread_create_1(void *thread, const void *attr, void *(*routine)(void *), void *arg)
+ {
+     struct thread_start *a = (struct thread_start *)malloc(sizeof *a);
++    pthread_attr_t big;
++
++    /* The emulator's workers recurse deeply; musl's default 128 KiB stack is
++     * not enough and a stack overflow takes the whole process with it. */
++    if (attr == NULL) {
++        pthread_attr_init(&big);
++        pthread_attr_setstacksize(&big, 4u * 1024u * 1024u);
++        attr = &big;
++    }
++
+     if (!a) return pthread_create((pthread_t *)thread, (const pthread_attr_t *)attr, routine, arg);
+     a->routine = routine; a->arg = arg;
+     {
+diff --git a/src/platform/time.c b/src/platform/time.c
+index a7fb81b..c611d4c 100644
+--- a/src/platform/time.c
++++ b/src/platform/time.c
+@@ -1,9 +1,16 @@
+ #include <stdint.h>
+ #include <stddef.h>
++#include <time.h>
+ #include "hires_runtime.h"
+ #include "blob_symbols.h"
+ #include "seedlessds/platform.h"
+ 
++uint64_t time_monotonic_microseconds(void) {
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
++}
++
+ void time_now_microseconds(uint64_t *dest) {
+ 
+     const nds_platform_t *p = nds_platform_default();

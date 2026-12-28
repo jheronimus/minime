@@ -1,0 +1,1880 @@
+diff --git a/src/blob_symbols.h b/src/blob_symbols.h
+index a79019b..0eb2a43 100644
+--- a/src/blob_symbols.h
++++ b/src/blob_symbols.h
+@@ -108,7 +108,6 @@ extern void sym_libc_read(void) __asm__("read");
+ extern void sym_libc_realloc(void) __asm__("realloc");
+ extern void sym_libc_remove(void) __asm__("remove");
+ extern void sym_libc_setpriority(void) __asm__("setpriority");
+-extern void sym_libc_slCreateEngine(void) __asm__("slCreateEngine");
+ extern void sym_libc_sscanf(void) __asm__("sscanf");
+ extern void sym_libc_stat(void) __asm__("stat");
+ extern void sym_libc_strcasecmp(void) __asm__("strcasecmp");
+diff --git a/src/cart/backup.c b/src/cart/backup.c
+index ff16f21..9c26ed5 100644
+--- a/src/cart/backup.c
++++ b/src/cart/backup.c
+@@ -12,7 +12,9 @@ void cart_backup_init_paths(cart_t *cart, unsigned char *ctx) {
+ 
+     cart->use_user_database = 0;
+     str_vsprintf_caller_limit_3(buf, 1056, "%s%cgame_database.xml", dir, '/');
+-    db_load_cartridge_database(&cart->database[0], buf);
++    if (db_load_cartridge_database(&cart->database[0], buf) < 0)
++        db_load_cartridge_database(&cart->database[0],
++            "/usr/share/seedlessds/game_database.xml");
+     str_vsprintf_caller_limit_3(buf, 1056, "%s%cgame_database_user.xml", dir, '/');
+     int32_t rc = db_load_cartridge_database(&cart->database[1], buf);
+     if (rc >= 0)
+diff --git a/src/cart/cart.c b/src/cart/cart.c
+index 778c4f1..222deb1 100644
+--- a/src/cart/cart.c
++++ b/src/cart/cart.c
+@@ -445,21 +445,13 @@ uint64_t cart_boot_from_header(cart_t *ctx) {
+         ((nds_t *)mod)->arm9.pc = a9_ent;
+         ((nds_t *)mod)->arm7.pc = a7_ent;
+         ctx->secure_area_pending = 0;
+-        if (a9_off == 0x4000u && (a9_ram & 0xff000000u) == 0x2000000u) {
+-            const uint8_t *q = ram + (a9_ram & 0x3fffffu);
+-            if (rd32(q) != EMPTY || rd32(q + 4) != EMPTY) {
+-                uint32_t b = ctx->game_code;
+-                uint32_t p = rd32(ctx->secure_area);
+-                uint32_t s = rd32(ctx->secure_area + 4);
+-                int exc =
+-                    (b == 0x45355659u && p == 0x0014a191au && s == 0xa5c470b9u) ||
+-                    (b == 0x50355659u && p == 0xd0d48b67u  && s == 0x39392f23u) ||
+-                    (b == 0x4a355659u && p == 0x7829bc8du  && s == 0x9968ef44u);
+-                if (!exc) {
+-                    if (((nds_t *)mod)->bus.bios_flags & 1) ctx->secure_area_pending = 1;
+-                    else cart_key1_decrypt_secure_area(ctx, 0, 0, ((nds_t *)mod)->bus.bios7 + 0x30);
+-                }
+-            }
++        if (a9_off == 0x4000u && a9_ram == 0x2000000u) {
++            /* Direct boot runs the game's own entry point, but the game still
++             * calls into the secure area, so decrypt it like the BIOS does. */
++            memcpy(ctx->secure_area, ram, CART_SECURE_AREA_SIZE);
++            if (cart_key1_decrypt_secure_area(ctx, ctx->secure_area, 0,
++                                              ((nds_t *)mod)->bus.bios7 + 0x30) == 0)
++                memcpy(ram, ctx->secure_area, CART_SECURE_AREA_SIZE);
+         }
+     }
+ 
+diff --git a/src/core/nds.c b/src/core/nds.c
+index c8b5390..c1c1f61 100644
+--- a/src/core/nds.c
++++ b/src/core/nds.c
+@@ -16,7 +16,7 @@ nds_t nds_machine __attribute__((aligned(0x4000)));
+ #define CPU(p) ((arm_t *)(p))
+ #include <string.h>
+ #include <stdarg.h>
+-#include "platform/android/audio.h"
++#include "platform/posix/audio.h"
+ #include "frontend/archive/progress.h"
+ #include "core_internals.h"
+ #include "mem_access.h"
+@@ -125,11 +125,9 @@ void nds_machine_init(unsigned char *obj) {
+ }
+ 
+ void nds_machine_reset(unsigned char *machine) {
+-
+     int (*format)(char *, long, const char *, ...) = str_vsprintf_limit_1024;
+     int (*note)(void *, const char *, uint32_t) = mirror_query_unsupported;
+     void (*descriptors)(unsigned char *) = arm_reset;
+-    void (*clock)(uint64_t *)    = time_now_microseconds;
+     void *(*reserve)(void *, uint32_t) = jit_cache_lookup_or_compile;
+ 
+     nds_runtime_t *a = &((nds_t *)machine)->runtime;
+@@ -172,6 +170,7 @@ void nds_machine_reset(unsigned char *machine) {
+     ((nds_t *)machine)->sched.frame = 0;
+     ((nds_t *)machine)->sched.cycles = 0;
+     ((nds_t *)machine)->sched.scanline = SCHED_SCANLINE_RESET;
++    ((nds_t *)machine)->sched.vcount_pending = 0;
+     ((nds_t *)machine)->sched.slice_cycles = 0;
+ 
+     platform_doublebuffer_flip_signal();
+@@ -180,7 +179,6 @@ void nds_machine_reset(unsigned char *machine) {
+     sched_scanline_event(machine, NULL);
+     audio_out_unmute_and_resume(f);
+     cart_boot_from_header(e);
+-
+     gamedb_apply_fixes(machine);
+ 
+     uint8_t *rest;
+@@ -203,35 +201,19 @@ void nds_machine_reset(unsigned char *machine) {
+     }
+     arm7->jit_block = rest;
+ 
+-    gpu2d_worker_hook_noop();
+-
+-    uint64_t now;
+-    clock(&now);
+-    a->pacer_flag = 0;
+-    *(uint32_t *)&a->skip_frame = 0;
+-    a->pacer_base = now + now * 2;
+-    a->pacer_accumulated = 0;
++    pacer_init(machine);
+ }
+ 
+ long nds_subsystem_notify_shutdown_pair(unsigned char *obj) {
+-    void *a = PLATFORM_AUDIO->record_itf;
+-    if (a == 0)
++    if (PLATFORM_AUDIO->mic_started == 0)
+         return (long)(intptr_t)obj;
+ 
+     obj[0x40023] = 0;
+     obj[0x40025] = 0;
+ 
+-    void **vt_a = *(void ***)a;
+-    long (*m0)(void *, long) = (long (*)(void *, long))vt_a[0];
+-    m0(a, 1);
+-
+-    void *b = PLATFORM_AUDIO->recorder_queue;
+-    void **vt_b = *(void ***)b;
+-    long (*m1)(void *) = (long (*)(void *))vt_b[1];
+-    long r = m1(b);
+-
+     PLATFORM_AUDIO->mic_started = 0;
+-    return r;
++    PLATFORM_AUDIO->mic_total = 0;
++    return 0;
+ }
+ 
+ void nds_subsystem_hook_noop(void) {
+@@ -254,69 +236,19 @@ typedef void *(*fn_memset)(void *, int, size_t);
+ 
+ void nds_subsystem_shutdown_release_objects(void)
+ {
+-
+     if (PLATFORM_AUDIO->active == 0)
+         return;
+ 
+-    void *obj_b = PLATFORM_AUDIO->play_itf;
+     PLATFORM_AUDIO->active = 0;
+-    void *vt_b  = rd_ptr(obj_b);
+-    ((fn_this_i)vt_slot(vt_b, 0))(obj_b, 1);
+-
+-    void *obj_a = PLATFORM_AUDIO->player_queue;
+-    void *vt_a  = rd_ptr(obj_a);
+-    ((fn_this)vt_slot(vt_a, 1))(obj_a);
++    PLATFORM_AUDIO->closed = 1;
++    PLATFORM_AUDIO->queued = 0;
++    PLATFORM_AUDIO->buffer_index = 0;
++    PLATFORM_AUDIO->accumulated = 0;
++    PLATFORM_AUDIO->mic_started = 0;
++    PLATFORM_AUDIO->mic_total = 0;
+ 
+     ((fn_memset)sym_libc_memset)(PLATFORM_AUDIO->buffers, 0,
+                                        sizeof PLATFORM_AUDIO->buffers);
+-
+-    void *obj_e = PLATFORM_AUDIO->player;
+-    if (obj_e != NULL) {
+-        void *vt_e = rd_ptr(obj_e);
+-        ((fn_this)vt_slot(vt_e, 6))(obj_e);
+-        PLATFORM_AUDIO->volume_itf = 0;
+-        PLATFORM_AUDIO->play_itf = 0;
+-        PLATFORM_AUDIO->player_queue = 0;
+-        PLATFORM_AUDIO->player = 0;
+-    }
+-
+-    void *obj_f = PLATFORM_AUDIO->recorder;
+-    if (obj_f != NULL) {
+-        void *obj_g = PLATFORM_AUDIO->record_itf;
+-        if (obj_g != NULL) {
+-
+-            void *vt_g = rd_ptr(obj_g);
+-            ((fn_this_i)vt_slot(vt_g, 0))(obj_g, 1);
+-
+-            void *obj_h = PLATFORM_AUDIO->recorder_queue;
+-            void *vt_h  = rd_ptr(obj_h);
+-            ((fn_this)vt_slot(vt_h, 1))(obj_h);
+-        }
+-
+-        void *obj_f2 = PLATFORM_AUDIO->recorder;
+-        void *vt_f   = rd_ptr(obj_f2);
+-        ((fn_this)vt_slot(vt_f, 6))(obj_f2);
+-
+-        PLATFORM_AUDIO->recorder = 0;
+-        PLATFORM_AUDIO->record_itf = 0;
+-        PLATFORM_AUDIO->recorder_queue = 0;
+-    }
+-
+-    void *obj_i = PLATFORM_AUDIO->output_mix;
+-    if (obj_i != NULL) {
+-        void *vt_i = rd_ptr(obj_i);
+-        ((fn_this)vt_slot(vt_i, 6))(obj_i);
+-        PLATFORM_AUDIO->output_mix = 0;
+-    }
+-
+-    void *obj_j = PLATFORM_AUDIO->engine;
+-    if (obj_j == NULL)
+-        return;
+-
+-    void *vt_j = rd_ptr(obj_j);
+-    ((fn_this)vt_slot(vt_j, 6))(obj_j);
+-    PLATFORM_AUDIO->engine = 0;
+-    PLATFORM_AUDIO->engine_itf = 0;
+ }
+ 
+ uint64_t nds_subsystem_hook_noop_1(uint64_t x0)
+@@ -344,69 +276,28 @@ void audio_out_unmute_and_resume(spu_t *spu) {
+     audio_out_restart_playback();
+ }
+ 
+-static void *slot0(void *obj) {
+-    void **table = *(void ***)obj;
+-    return table[0];
+-}
+-
+ void audio_out_restart_playback(void) {
+     platform_audio_t *G = PLATFORM_AUDIO;
+ 
+     if (G->active == 0)
+         return;
+ 
+-
+     G->buffer_index = 0;
+     G->accumulated = 0;
+     G->queued = 0;
+     G->mic_total = 0;
+     G->mic_slot = 0;
+-    {
+-        void *obj = G->play_itf;
+-        long (*m)(void *, long) = (long (*)(void *, long))slot0(obj);
+-        m(obj, 3);
+-    }
+ 
+     if (G->buffer_count != 0) {
+-        unsigned char *elem = G->buffers;
+-        for (uint64_t i = 0;; i++) {
+-            G->buffer_fill[i] = 0;
+-            void *obj = G->player_queue;
+-            uint32_t count = G->buffer_samples;
+-            long (*m)(void *, void *, uint32_t) =
+-                (long (*)(void *, void *, uint32_t))slot0(obj);
+-            m(obj, elem, count << 1);
+-
+-            uint32_t n = G->buffer_count;
+-            elem += PLATFORM_AUDIO_BUFFER_BYTES;
+-            if (i + 1 >= (uint64_t)n) break;
+-        }
+-    }
+-
+-    if (G->mic_started != 0 && G->record_itf != 0) {
+-        void *dst = G->recorder_queue;
+-        long (*m)(void *, void *, uint32_t) =
+-            (long (*)(void *, void *, uint32_t))slot0(dst);
+-        m(dst, G->mic_buffers[0], PLATFORM_AUDIO_MIC_BUFFER_BYTES);
++        uint64_t i;
+ 
+-        dst = G->recorder_queue;
+-        m = (long (*)(void *, void *, uint32_t))slot0(dst);
+-        m(dst, G->mic_buffers[1], PLATFORM_AUDIO_MIC_BUFFER_BYTES);
+-
+-        G->mic_total = 2;
+-        void *obj = G->record_itf;
+-        long (*m2)(void *, long) = (long (*)(void *, long))slot0(obj);
+-        m2(obj, 3);
++        for (i = 0; i < G->buffer_count; i++)
++            G->buffer_fill[i] = 0;
+     }
+ 
+-    {
+-        void *obj = G->volume_itf;
+-        uint32_t v = G->volume_millibel;
+-        long (*m)(void *, uint32_t) = (long (*)(void *, uint32_t))slot0(obj);
+-        m(obj, v);
+-    }
+     G->closed = 0;
+ }
++
+ static void *(*core_memset)(void *, int, size_t);
+ static int   (*core_mprotect_13)(void *, size_t, int);
+ 
+diff --git a/src/core/nds_api.c b/src/core/nds_api.c
+index 6757498..3e0b44a 100644
+--- a/src/core/nds_api.c
++++ b/src/core/nds_api.c
+@@ -58,10 +58,10 @@ void nds_pause(nds_t *nds, int paused)
+ 
+     (void)nds;
+ 
+-    if (g->pause_request == want)
++    if (__atomic_load_n(&g->pause_request, __ATOMIC_ACQUIRE) == want)
+         return;
+ 
+-    g->pause_request = want;
++    __atomic_store_n(&g->pause_request, want, __ATOMIC_RELEASE);
+ 
+     if ((int32_t)(uint32_t)g->config_bits < 0) {
+         if (want == 0)
+@@ -69,6 +69,7 @@ void nds_pause(nds_t *nds, int paused)
+         else
+             audio_out_flush_queues();
+     }
++    if (want == 0) input_pause_notify();
+ }
+ 
+ void nds_quit(nds_t *nds)
+@@ -79,8 +80,9 @@ void nds_quit(nds_t *nds)
+ 
+     audio_out_flush_queues();
+     g->lid_closed = 0;
+-    g->quit_request = 1;
+-    g->pause_request = 0;
++    __atomic_store_n(&g->quit_request, 1, __ATOMIC_RELEASE);
++    __atomic_store_n(&g->pause_request, 0, __ATOMIC_RELEASE);
++    input_pause_notify();
+ }
+ 
+ #define CONFIG_BUTTON_PROFILE_SHIFT 32
+@@ -239,11 +241,13 @@ void nds_input_set(nds_t *nds, const nds_input_t *input)
+ {
+     (void)nds;
+     frontend_t *g = FRONTEND;
++    input_state_lock();
+     g->buttons = input->keys;
+     g->buttons_mask = input->keys_mask;
+     g->touch_down = (uint8_t)(input->touch_down != 0);
+     g->touch_x = (uint32_t)input->touch_x;
+     g->touch_y = (uint32_t)input->touch_y;
++    input_state_unlock();
+ }
+ 
+ void nds_accel(nds_t *nds, float x, float y, float z)
+diff --git a/src/core/nds_api_fx.c b/src/core/nds_api_fx.c
+index a4b4d38..ae74489 100644
+--- a/src/core/nds_api_fx.c
++++ b/src/core/nds_api_fx.c
+@@ -6,6 +6,7 @@
+ #include "core/nds_state.h"
+ #include "frontend/frontend.h"
+ #include "core_internals.h"
++#include "present_hook.h"
+ 
+ #define MAIN_RAM_BASE 0x02000000u
+ #define MAIN_RAM_MASK 0x003fffffu
+@@ -33,6 +34,7 @@ void nds_fx_setup(nds_t *nds, int source_width, int source_height, int x, int y,
+ void nds_fx_render(nds_t *nds, const nds_fx_frame_t *frame)
+ {
+     (void)nds;
++    recon_output_render_token = 0;
+     video_out_gl_render_frame(frame->texture_top,
+                                                      frame->texture_bottom,
+                                                      frame->vertex_top,
+diff --git a/src/core/nds_api_rom.c b/src/core/nds_api_rom.c
+index 04ef10a..0af0373 100644
+--- a/src/core/nds_api_rom.c
++++ b/src/core/nds_api_rom.c
+@@ -78,9 +78,11 @@ static void frontend_prepare(frontend_t *g, const nds_rom_open_t *open)
+     g->frame_counter = 0;
+     g->config_bits = open->config_bits;
+     g->lid_closed = 0;
+-    g->quit_request = 0;
+-    g->pause_request = 0;
++    __atomic_store_n(&g->quit_request, 0, __ATOMIC_RELEASE);
++    __atomic_store_n(&g->pause_request, 0, __ATOMIC_RELEASE);
++    input_state_lock();
+     g->buttons = 0;
++    input_state_unlock();
+     g->state_slot = 0;
+     g->state_saving = 0;
+     g->state_load_request = 0;
+@@ -191,8 +193,10 @@ int nds_insert_gba(nds_t *nds, const char *path, int state_slot, int in_cache_di
+     g->frame_state = FRAME_STATE_LOADING;
+     g->run_limit_us = run_limit_us;
+     g->lid_closed = 0;
+-    g->quit_request = 0;
++    __atomic_store_n(&g->quit_request, 0, __ATOMIC_RELEASE);
++    input_state_lock();
+     g->buttons = 0;
++    input_state_unlock();
+     g->state_slot = 0;
+     g->state_saving = 0;
+     g->state_load_request = 0;
+diff --git a/src/core/nds_api_video.c b/src/core/nds_api_video.c
+index c214a44..a5e4ca2 100644
+--- a/src/core/nds_api_video.c
++++ b/src/core/nds_api_video.c
+@@ -7,6 +7,7 @@
+ #include "core/nds_state.h"
+ #include "frontend/frontend.h"
+ #include "core_internals.h"
++#include "gpu/output_color.h"
+ #include "mem_access.h"
+ 
+ #define SCREEN_WIDTH 256
+@@ -28,6 +29,10 @@
+ 
+ static uint32_t from_rgb565(uint32_t s)
+ {
++    if (output_uses_color_curve()) {
++        uint32_t rgb = output_curve_rgb888((uint16_t)s);
++        return ((rgb & 255u) << 16) | (rgb & 0xff00u) | (rgb >> 16) | PIXEL_OPAQUE;
++    }
+     return ((s & 0x1fu) << 3) | ((s & 0x7e0u) << 5) | ((s & 0xf800u) << 8) | PIXEL_OPAQUE;
+ }
+ 
+diff --git a/src/core/nds_start.h b/src/core/nds_start.h
+index d49e42e..f59d7fd 100644
+--- a/src/core/nds_start.h
++++ b/src/core/nds_start.h
+@@ -1,7 +1,7 @@
+ #ifndef SEEDLESSDS_CORE_NDS_START_H
+ #define SEEDLESSDS_CORE_NDS_START_H
+ 
+-#include <stdint.h>
++#include "seedlessds/nds.h"
+ 
+ typedef struct nds_start_params {
+     const char *cache_dir;
+diff --git a/src/core/pacer.c b/src/core/pacer.c
+index 6d438bb..36e83f4 100644
+--- a/src/core/pacer.c
++++ b/src/core/pacer.c
+@@ -7,6 +7,76 @@
+ #include "seedlessds/platform.h"
+ #include "core_internals.h"
+ #include "mem_access.h"
++#include "frontend/frontend.h"
++#include "seedlessds/nds.h"
++#include "seedlessds/control.h"
++
++static uint64_t raster_budget;
++
++uint64_t raster_frame_budget(void)
++{
++    return __atomic_load_n(&raster_budget, __ATOMIC_RELAXED);
++}
++
++static int early_input_pacing;
++static uint64_t early_wait_ticks;
++static uint64_t early_wait_base;
++static uint64_t early_wait_accumulated;
++static uint64_t input_work_last;
++static uint64_t input_work_base;
++
++#define DEFAULT_STEP 50000u
++#define FRAME_CYCLES (263u * 4260u)
++
++static struct {
++    const nds_t *owner;
++    uint64_t frame;
++    uint64_t cycles;
++    uint32_t step;
++    uint32_t remainder;
++} frame_budget;
++
++static uint32_t pacing_step(const nds_t *nds, int complete_frame, int external_pacing)
++{
++    uint32_t speed = nds->config.fast_forward_speed;
++    if (speed || nds->config.fast_forward || nds->benchmark.enabled || external_pacing) {
++        frame_budget.owner = NULL;
++        return speed ? speed : DEFAULT_STEP;
++    }
++
++    const sched_t *sched = &nds->sched;
++    uint64_t cycles = sched->cycles - frame_budget.cycles;
++    int continuous = frame_budget.owner == nds && sched->cycles >= frame_budget.cycles
++        && sched->frame - frame_budget.frame == (unsigned)complete_frame;
++    if (complete_frame && (cycles < (FRAME_CYCLES + DEFAULT_STEP - 1) / DEFAULT_STEP
++        || cycles > (uint64_t)INT32_MAX * FRAME_CYCLES / DEFAULT_STEP))
++        continuous = 0;
++    uint32_t step = continuous ? frame_budget.step : DEFAULT_STEP;
++    if (complete_frame) {
++        uint64_t scaled = continuous ? cycles * DEFAULT_STEP + frame_budget.remainder
++                                     : (uint64_t)DEFAULT_STEP * FRAME_CYCLES;
++        frame_budget.owner = nds;
++        frame_budget.frame = sched->frame;
++        frame_budget.cycles = sched->cycles;
++        frame_budget.step = (uint32_t)(scaled / FRAME_CYCLES);
++        frame_budget.remainder = (uint32_t)(scaled % FRAME_CYCLES);
++    }
++    return step;
++}
++
++static void input_work_reset(void)
++{
++    input_work_last = 0;
++}
++
++
++void nds_set_early_input_pacing(nds_t *nds, int enabled)
++{
++    (void)nds;
++    early_input_pacing = enabled != 0;
++    early_wait_ticks = 0;
++    input_work_reset();
++}
+ 
+ 
+ 
+@@ -26,11 +96,78 @@ void pacer_init(unsigned char *ctx)
+ 
+     g->pacer_base = now * 3u;
+     g->pacer_accumulated = 0;
++    frame_budget.owner = NULL;
++    __atomic_store_n(&raster_budget, 0u, __ATOMIC_RELAXED);
++    early_wait_ticks = 0;
++    input_work_reset();
+ }
+ 
+-#define DEFAULT_STEP  50000
+ #define LATE_THRESHOLD  (-50001)
+ 
++static void pacer_sleep(uint64_t remaining)
++{
++    nds_platform_default()->threads.sleep_us(remaining);
++}
++
++void pacer_wait_before_input(uint8_t *ctx)
++{
++    if (!early_input_pacing) return;
++    early_wait_ticks = 0;
++    nds_t *nds = (nds_t *)ctx;
++    nds_runtime_t *g = &nds->runtime;
++    if (nds->config.fast_forward || nds->config.fast_forward_speed
++        || nds->benchmark.enabled || g->pacer_flag
++        || __atomic_load_n(&FRONTEND->pause_request, __ATOMIC_ACQUIRE)
++        || __atomic_load_n(&FRONTEND->quit_request, __ATOMIC_ACQUIRE)
++        || nds_control_pause_requested() || nds_control_requires_fixed_pacing()) {
++        input_work_reset();
++        return;
++    }
++
++    uint64_t clock;
++    time_now_microseconds(&clock);
++    if (clock > UINT64_MAX / 3u || clock * 3u < g->pacer_base) {
++        input_work_reset();
++        return;
++    }
++    if (input_work_last && (clock < input_work_last || input_work_base != g->pacer_base))
++        input_work_reset();
++    uint64_t frame_work = input_work_last ? clock - input_work_last
++        : (DEFAULT_STEP + 2u) / 3u;
++    uint64_t ref = clock * 3u - g->pacer_base;
++    uint32_t step = pacing_step(nds, 0, 0);
++    uint32_t deadline = (uint32_t)g->pacer_accumulated + step;
++    early_wait_base = g->pacer_base;
++    early_wait_accumulated = g->pacer_accumulated;
++    uint32_t remaining = deadline - (uint32_t)ref;
++    uint64_t nominal_wait = remaining <= step ? remaining / 3u : 0;
++    if (nominal_wait > DEFAULT_STEP / 3u) nominal_wait = DEFAULT_STEP / 3u;
++    uint32_t nominal_debt = remaining & 0x80000000u ? 0u - remaining : 0u;
++    int waited = recon_wait_output_phase(frame_work, nominal_wait, nominal_debt, 0);
++    if (waited) {
++        uint64_t after;
++        time_now_microseconds(&after);
++        if (after < clock || after > UINT64_MAX / 3u) {
++            input_work_reset();
++            return;
++        }
++        ref = after * 3u - g->pacer_base;
++    }
++    remaining = deadline - (uint32_t)ref;
++    if (remaining && remaining <= step) {
++        pacer_sleep(remaining / 3u);
++        waited = 1;
++    }
++    uint64_t after;
++    time_now_microseconds(&after);
++    if (after >= clock && after - clock <= UINT64_MAX / 3u) {
++        if (waited) early_wait_ticks = (after - clock) * 3u;
++        input_work_last = after;
++        input_work_base = g->pacer_base;
++        recon_output_sample_input();
++    } else input_work_reset();
++}
++
+ 
+ 
+ extern void time_now_microseconds(uint64_t *dest);
+@@ -40,7 +177,7 @@ void pacer_run(uint8_t *ctx) {
+     nds_config_t *p = &((nds_t *)ctx)->config;
+     nds_runtime_t *g = &((nds_t *)ctx)->runtime;
+ 
+-    uint32_t step = p->fast_forward_speed;
++    uint32_t step = pacing_step((nds_t *)ctx, 1, nds_control_requires_fixed_pacing());
+ 
+     uint32_t state  = nds_frame_limiter_measure_returns_zero();
+     uint32_t mode = p->frameskip_type;
+@@ -50,9 +187,19 @@ void pacer_run(uint8_t *ctx) {
+ 
+     time_now_microseconds(&clock);
+     uint64_t ref = clock * 3u - g->pacer_base;
++    uint64_t prepaid = g->pacer_base == early_wait_base
++        && g->pacer_accumulated == early_wait_accumulated
++        && ref >= early_wait_ticks ? early_wait_ticks : 0;
++    early_wait_ticks = 0;
++    ref -= prepaid;
+ 
+-    if (step == 0) step = DEFAULT_STEP;
+     uint64_t acc = g->pacer_accumulated + step;
++    uint32_t budget_us = 0;
++    if (!p->fast_forward && !((nds_t *)ctx)->benchmark.enabled
++        && (int32_t)((uint32_t)acc - (uint32_t)ref) >= -(int32_t)step)
++        budget_us = step / 4u;
++    uint64_t frame = ((nds_t *)ctx)->sched.frame;
++    __atomic_store_n(&raster_budget, (frame << 32) | budget_us, __ATOMIC_RELAXED);
+     g->pacer_accumulated = acc;
+ 
+     uint32_t w20 = 0, w21 = 0, w8;
+@@ -98,7 +245,8 @@ L8f8:
+ 
+ L928:
+     if (w20 == 0) {
+-        nds_platform_default()->threads.sleep_us(w21 / 3u);
++        if (w21 > prepaid)
++            pacer_sleep((w21 - prepaid) / 3u);
+         if (mode != 2) goto L8dc;
+         goto L998;
+     }
+diff --git a/src/core/sched.c b/src/core/sched.c
+index b3b3003..78884c8 100644
+--- a/src/core/sched.c
++++ b/src/core/sched.c
+@@ -100,6 +100,8 @@ void sched_deadline_set(sched_t *base, uint32_t idx,
+ 
+ void *sched_init(sched_t *obj, unsigned char *ctx) {
+ 
++    obj->vcount_pending = 0;
++
+     obj->deadline[SCHED_DEADLINE_SCANLINE].index = SCHED_DEADLINE_SCANLINE;
+     obj->deadline[SCHED_DEADLINE_CYCLE_EVENT].index = SCHED_DEADLINE_CYCLE_EVENT;
+ 
+@@ -121,22 +123,48 @@ void *sched_init(sched_t *obj, unsigned char *ctx) {
+     return obj;
+ }
+ 
++void cpu_irq_deliver(arm_t *cpu, uint32_t if_pending) {
++    io_mirror_t *reg = cpu->io_mirror;
++    uint32_t pending = reg->irq.ie & if_pending
++                     & (uint32_t)(-(int32_t)reg->irq.ime);
++
++    cpu->irq_pending = pending;
++    if (pending == 0)
++        return;
++
++    /* A halted CPU holds no cycle event, because arm_halt_enter removed it, so
++     * the scheduler would never look at it again. Re-inserting the event is the
++     * wake: the next dispatch reaches drain_queue, which raises the exception. */
++    if (!((uint8_t)cpu->halt_flags & 6))
++        return;
++
++    if (cpu->halt_flags & 1) {
++        cpu->halt_flags = 0;
++        sched_event_insert(cpu->machine, NULL);
++    } else {
++        cpu->wake_flags = cpu->wake_flags | 2u;
++    }
++}
++
+ static void mask_a(arm_t *cpu, uint32_t bit) {
+     io_mirror_t *reg = cpu->io_mirror;
+     uint32_t pend = reg->irq.if_pending | bit;
+     reg->irq.if_pending = pend;
+-    if (!((uint8_t)cpu->halt_flags & 6))
+-        cpu->irq_pending = (reg->irq.ie & pend)
+-                         & (uint32_t)(-(int32_t)reg->irq.ime);
++    cpu_irq_deliver(cpu, pend);
+ }
+ 
+ static void mask_b(arm_t *cpu, uint32_t bit) {
+     io_mirror_t *reg = cpu->io_mirror;
+     uint32_t pend = reg->irq.if_pending | bit;
+     reg->irq.if_pending = pend;
+-    if (!((uint8_t)cpu->halt_flags & 6))
+-        cpu->irq_pending = (reg->irq.ie & pend)
+-                         & (uint32_t)(-(int32_t)reg->irq.ime);
++    cpu_irq_deliver(cpu, pend);
++}
++
++void sched_write_vcount(sched_t *sched, uint16_t value, uint16_t mask) {
++    if (sched->scanline < 202 || sched->scanline > 212) return;
++    uint16_t previous = sched->vcount_pending ? sched->vcount_pending : sched->scanline;
++    uint16_t next = ((previous & ~mask) | (value & mask)) & 0x1ffu;
++    if (next >= 202 && next <= 212) sched->vcount_pending = next;
+ }
+ 
+ void sched_scanline_event(void *machine, void *argument) {
+@@ -180,6 +208,7 @@ void sched_scanline_event(void *machine, void *argument) {
+         if (v & 8) mask_b(iB, 1);
+ 
+         gpu_frame_close((uint8_t *)&((nds_t *)machine)->gpu);
++        pacer_wait_before_input(machine);
+         input_record_end_of_frame((uint8_t *)&((nds_t *)machine)->input_record);
+         benchmark_step((unsigned char *)&((nds_t *)machine)->benchmark);
+         spi_memory_save_tick(&((nds_t *)machine)->cart.backup);
+@@ -226,6 +255,11 @@ void sched_scanline_event(void *machine, void *argument) {
+         sig = 0xd7;
+     }
+ 
++    if (sched->vcount_pending) {
++        sig = sched->vcount_pending;
++        sched->vcount_pending = 0;
++    }
++
+     uint32_t v = *(uint16_t *)bA;
+     uint32_t expected = ((v >> 8) & ~0x100u) | (((v >> 7) & 1u) << 8);
+     if (sig == expected) {
+@@ -249,8 +283,8 @@ void sched_scanline_event(void *machine, void *argument) {
+     *(uint8_t *)bA &= 0xfd;
+     *(uint8_t *)bB &= 0xfd;
+ 
+-    sched_deadline_t *n = sched->head;
+     sched->scanline = (uint16_t)sig;
++    sched_deadline_t *n = sched->head;
+     sched_deadline_t *self = &sched->deadline[SCHED_DEADLINE_VBLANK];
+ 
+     sched_deadline_t *prev = 0;
+@@ -440,12 +474,16 @@ static void drain_queue(arm_t *block)
+     if (block->irq_pending == 0)
+         return;
+ 
++    /* Keep the halt record while the I bit masks the IRQ: clearing it here would
++     * drop the wake and leave the CPU parked in its BIOS wait loop forever. */
++    if (((uint8_t)block->cpsr & 0x80u) != 0)
++        return;
++
+     pending = block->halt_flags;
+     block->halt_flags = 0;
+     block->wake_flags = 0;
+ 
+-    if (((uint8_t)block->cpsr & 0x80u) == 0)
+-        arm_exception_raise((unsigned char *)block, 6);
++    arm_exception_raise((unsigned char *)block, 6);
+ 
+     if (pending == 0 || block->is_arm9 != 0)
+         return;
+diff --git a/src/core/sched.h b/src/core/sched.h
+index 8af1d3c..c986731 100644
+--- a/src/core/sched.h
++++ b/src/core/sched.h
+@@ -31,8 +31,10 @@ typedef struct sched {
+     uint64_t cycles;
+     uint32_t slice_cycles;
+     uint16_t scanline;
+-    uint8_t unmapped_0[2];
++    uint16_t vcount_pending;
+     sched_deadline_t deadline[SCHED_DEADLINES];
+     sched_deadline_t *head;
+ } sched_t;
++
++void sched_write_vcount(sched_t *sched, uint16_t value, uint16_t mask);
+ #endif
+diff --git a/src/core/state.c b/src/core/state.c
+index 45f153e..92be755 100644
+--- a/src/core/state.c
++++ b/src/core/state.c
+@@ -258,16 +258,7 @@ void state_read_machine_blocks(uint8_t *machine, uint8_t *stream, uint32_t mode)
+ 
+     arm9->debug.instruction_count = 0;
+     arm7->debug.instruction_count = 0;
+-    gpu2d_worker_hook_noop();
+-
+-    {
+-        uint64_t clock;
+-        time_now_microseconds(&clock);
+-        runtime->pacer_flag = 0;
+-        wr32(&runtime->skip_frame, 0);
+-        runtime->pacer_base = clock * 3;
+-        runtime->pacer_accumulated = 0;
+-    }
++    pacer_init(machine);
+ }
+ 
+ 
+@@ -679,6 +670,7 @@ typedef void *(*fn_memcpy_chk)(void *, const void *, size_t, size_t);
+ 
+ void *state_read_sched_block(sched_t *param_1, uint8_t *param_2, uint32_t param_3)
+ {
++    param_1->vcount_pending = 0;
+ 
+     static fn_memcpy_chk core_memcpy_chk;
+     if (core_memcpy_chk == NULL)
+diff --git a/src/core_internals.h b/src/core_internals.h
+index db99f35..8ae539c 100644
+--- a/src/core_internals.h
++++ b/src/core_internals.h
+@@ -82,6 +82,9 @@ void audio_out_restart_playback(void);
+ void nds_subsystem_shutdown_release_objects(void);
+ void pacer_init(unsigned char *ctx);
+ void pacer_run(uint8_t *ctx);
++uint64_t time_monotonic_microseconds(void);
++void pacer_wait_before_input(uint8_t *ctx);
++int nds_control_requires_fixed_pacing(void);
+ void sched_advance(unsigned char *machine);
+ void sched_deadline_insert(sched_t *base, uint32_t deadline, uint32_t idx);
+ void sched_deadline_set(sched_t *base, uint32_t idx, void (*callback)(void *machine, void *argument), void *argument);
+@@ -91,6 +94,7 @@ uint64_t sched_dispatch_next(uint8_t *machine);
+ uint64_t sched_dispatch_arm7(uint8_t *machine);
+ void dma_transfer_end_event(void *unused, void *argument);
+ void sched_event_insert(void *obj, void *argument);
++void cpu_irq_deliver(arm_t *cpu, uint32_t if_pending);
+ void * sched_init(sched_t *obj, unsigned char *ctx);
+ void sched_scanline_event(void *machine, void *argument);
+ unsigned char * state_read_cart_block(cart_t *cart, unsigned char *reader, uint32_t mode);
+@@ -124,6 +128,7 @@ void arm_reset(unsigned char *o);
+ uint32_t arm_thumb_to_arm(uint32_t param_1, void *param_2);
+ void bus_access_tables_init(bus_t *bus);
+ void bus_range_mark_written(unsigned char *ctx, uint32_t address, uint32_t size);
++uint64_t bus_main_ram_page_watch(unsigned char *table, uint32_t address, uint64_t entry);
+ unsigned bus_read16_slow(uint8_t *state, unsigned dir);
+ uint64_t bus_read32_slow(uint8_t *ctx, uint32_t dir);
+ unsigned bus_read8_slow(uint8_t *state, unsigned dir);
+@@ -171,10 +176,7 @@ int archive_7z_read_range(const char *container, const char *extension, uint32_t
+ uint64_t archive_7z_window_sink_write(void *sink, const void *data, uint64_t size);
+ void * archive_open_rom(const char *path, const char *cache, uint32_t clip, uint32_t private);
+ void * archive_rar_extract_by_extension(const char *param_1, const char *extension, uint32_t *output_size, const char *param_4);
+-int archive_rar_file_sink_write(int32_t param_1, void *param_2, const void *param_3, uint64_t param_4);
+-int32_t archive_rar_memory_sink_write(int32_t mode, uint64_t *cursor, const void *src, uint64_t n);
+ int archive_rar_read_range(const char *name_file, const char *extension, uint32_t *output_size, void *dest, int len, int offset);
+-int archive_rar_window_sink_write(const unsigned char *param_1, int param_2);
+ uint32_t archive_rom_classify_header(const char *path);
+ int archive_rom_read_chunk(const char *path, uint32_t *out_size, void *dest, uint32_t len, uint32_t shift);
+ void archive_vsnprintf_limited(char *dest, long unused, size_t maxlen, const char *format, ...);
+@@ -205,9 +207,11 @@ void db_xml_escape_string(uint8_t *output, const uint8_t *entry);
+ int32_t db_xml_read_tag(void *fp, uint8_t *state, char *err);
+ void db_xml_unescape_string(char *output, const char *entry, unsigned n, unsigned size);
+ void input_state_reset(void);
++void input_state_lock(void);
++void input_state_unlock(void);
+ void input_record_reset_state(unsigned char *obj, void *ctx);
+ void mic_capture_queue_callback(void *caller, void *context);
+-int mic_init_recorder(long param_1);
++int mic_init_recorder(long param_1, int use_device);
+ void jit_hook_register_dual_slot(unsigned char *machine, void *arg);
+ int32_t script_run_file(const char *path);
+ uint32_t script_cursor_push_float(void *obj, float value);
+@@ -345,10 +349,15 @@ void gpu3d_raster_band_bucket_classify_hires(gpu3d_t *machine, gpu3d_band_bucket
+ void gpu3d_raster_bands_group_runs(uint8_t *a0, unsigned char *base, const gpu3d_polygon_t *a2, uint8_t *a3, int cursor_start, int count, uint32_t flag, const gpu3d_bank_vertex_t *a7);
+ void gpu3d_raster_bands_prepare_blocks(void *param_1, void *param_2, uint32_t param_3);
+ void gpu3d_raster_block_summarize_and_delta(gpu3d_t *a, unsigned char *b);
++enum { GPU3D_RAMP_MARKED_OPAQUE = 0x100u };
+ void gpu3d_raster_line_window_select_and_ramp(uint8_t *param_1, void *param_2, void *param_3, const gpu3d_bank_vertex_t *const *param_4, uint32_t param_5, uint32_t param_6, int32_t param_7, uint64_t param_8);
+ void gpu3d_raster_band_compose_fog_alpha(unsigned char *machine, unsigned char *dest, uint32_t row);
+ void gpu3d_raster_band_compose_fogged(unsigned char *machine, unsigned char *dest, uint32_t row);
+ void gpu3d_raster_band_compose_block_pairs(gpu_t *machine);
++void gpu3d_raster_band_compose_worker(void *ctx);
++void gpu3d_raster_band_compose_begin(gpu_t *gpu, int enabled);
++void gpu3d_raster_band_compose_complete(gpu_t *gpu, unsigned band);
++int gpu3d_raster_band_compose_end(gpu_t *gpu);
+ void gpu3d_raster_band_compose_plain(unsigned char *machine, unsigned char *dest, uint32_t row);
+ void gpu3d_raster_band_compose_set_alpha(gpu_t *machine);
+ void gpu3d_raster_band_compose_scaled_fogged(void *param_1, void *param_2, uint32_t param_3);
+@@ -590,6 +599,7 @@ void gpu3d_raster_words_copy_mask29(uint32_t *dest, const uint32_t *origin);
+ void gpu_frame_close(uint8_t *ctx);
+ void gpu_frame_open(uint8_t *ctx);
+ void input_poll_and_pause(uint8_t *ctx);
++void input_pause_notify(void);
+ void input_record_end_of_frame(uint8_t *p);
+ long input_record_load(unsigned char *obj);
+ void jit_arena_regions_init(unsigned char *arena);
+diff --git a/src/cpu/bus.c b/src/cpu/bus.c
+index 12ed1a6..96ec591 100644
+--- a/src/cpu/bus.c
++++ b/src/cpu/bus.c
+@@ -22,6 +22,20 @@ static uint64_t asr64_2(uint64_t v)
+ }
+ typedef uint64_t (*fn_translate)(unsigned char *, uint32_t);
+ 
++uint64_t bus_main_ram_page_watch(unsigned char *table, uint32_t address, uint64_t entry)
++{
++    if ((address >> 24) != 2)
++        return entry;
++    bus_t *bus = PT(table)->bus;
++    uint32_t page = address & ~0x7ffu;
++    uint32_t offset = page & (NDS_MAIN_RAM_SIZE - 1);
++    if ((entry << 2) + page != (uintptr_t)(bus->main_ram + offset))
++        return entry;
++    if ((bus->main_ram_page_bits[offset >> 16] & (1u << ((offset >> 11) & 31))) != 0)
++        entry |= UINT64_C(0xc000000000000000);
++    return entry;
++}
++
+ uint64_t bus_page_fill(unsigned char *base, uint32_t address)
+ {
+ 
+@@ -47,7 +61,7 @@ uint64_t bus_page_fill(unsigned char *base, uint32_t address)
+         uint64_t aligned = (uint64_t)address & UINT64_C(0xfffff800);
+         uint64_t dest = pointer_base + (aligned & mask);
+         uint64_t cache = asr64_2(dest - aligned) | UINT64_C(0x4000000000000000);
+-        PT(base)->page[index_cache] = cache;
++        PT(base)->page[index_cache] = bus_main_ram_page_watch(base, address, cache);
+ 
+         uint32_t mask_reread = entry->mask;
+         return pointer_base + (mask_reread & address);
+@@ -73,7 +87,7 @@ uint64_t bus_page_fill(unsigned char *base, uint32_t address)
+ 
+         uint64_t cache = asr64_2((result - inside_page) - aligned) |
+                          UINT64_C(0x4000000000000000);
+-        PT(base)->page[index_cache] = cache;
++        PT(base)->page[index_cache] = bus_main_ram_page_watch(base, address, cache);
+         return result;
+     }
+ 
+@@ -92,7 +106,7 @@ static void mark(uint8_t *state, uint32_t dir, int64_t shift, int bit62) {
+ 
+     uint64_t v = (uint64_t)(shift >> 2);
+     if (bit62) v |= PAGETABLE_MISSING;
+-    PT(state)->page[dir >> 11] = v;
++    PT(state)->page[dir >> 11] = bus_main_ram_page_watch(state, dir, v);
+ }
+ 
+ unsigned bus_read8_slow(uint8_t *state, unsigned dir) {
+@@ -153,7 +167,7 @@ static void mark_2(uint8_t *state, uint32_t dir, int64_t shift, int bit62) {
+ 
+     uint64_t v = (uint64_t)(shift >> 2);
+     if (bit62) v |= PAGETABLE_MISSING;
+-    PT(state)->page[dir >> 11] = v;
++    PT(state)->page[dir >> 11] = bus_main_ram_page_watch(state, dir, v);
+ }
+ 
+ unsigned bus_read16_slow(uint8_t *state, unsigned dir) {
+@@ -232,7 +246,7 @@ uint64_t bus_read32_slow(uint8_t *ctx, uint32_t dir) {
+         mark_3(ctx, al);
+ 
+         int64_t e = (int64_t)((uint64_t)(uintptr_t)p - inside - al);
+-        PT(ctx)->page[al >> 11] = (uint64_t)(e >> 2) | PAGETABLE_MISSING;
++        PT(ctx)->page[al >> 11] = bus_main_ram_page_watch(ctx, al, (uint64_t)(e >> 2) | PAGETABLE_MISSING);
+ 
+         return rd32(p);
+     }
+@@ -248,7 +262,7 @@ uint64_t bus_read32_slow(uint8_t *ctx, uint32_t dir) {
+         int64_t e = (int64_t)((uint64_t)(uintptr_t)base + (al & mask) - al);
+         uint64_t ent = (uint64_t)(e >> 2);
+         if (mark) ent |= PAGETABLE_MISSING;
+-        PT(ctx)->page[dir >> 11] = ent;
++        PT(ctx)->page[dir >> 11] = bus_main_ram_page_watch(ctx, dir, ent);
+ 
+         return rd32(base + ((uint64_t)r->mask & dir));
+     }
+@@ -282,7 +296,7 @@ static void mark_5(uint8_t *state, uint32_t dir, int64_t shift) {
+     *b |= 1u << ((dir >> 11) & 31);
+ 
+     uint64_t v = (uint64_t)(shift >> 2);
+-    PT(state)->page[dir >> 11] = v;
++    PT(state)->page[dir >> 11] = bus_main_ram_page_watch(state, dir, v);
+ }
+ 
+ void bus_write8_slow(uint8_t *state, unsigned dir, unsigned value) {
+@@ -350,7 +364,7 @@ static void mark_6(uint8_t *state, uint32_t dir, int64_t shift) {
+     *b |= 1u << ((dir >> 11) & 31);
+ 
+     uint64_t v = (uint64_t)(shift >> 2);
+-    PT(state)->page[dir >> 11] = v;
++    PT(state)->page[dir >> 11] = bus_main_ram_page_watch(state, dir, v);
+ }
+ 
+ void bus_write16_slow(uint8_t *state, unsigned dir, unsigned value) {
+@@ -416,7 +430,7 @@ static void mark_7(uint8_t *state, uint32_t dir, int64_t shift) {
+     *b |= 1u << ((dir >> 11) & 31);
+ 
+     uint64_t v = (uint64_t)(shift >> 2);
+-    PT(state)->page[dir >> 11] = v;
++    PT(state)->page[dir >> 11] = bus_main_ram_page_watch(state, dir, v);
+ }
+ 
+ void bus_write32_slow(uint8_t *state, unsigned dir, unsigned value) {
+@@ -1348,10 +1362,10 @@ void *bus_region_init_channel_descriptors(bus_t *bus)
+     bus->region[36].read_kind = 0;
+     bus->region[36].write_kind = 0;
+     bus->region[37].mask = 0x3fffffu;
+-    bus->region[36].page_bits = bus->main_ram_code_bits;
+-    bus->region[36].code_bits = bus->main_ram_page_bits;
+-    bus->region[37].page_bits = bus->main_ram_code_bits;
+-    bus->region[37].code_bits = bus->main_ram_page_bits;
++    bus->region[36].page_bits = bus->main_ram_page_bits;
++    bus->region[36].code_bits = bus->main_ram_code_bits;
++    bus->region[37].page_bits = bus->main_ram_page_bits;
++    bus->region[37].code_bits = bus->main_ram_code_bits;
+     bus->region[36].read8 = hdr;
+     bus->region[36].write8 = hdr;
+     bus->region[37].read8 = hdr;
+@@ -1654,6 +1668,28 @@ static void mark_range_bits(unsigned char *bitmap,
+     wr32(tail, rd32(tail) | ~(0xFFFFFFFEu << end_bit));
+ }
+ 
++static void watch_main_ram_aliases(bus_t *bus, uint32_t offset, uint32_t size)
++{
++    uint32_t last = (offset + size - 1) & ~0x7ffu;
++    for (uint32_t page = offset & ~0x7ffu; page <= last; page += 0x800) {
++        for (uint32_t alias = NDS_MAIN_RAM_BASE + page;
++             alias < NDS_SHARED_WRAM_BASE; alias += NDS_MAIN_RAM_SIZE) {
++            for (unsigned c = 0; c < 2; ++c) {
++                pagetable_t *table = c ? bus->arm7_pagetable : bus->arm9_pagetable;
++                if (!c && (alias < bus->itcm_size ||
++                           (alias >= bus->dtcm_start && alias < bus->dtcm_end)))
++                    continue;
++                uint64_t cached = table->page[alias >> 11];
++                uint64_t target = (uintptr_t)(bus->main_ram + page);
++                if ((cached << 2) != 0 && (cached << 2) + alias != target)
++                    continue;
++                int64_t shift = (int64_t)(target - alias);
++                mark((uint8_t *)table, alias, shift, 1);
++            }
++        }
++    }
++}
++
+ void bus_range_mark_written(unsigned char *ctx, uint32_t address, uint32_t size)
+ {
+ 
+@@ -1728,6 +1764,10 @@ void bus_range_mark_written(unsigned char *ctx, uint32_t address, uint32_t size)
+     mark_range_bits((unsigned char *)bitmap2,
+                       (local_end >> 6) - (local >> 6),
+                       (address >> 1) & 31, (local_end >> 1) & 31);
++
++    if ((address >> 24) == 2 &&
++        !(mode == 1 && ((bus_t *)core)->itcm_size > address))
++        watch_main_ram_aliases((bus_t *)core, local, sz);
+ }
+ #undef REC_SIZE
+ #undef REC_OFF_MASK
+diff --git a/src/cpu/jit-arm64/cache.c b/src/cpu/jit-arm64/cache.c
+index 31400b5..f53bb71 100644
+--- a/src/cpu/jit-arm64/cache.c
++++ b/src/cpu/jit-arm64/cache.c
+@@ -1,3 +1,4 @@
++#include <stdio.h>
+ #include <stdint.h>
+ #include "jit_hooks.h"
+ #include "hires_runtime.h"
+@@ -7,6 +8,7 @@
+ #define PT(p) (&CPU(p)->pagetable)
+ #include <string.h>
+ #include <stddef.h>
++#include <stdlib.h>
+ #include "core_internals.h"
+ #include "mem_access.h"
+ 
+@@ -939,9 +941,9 @@ void *jit_cache_lookup_or_compile(void *ctx, uint32_t dir)
+         uint32_t mask = ((dir & 0xff000000u) == 0x2000000u) ? 0x7fffu : 0x1fffu;
+         jit_hash_entry_t *t = ((dir & 0xff000000u) == 0x2000000u) ? ar->main_ram_blocks : ar->other_blocks;
+         ent = &t[(dir >> 2) & mask];
+-        if (ent->pc == dir)     { uint32_t o_ = ent->offset; LOOKUP_RETURN(b + o_, o_); }
++        if (ent->pc == dir && ent->offset != 0) { uint32_t o_ = ent->offset; LOOKUP_RETURN(b + o_, o_); }
+         off = ent->offset_2;
+-        if (ent->pc_2 == dir) LOOKUP_RETURN(b + off, off);
++        if (ent->pc_2 == dir && off != 0) LOOKUP_RETURN(b + off, off);
+         if (off) {
+ 
+             uint8_t *n = b + rd32(b + off - 4);
+@@ -1039,13 +1041,13 @@ void *jit_block_lookup(void *param_1, uint32_t param_2)
+         }
+ 
+         uint32_t w0 = entry->pc;
+-        if (w0 == key) {
++        if (w0 == key && entry->offset != 0) {
+             return (void *)(base + entry->offset);
+         }
+ 
+         uint32_t addr2   = entry->pc_2;
+         uint32_t target2 = entry->offset_2;
+-        if (addr2 == key) {
++        if (addr2 == key && target2 != 0) {
+             return (void *)(base + target2);
+         }
+ 
+diff --git a/src/cpu/jit-arm64/memhooks.S b/src/cpu/jit-arm64/memhooks.S
+index 3bd86f2..8689fee 100644
+--- a/src/cpu/jit-arm64/memhooks.S
++++ b/src/cpu/jit-arm64/memhooks.S
+@@ -3026,30 +3026,15 @@ jit_cpsr_write_mode:
+     stp  w16, w17, [x9, #-208]
+     str  w18, [x28, #8968]
+     str  x30, [x28, #9064]
+-    mrs  x2, nzcv
+     str  w2, [x28, #9044]
+     bl   arm_bank_switch
+     add  x9, x28, #0x3d0
+     add  x9, x9, #0x2, lsl #12
+-    ldp  x10, x11, [x9, #-120]
+-    ldp  w12, w13, [x9, #-224]
+-    ldp  w14, w15, [x9, #-216]
+-    ldp  w16, w17, [x9, #-208]
+-    ldr  w18, [x28, #8968]
+-    ldr  x30, [x28, #9064]
+-    ldr  w0, [x28, #9044]
+-    msr  nzcv, x0
+-    ldr  w0, [x28, #9144]
+-    ldp  w13, w14, [x9, #-96]
+-    ldp  w15, w16, [x9, #-88]
+-    ldp  w17, w18, [x9, #-80]
+     ldp  w19, w20, [x9, #-72]
+     ldp  w21, w22, [x9, #-64]
+     ldp  w23, w24, [x9, #-56]
+     ldp  w25, w26, [x9, #-48]
+     ldur w27, [x9, #-40]
+-    msr  nzcv, x0
+-    b    L_jit_cpsr_write_mode_exit_1
+ L_jit_cpsr_write_mode_exit_1:
+     adrp x0, :got:jit_mem_write_irq_check
+     ldr  x0, [x0, :got_lo12:jit_mem_write_irq_check]
+diff --git a/src/cpu/pagetable.c b/src/cpu/pagetable.c
+index 8c2c1d3..702b11b 100644
+--- a/src/cpu/pagetable.c
++++ b/src/cpu/pagetable.c
+@@ -654,7 +654,7 @@ void pagetable_dtcm_remap(bus_t *bus, uint32_t base, uint32_t len) {
+             } else {
+                 v = 0x4000000000000000ULL;
+             }
+-            *(uint64_t *)(table + (uint64_t)page * 8) = v;
++            *(uint64_t *)(table + (uint64_t)page * 8) = bus_main_ram_page_watch(table, p, v);
+ 
+             p += 0x800;
+             if (end_old == p)
+@@ -808,7 +808,7 @@ void pagetable_itcm_resize(bus_t *bus, uint32_t updated_size) {
+             } else {
+                 v = 0x4000000000000000ULL;
+             }
+-            *(uint64_t *)(table + (uint64_t)page * 8) = v;
++            *(uint64_t *)(table + (uint64_t)page * 8) = bus_main_ram_page_watch(table, p, v);
+ 
+             p += 0x800;
+             if (old_size == p)
+diff --git a/src/debug/control.c b/src/debug/control.c
+index eac9826..56d882e 100644
+--- a/src/debug/control.c
++++ b/src/debug/control.c
+@@ -11,6 +11,8 @@
+ #include "hires_runtime.h"
+ #include "seedlessds/control.h"
+ #include "core_internals.h"
++#include "gpu/output_color.h"
++#include "mem_access.h"
+ 
+ unsigned long nds_output_reads;
+ unsigned long nds_output_frames;
+@@ -70,7 +72,7 @@ void nds_control_begin(int64_t clock_seconds, int disable_frameskip, unsigned th
+     state.first_geometry = UINT64_MAX;
+     capture_seen = UINT64_MAX;
+     audio_index = 0;
+-    previous_polygons = recon_poly_band;
++    previous_polygons = __atomic_load_n(&recon_poly_band, __ATOMIC_RELAXED);
+     __atomic_store_n(&fixed_clock, (long)clock_seconds, __ATOMIC_RELEASE);
+     __atomic_store_n(&compose_threads, threads, __ATOMIC_RELEASE);
+     __atomic_store_n(&no_frameskip, disable_frameskip != 0, __ATOMIC_RELEASE);
+@@ -93,6 +95,7 @@ void nds_control_end(void)
+     state.paused = 0;
+     state.target = 0;
+     pthread_mutex_unlock(&control_mutex);
++    input_pause_notify();
+ }
+ 
+ void nds_control_status(nds_control_status_t *out)
+@@ -121,6 +124,15 @@ int nds_control_pause_requested(void)
+     return __atomic_load_n(&pause_requested, __ATOMIC_ACQUIRE);
+ }
+ 
++int nds_control_requires_fixed_pacing(void)
++{
++    if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) return 0;
++    pthread_mutex_lock(&control_mutex);
++    int fixed = state.target != 0 || capture_fd >= 0 || audio_fd >= 0;
++    pthread_mutex_unlock(&control_mutex);
++    return fixed;
++}
++
+ void nds_control_pause_acknowledge(int paused)
+ {
+     if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) return;
+@@ -136,6 +148,7 @@ void nds_control_pause(int paused)
+     if (!paused) state.paused = 0;
+     __atomic_store_n(&pause_requested, paused != 0, __ATOMIC_RELEASE);
+     pthread_mutex_unlock(&control_mutex);
++    if (!paused) input_pause_notify();
+ }
+ 
+ int nds_control_run_to(uint64_t frame)
+@@ -148,6 +161,7 @@ int nds_control_run_to(uint64_t frame)
+         __atomic_store_n(&pause_requested, 0, __ATOMIC_RELEASE);
+     }
+     pthread_mutex_unlock(&control_mutex);
++    if (ok) input_pause_notify();
+     return ok;
+ }
+ 
+@@ -163,6 +177,7 @@ int nds_control_step(uint64_t frames)
+         __atomic_store_n(&pause_requested, 0, __ATOMIC_RELEASE);
+     }
+     pthread_mutex_unlock(&control_mutex);
++    if (ok) input_pause_notify();
+     return ok;
+ }
+ 
+@@ -286,6 +301,17 @@ __attribute__((weak)) int nds_capture_requires_frames(void)
+     return __atomic_load_n(&no_frameskip, __ATOMIC_ACQUIRE);
+ }
+ 
++static uint32_t capture_pixel(const unsigned char *p, unsigned bytes)
++{
++    if (bytes == 4) return rd32(p);
++    uint16_t value = rd16(p);
++    if (output_uses_color_curve()) return output_curve_rgb888(value);
++    unsigned r = ((value >> 11) * 255u + 15u) / 31u;
++    unsigned g = (((value >> 5) & 63u) * 255u + 31u) / 63u;
++    unsigned b = ((value & 31u) * 255u + 15u) / 31u;
++    return r | (g << 8) | (b << 16);
++}
++
+ __attribute__((weak)) void nds_capture_screens(const void *page, const volatile uint32_t *mode)
+ {
+     if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) return;
+@@ -305,6 +331,7 @@ __attribute__((weak)) void nds_capture_screens(const void *page, const volatile
+     unsigned scale = recon_native ? recon_scale_output() : 2u;
+     if (scale < 1u) scale = 2u;
+     uint64_t stride = recon_native ? (uint64_t)RECON_SCREEN_BYTES : UINT64_C(0xC0000);
++    unsigned bytes = video_out_pixel_size();
+     unsigned char row[256 * 8 * 3];
+     for (unsigned screen = 0; screen < 2 && !state.error; ++screen) {
+         unsigned n = mode[screen] ? scale : 1u;
+@@ -317,16 +344,20 @@ __attribute__((weak)) void nds_capture_screens(const void *page, const volatile
+         for (unsigned y = 0; y < height && !state.error; ++y) {
+             for (unsigned x = 0; x < width; ++x) {
+                 if (capture_raw) {
+-                    size_t offset = ((size_t)y * width + x) * 4;
+-                    row[x * 3] = pixels[offset + 2];
+-                    row[x * 3 + 1] = pixels[offset + 1];
+-                    row[x * 3 + 2] = pixels[offset];
++                    size_t offset = ((size_t)y * width + x) * bytes;
++                    uint32_t pixel = capture_pixel(pixels + offset, bytes);
++                    row[x * 3] = (unsigned char)(pixel >> 16);
++                    row[x * 3 + 1] = (unsigned char)(pixel >> 8);
++                    row[x * 3 + 2] = (unsigned char)pixel;
+                 } else {
+                     unsigned r = 0, g = 0, b = 0;
+                     for (unsigned dy = 0; dy < n; ++dy)
+                         for (unsigned dx = 0; dx < n; ++dx) {
+-                            size_t offset = ((size_t)(y * n + dy) * (256u * n) + x * n + dx) * 4;
+-                            r += pixels[offset + 2]; g += pixels[offset + 1]; b += pixels[offset];
++                            size_t offset = ((size_t)(y * n + dy) * (256u * n) + x * n + dx) * bytes;
++                            uint32_t pixel = capture_pixel(pixels + offset, bytes);
++                            r += (pixel >> 16) & 255u;
++                            g += (pixel >> 8) & 255u;
++                            b += pixel & 255u;
+                         }
+                     row[x * 3] = (unsigned char)(r / (n * n));
+                     row[x * 3 + 1] = (unsigned char)(g / (n * n));
+@@ -371,8 +402,9 @@ __attribute__((weak)) void nds_trace_3d_dispatch(void)
+     if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) return;
+     pthread_mutex_lock(&control_mutex);
+     uint64_t frame = __atomic_load_n(&nds_output_frames, __ATOMIC_RELAXED);
+-    unsigned long polygons = recon_poly_band - previous_polygons;
+-    previous_polygons = recon_poly_band;
++    unsigned long total = __atomic_load_n(&recon_poly_band, __ATOMIC_RELAXED);
++    unsigned long polygons = total - previous_polygons;
++    previous_polygons = total;
+     if (state.first_3d == UINT64_MAX) state.first_3d = frame;
+     if (state.first_geometry == UINT64_MAX && polygons >= RECON_POLY_THRESHOLD) state.first_geometry = frame;
+     if (polygons > state.max_polygons) state.max_polygons = polygons;
+diff --git a/src/dma.c b/src/dma.c
+index 945dfd6..2f873d3 100644
+--- a/src/dma.c
++++ b/src/dma.c
+@@ -76,6 +76,33 @@ typedef unsigned char *(*fn_ptr)(void *arena, uint32_t dir);
+ typedef const uint32_t *(*fn_map)(void *arena, unsigned char *entry,
+                                    uint32_t dir);
+ 
++#if defined(__clang__)
++static __attribute__((noinline)) void dma_copy_memory_units(unsigned char *dst,
++        const unsigned char *src, uint32_t count, uint32_t width,
++        int step_src, int step_dst)
++{
++    int src_stride = step_src * (int)width;
++    int dst_stride = step_dst * (int)width;
++    if (width == 2) {
++#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
++        do {
++            uint16_t value = rd16(src);
++            src += src_stride;
++            wr16(dst, value);
++            dst += dst_stride;
++        } while (--count);
++    } else {
++#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
++        do {
++            uint32_t value = rd32(src);
++            src += src_stride;
++            wr32(dst, value);
++            dst += dst_stride;
++        } while (--count);
++    }
++}
++#endif
++
+ uint64_t dma_channel_run_transfer(dma_t *machine, dma_channel_t *channel)
+ {
+ 
+@@ -222,6 +249,11 @@ uint64_t dma_channel_run_transfer(dma_t *machine, dma_channel_t *channel)
+             if (coarse != 0)
+                 result |= mirror_dirty_bitmap_test(coarse, fine, dst, bytes);
+ 
++#if defined(__clang__)
++            if (flags == 0) {
++                dma_copy_memory_units(pd, po, run, width, step_o, step_d);
++            } else
++#endif
+             {
+                 uint32_t i = run;
+                 uint32_t dir_o = org, dir_d = dst;
+diff --git a/src/gpu/gpu.c b/src/gpu/gpu.c
+index c9e2cda..2eb16dc 100644
+--- a/src/gpu/gpu.c
++++ b/src/gpu/gpu.c
+@@ -36,9 +36,10 @@ static void notify(uint8_t *b, arm_t *cpu) {
+     io_mirror_t *r = cpu->io_mirror;
+     uint32_t v = r->irq.if_pending | 2u;
+     r->irq.if_pending = (v);
+-    if ((uint8_t)cpu->halt_flags & 6) return;
+ 
+-    cpu->irq_pending = r->irq.ie & v & (0u - r->irq.ime);
++    /* vblank is the IRQ that wakes a halted CPU, so this has to run even while
++     * the CPU is halted; skipping it is what kept the BIOS IntrWait spinning. */
++    cpu_irq_deliver(cpu, v);
+ }
+ 
+ void gpu_vblank_dispatch(void *machine, void *argument) {
+diff --git a/src/gpu/output_color.h b/src/gpu/output_color.h
+new file mode 100644
+index 0000000..7e1dfcd
+--- /dev/null
++++ b/src/gpu/output_color.h
+@@ -0,0 +1,43 @@
++#ifndef SEEDLESSDS_GPU_OUTPUT_COLOR_H
++#define SEEDLESSDS_GPU_OUTPUT_COLOR_H
++
++#include <stdint.h>
++#include "frontend/frontend.h"
++
++extern const uint8_t curve_5_from_6[64];
++extern const uint8_t curve_6_from_6[64];
++extern const uint8_t curve_5_from_8[256];
++extern const uint8_t curve_6_from_8[256];
++
++static inline int output_uses_color_curve(void)
++{
++    return (FRONTEND->config_bits & FRONTEND_CONFIG_POINT_COLOR_CURVE) != 0;
++}
++
++static inline uint16_t output_rgb565_from_planes(uint8_t red, uint8_t green, uint8_t blue, int curve)
++{
++    if (curve) {
++        return (uint16_t)((curve_5_from_6[red & 63u] << 11) |
++                          (curve_6_from_6[green & 63u] << 5) | curve_5_from_6[blue & 63u]);
++    }
++    unsigned high = ((red << 2) & 0xe0u) | (green >> 3);
++    return (uint16_t)((high << 8) | ((green << 5) & 0xffu) | ((blue >> 1) & 31u));
++}
++
++static inline uint32_t output_curve_rgb888(uint16_t value)
++{
++    unsigned r = value >> 11, g = (value >> 5) & 63u, b = value & 31u;
++    r = (r * r * 255u + 480u) / 961u;
++    g = (g * g * 255u + 1984u) / 3969u;
++    b = (b * b * 255u + 480u) / 961u;
++    return r | (g << 8) | (b << 16);
++}
++
++static inline uint16_t output_curve_to_rgb565(uint16_t value)
++{
++    unsigned r = value >> 11, g = (value >> 5) & 63u, b = value & 31u;
++    return (uint16_t)((((r * r + 15u) / 31u) << 11) |
++                      (((g * g + 31u) / 63u) << 5) | ((b * b + 15u) / 31u));
++}
++
++#endif
+diff --git a/src/hires_runtime.h b/src/hires_runtime.h
+index bd81953..a79df20 100644
+--- a/src/hires_runtime.h
++++ b/src/hires_runtime.h
+@@ -90,7 +90,9 @@ void gpu2d_line_finish_work(uint8_t *shadow, recon_b2_job *t);
+ #define RECON_SCREEN_BYTES ((unsigned long)0x30000ul * recon_scale_out * recon_scale_out)
+ #define RECON_PAGE_PAIR_BYTES ((unsigned long)0x60000ul * recon_scale_pages * recon_scale_pages)
+ 
++struct gpu;
+ void     recon_band_reset(void);
++void     recon_band_prioritize(const struct gpu *gpu, unsigned threads);
+ unsigned recon_band_take(void);
+ int      recon_dynamic_share(void);
+ void     recon_band_publish(unsigned band, unsigned dirty);
+@@ -102,6 +104,7 @@ unsigned recon_band_sibling_dirty(unsigned band);
+ #define RECON_HIRES_THREADS  8u
+ extern unsigned recon_threads_created;
+ unsigned recon_threads_3d(unsigned requested);
++uint64_t raster_frame_budget(void);
+ 
+ extern unsigned recon_bands_n;
+ extern unsigned recon_bands_map;
+@@ -122,6 +125,7 @@ unsigned recon_height_get(const unsigned char *o, unsigned fallback);
+ extern unsigned recon_bands_3d;
+ extern unsigned recon_band_rows;
+ void recon_bands_set(void);
++#define RECON_BAND_CAPACITY 96u
+ #define RECON_BANDS      (recon_bands_3d)
+ #define RECON_BAND_ROWS (recon_band_rows)
+ 
+diff --git a/src/memory/io7.c b/src/memory/io7.c
+index 0e7444c..bb24d05 100644
+--- a/src/memory/io7.c
++++ b/src/memory/io7.c
+@@ -213,7 +213,6 @@ static void arm7_irq_raise(bus_t *param_1, io_mirror_t *mir7, uint32_t w9)
+ 
+ void io7_write8(bus_t *param_1, uint32_t param_2, uint32_t param_3)
+ {
+-
+     bus_t *bus8 = (bus_t *)param_1;
+ 
+     if ((param_2 - 0x400u) < 0x100u) {
+@@ -253,7 +252,12 @@ void io7_write8(bus_t *param_1, uint32_t param_2, uint32_t param_3)
+     io_mirror_t *mir7 = &((bus_t *)param_1)->io_mirror[1];
+ 
+     if ((int32_t)param_2 <= 0x12f) {
+-        if ((param_2 - 6u) < 2u) return;
++        if ((param_2 - 6u) < 2u) {
++            uint32_t shift = (param_2 & 1u) * 8u;
++            sched_write_vcount(&((nds_t *)bus8->machine)->sched,
++                (param_3 & 255u) << shift, 255u << shift);
++            return;
++        }
+         if (param_2 != 4u) { tail_default(param_1, param_2, param_3); return; }
+         uint8_t b = rd8(x22);
+         param_3 = (param_3 & ~0x7u) | (b & 0x7u);
+@@ -397,7 +401,12 @@ void io7_write8(bus_t *param_1, uint32_t param_2, uint32_t param_3)
+         tail_generic(param_1, param_2, param_3);
+         return;
+ 
+-    case 0x1a1: case 0x1a8: case 0x1a9: case 0x1aa: case 0x1ab:
++    case 0x1a1:
++        spi_memory_cart_control_write(&bus8->cart->backup, bus8->io_mirror[0].cart.auxspicnt, param_3 << 8);
++        mirror_write8_arm9(param_1, param_2, param_3);
++        return;
++
++    case 0x1a8: case 0x1a9: case 0x1aa: case 0x1ab:
+     case 0x1ac: case 0x1ad: case 0x1ae: case 0x1af:
+         mirror_write8_arm9(param_1, param_2, param_3);
+         return;
+@@ -572,6 +581,11 @@ void io7_write16(void *ctx, uint32_t reg, uint32_t val)
+     io_mirror_t *mir7w16 = &((bus_t *)ctx)->io_mirror[1];
+     uint32_t v16 = val & 0xffff;
+ 
++    if (reg == 6) {
++        sched_write_vcount(&((nds_t *)((bus_t *)ctx)->machine)->sched, v16, 0xffffu);
++        return;
++    }
++
+     if (reg >= 0x400 && reg <= 0x4fe && !(reg & 1)) {
+         spu_t *spu = ((bus_t *)c)->spu;
+         uint32_t sel = reg & 0xfffff00f;
+@@ -848,7 +862,7 @@ void io7_write32(uint8_t *ctx, uint32_t dir, uint32_t val) {
+     }
+ 
+ window:
+-    wr32((uint8_t *)busw->io_mirror + (dir & 0x7fffu), val);
++    wr32((uint8_t *)mir7w32 + (dir & 0x7fffu), val);
+     return;
+ 
+ backup:
+diff --git a/src/memory/io9.c b/src/memory/io9.c
+index 03e3188..842a614 100644
+--- a/src/memory/io9.c
++++ b/src/memory/io9.c
+@@ -132,7 +132,8 @@ uint32_t io9_read16(unsigned char *ctx, uint32_t dir) {
+     }
+ 
+ backup:
+-    return *(uint16_t *)((unsigned char *)bus->io_mirror + (dir & 0x7fff));
++    if (dir > IO_MIRROR_SIZE - sizeof(uint16_t)) return 0;
++    return rd16_at(bus->io_mirror, dir);
+ }
+ 
+ uint32_t io9_read8(unsigned char *obj, uint32_t dir) {
+@@ -272,7 +273,8 @@ uint32_t io9_read32(uint8_t *ctx, uint32_t dir) {
+     }
+ 
+ backup:
+-    return rd32(ctx + (dir & 0x7fffu) + IO9_MIRROR);
++    if (dir > IO_MIRROR_SIZE - sizeof(uint32_t)) return 0;
++    return rd32_at(bus->io_mirror, dir);
+ }
+ #undef BUS
+ #undef IO9_MIRROR
+@@ -393,7 +395,13 @@ void io9_write8(void *ctx, uint32_t reg, uint32_t val)
+ 
+     switch (reg) {
+ 
+-    case 0x006: case 0x007: case 0x130: case 0x131:
++    case 0x006: case 0x007: {
++        uint32_t shift = (reg & 1u) * 8u;
++        sched_write_vcount(&((nds_t *)bus->machine)->sched, v8 << shift, 255u << shift);
++        return;
++    }
++
++    case 0x130: case 0x131:
+     case 0x180: case 0x1a3: case 0x209: case 0x20a: case 0x20b:
+         return;
+ 
+@@ -564,6 +572,14 @@ void io9_write8(void *ctx, uint32_t reg, uint32_t val)
+         return;
+     }
+ 
++    case 0x1a0:
++        val &= 0x7fu;
++        goto mirror;
++
++    case 0x1a1:
++        spi_memory_cart_control_write(&bus->cart->backup, mir9->cart.auxspicnt, v8 << 8);
++        goto mirror;
++
+     case 0x1a2: {
+         uint32_t ctl = rd16(r + 412);
+         uint8_t *b0 = rd_ptr_u8(bd);
+@@ -667,13 +683,22 @@ static void dma_engine_4(uint8_t *g, uint32_t engine_idx, uint32_t reg, uint32_t
+ 
+ void io9_write16(void *ctx, uint32_t reg, uint32_t val)
+ {
++    bus_t *bus = (bus_t *)ctx;
++    if (reg == 0x60u && bus->gpu3d->disp3dcnt == (val & 0xcfffu)) {
++        wr16((uint8_t *)ctx + IO9_MIRROR + 0x60u, val & ~0x3000u);
++        return;
++    }
+     uint8_t *c  = (uint8_t *)ctx;
+     uint8_t *g  = c;
+-    bus_t *bus = (bus_t *)ctx;
+     io_mirror_t *mir9w16 = &bus->io_mirror[0];
+ 
+     uint32_t v16 = val & 0xffff;
+ 
++    if (reg == 6) {
++        sched_write_vcount(&((nds_t *)bus->machine)->sched, v16, 0xffffu);
++        return;
++    }
++
+     if (reg > 0xfff) {
+ 
+         if ((reg - 0x1008) < 0x4e || (reg - 0x1000) < 4 || (reg - 0x106c) < 4) {
+diff --git a/src/memory/mirror.c b/src/memory/mirror.c
+index 668eba5..8a5c195 100644
+--- a/src/memory/mirror.c
++++ b/src/memory/mirror.c
+@@ -6,8 +6,10 @@
+ #include "ipc.h"
+ #include "dma.h"
+ #include <string.h>
++#include <unistd.h>
++#include <sys/mman.h>
+ #include <stddef.h>
+-#include "platform/android/audio.h"
++#include "platform/posix/audio.h"
+ #include "core_internals.h"
+ #include "mem_access.h"
+ 
+@@ -43,52 +45,15 @@ typedef int32_t (*fn_close)(int32_t);
+ typedef int32_t (*fn_asharedmem_create)(const char *, uint32_t);
+ 
+ int32_t mirror_shm_create(const char *name, uint32_t size, int32_t level_api) {
+-
+-    static fn_dlopen  p_dlopen;
+-    static fn_dlsym   p_dlsym;
+-    static fn_dlclose p_dlclose;
+-    static fn_open    p_open;
+-    static fn_ioctl   p_ioctl;
+-    static fn_close   p_close;
+-    if (!p_dlopen) {
+-        p_dlopen  = (fn_dlopen)sym_libc_dlopen;
+-        p_dlsym   = (fn_dlsym)sym_libc_dlsym;
+-        p_dlclose = (fn_dlclose)sym_libc_dlclose;
+-        p_open    = (fn_open)sym_libc_open;
+-        p_ioctl   = (fn_ioctl)sym_libc_ioctl;
+-        p_close   = (fn_close)sym_libc_close;
+-    }
+-
+-    if (level_api > 0x1c) {
+-
+-        const char *lib_so  = "libandroid.so";
+-        const char *symbol = "ASharedMemory_create";
+-
+-        void *handle = p_dlopen(lib_so, 1);
+-        fn_asharedmem_create create =
+-            (fn_asharedmem_create)p_dlsym(handle, symbol);
+-
+-        int32_t r = create(name, size);
+-        p_dlclose(handle);
+-        return r;
++    (void)level_api;
++
++    int32_t fd = (int32_t)memfd_create(name != NULL ? name : "seedless", 0);
++    if (fd < 0)
++        return fd;
++    if (ftruncate(fd, (off_t)size) != 0) {
++        close(fd);
++        return -1;
+     }
+-
+-    const char *path_dev = "dev/ashmem";
+-    int32_t fd = p_open(path_dev, 0x42, 0x1ff);
+-    if (fd < 0) return fd;
+-
+-    int32_t rc = p_ioctl(fd, 0x41007701ul, (unsigned long)name);
+-    if (rc < 0) {
+-        p_close(fd);
+-        return rc;
+-    }
+-
+-    rc = p_ioctl(fd, 0x40087703ul, (unsigned long)size);
+-    if (rc < 0) {
+-        p_close(fd);
+-        return rc;
+-    }
+-
+     return fd;
+ }
+ 
+diff --git a/src/memory/vram.c b/src/memory/vram.c
+index 429ec2b..d60ae3a 100644
+--- a/src/memory/vram.c
++++ b/src/memory/vram.c
+@@ -409,13 +409,26 @@ uint32_t vram_reg_cache_read32_init(uint8_t *param_1, uint64_t param_2)
+ #undef OFF_PALETTE
+ #undef PALETTE_RAM_SIZE
+ 
++#define SUB_OBJ_BASE 0x06600000u
++#define SUB_OBJ_WINDOW_SIZE 0x200000u
++#define SUB_OBJ_VRAM_SIZE 0x20000u
++
++static uint32_t arm9_vram_address(uint32_t address)
++{
++    if (address - SUB_OBJ_BASE < SUB_OBJ_WINDOW_SIZE)
++        return SUB_OBJ_BASE + (address & (SUB_OBJ_VRAM_SIZE - 1));
++    return address;
++}
++
+ void *vram_resolve_ptr_region10(bus_t *bus, uint32_t dir) {
++    dir = arm9_vram_address(dir);
+     uint32_t i = (dir >> 14) & 0x3ff;
+     return bus->gpu->vram.slot_base[i] + (dir & 0xffffff);
+ }
+ 
+ unsigned char *vram_resolve_ptr_bus_tagged(bus_t *bus, uint32_t dir)
+ {
++    dir = arm9_vram_address(dir);
+     vram_map_t *vram = &bus->gpu->vram;
+     unsigned char *ctx = (unsigned char *)vram;
+     uint32_t idx = (dir >> 14) & 0x3ffu;
+@@ -643,6 +656,33 @@ static unsigned char *pagetable_arm9(vram_map_t *vram)
+     return (unsigned char *)vram->bus->arm9_pagetable;
+ }
+ 
++static void invalidate_arm9_vram_pages(vram_map_t *vram, uint32_t address, uint32_t length)
++{
++    if (address != SUB_OBJ_BASE) {
++        pagetable_unmap_range(pagetable_arm9(vram), address, length);
++        return;
++    }
++
++    bus_t *bus = vram->bus;
++    pagetable_t *table = bus->arm9_pagetable;
++    uint32_t *group = &table->group_bits[SUB_OBJ_BASE >> 21];
++    for (uint32_t blocks = *group; blocks; blocks &= blocks - 1) {
++        unsigned block_bit = __builtin_ctz(blocks);
++        uint32_t block = (SUB_OBJ_BASE >> 16) + block_bit;
++        for (uint32_t pages = table->page_bits[block]; pages; pages &= pages - 1) {
++            unsigned page_bit = __builtin_ctz(pages);
++            uint32_t page = (block << 5) + page_bit;
++            uint32_t addr = page << PAGETABLE_PAGE_SHIFT;
++            if (addr < bus->itcm_size || (addr >= bus->dtcm_start && addr < bus->dtcm_end))
++                continue;
++            table->page[page] = PAGETABLE_MISSING;
++            table->page_bits[block] &= ~(1u << page_bit);
++        }
++        if (!table->page_bits[block])
++            *group &= ~(1u << block_bit);
++    }
++}
++
+ static void unmap_round(vram_map_t *vram, vram_bank_t *obj,
+                            uint32_t bank, uint32_t j0)
+ {
+@@ -652,7 +692,7 @@ static void unmap_round(vram_map_t *vram, vram_bank_t *obj,
+     uint8_t *ptr;
+     uint32_t mask, j, cnt;
+ 
+-    pagetable_unmap_range(pagetable_arm9(vram), sh + NDS_VRAM_BASE, (uint32_t)(n << 14));
++    invalidate_arm9_vram_pages(vram, sh + NDS_VRAM_BASE, (uint32_t)(n << 14));
+ 
+     ptr = pbase - (uint64_t)sh;
+     mark_range(vram, j0, n);
+@@ -940,7 +980,7 @@ L_generic:
+         w19 = (uint32_t)(w25 << 14);
+         w22n = (uint32_t)(nn << 14);
+ 
+-        pagetable_unmap_range(pagetable_arm9(vram), w19 + NDS_VRAM_BASE, w22n);
++        invalidate_arm9_vram_pages(vram, w19 + NDS_VRAM_BASE, w22n);
+         mark_range(vram, w25, nn);
+ 
+         p = x21 - (uint64_t)w19;
+diff --git a/src/present_hook.h b/src/present_hook.h
+index fc2d2be..5aef663 100644
+--- a/src/present_hook.h
++++ b/src/present_hook.h
+@@ -20,5 +20,10 @@ void recon_present_set_fbo_dest(unsigned fbo);
+ extern void *(*recon_pages_reserve)(unsigned long size);
+ 
+ unsigned recon_page_list(void);
++extern uint64_t recon_output_page_token[2];
++extern __thread uint64_t recon_output_render_token;
++void recon_output_publish_page(unsigned page);
++void recon_output_sample_input(void);
++int recon_wait_output_phase(uint64_t work_us, uint64_t nominal_wait_us, uint32_t nominal_debt_ticks, int allow_overlap);
+ 
+ #endif
+diff --git a/src/spi/memory.c b/src/spi/memory.c
+index b1ed2ae..9c16c76 100644
+--- a/src/spi/memory.c
++++ b/src/spi/memory.c
+@@ -7,6 +7,10 @@
+ #include "seedlessds/platform.h"
+ #include "core_internals.h"
+ 
++static int is_64kbit_eeprom(const spi_memory_t *m) {
++    return m->type == 2 && m->mask == 0x1fffu;
++}
++
+ static uint32_t close(spi_memory_t *m, uint32_t cmd) {
+     m->command = (uint16_t)cmd;
+     m->byte_count = 0;
+@@ -28,6 +32,11 @@ uint32_t spi_memory_transfer_byte(spi_memory_t *m, uint32_t value) {
+     switch (state) {
+ 
+     case 0:
++        if ((value == 0 || value == 0x9f) && is_64kbit_eeprom(m)) {
++            m->state = 8;
++            close(m, value);
++            return 0xffu;
++        }
+         if (value == 3) { m->state = 1;  return close(m, value); }
+         if (value == 4) { m->status &= (uint8_t)~2u; m->state = 0; return close(m, value); }
+         if (value == 5) { m->state = 3;  return close(m, value); }
+@@ -129,7 +138,7 @@ uint32_t spi_memory_transfer_byte(spi_memory_t *m, uint32_t value) {
+     }
+ 
+     case 3:
+-        return m->status | 0xcu;
++        return is_64kbit_eeprom(m) ? m->status : m->status | 0xcu;
+ 
+     case 4:
+         m->status = (uint8_t)((value & ~3u) | (m->status & 3u));
+@@ -151,6 +160,9 @@ uint32_t spi_memory_transfer_byte(spi_memory_t *m, uint32_t value) {
+         return value;
+     }
+ 
++    case 8:
++        return 0xffu;
++
+     case 11:
+         m->byte_count = 0;
+         return 0xaa;
+@@ -164,6 +176,11 @@ void spi_memory_deselect(spi_memory_t *m) {
+     m->state = 0;
+ }
+ 
++void spi_memory_cart_control_write(spi_memory_t *m, uint16_t old, uint16_t value) {
++    if ((old & 0x2000u) && !(value & 0x2000u))
++        spi_memory_deselect(m);
++}
++
+ void spi_memory_address_wrap(spi_memory_t *m, uint32_t mask) {
+     m->address = m->mask & mask;
+ }
+diff --git a/src/spi/spi.c b/src/spi/spi.c
+index a48894e..d82aa9d 100644
+--- a/src/spi/spi.c
++++ b/src/spi/spi.c
+@@ -20,8 +20,7 @@ uint32_t spi_tsc_transfer_byte(spi_tsc_t *tsc, unsigned char *base,
+ 
+     if (channel == 6u) {
+         spu_t *spu = &((nds_t *)base)->spu;
+-        if (spu->mixer.mic_loaded == 0)
+-            spu->mixer.mic_init_pending = 1;
++        spu->mixer.mic_init_pending = 1;
+ 
+         uint32_t m = spu_resample_sample_by_time(spu, ((nds_t *)base)->sched.cycles);
+         uint32_t centered = ((uint32_t)(int32_t)(int16_t)m + TSC_MIC_SAMPLE_BIAS) >> 4;
+@@ -109,7 +108,7 @@ uint32_t spi_transfer_byte(spi_t *spi, uint32_t value) {
+         if (channel == 6) {
+             uint8_t *b = (uint8_t *)spi->machine;
+             spu_t *spu = &((nds_t *)b)->spu;
+-            if (spu->mixer.mic_loaded == 0) spu->mixer.mic_init_pending = 1;
++            spu->mixer.mic_init_pending = 1;
+             uint32_t v = spu_resample_sample_by_time(spu, ((nds_t *)b)->sched.cycles);
+             tsc->channels[6] = (uint16_t)((((uint32_t)(int32_t)(int16_t)v)
+                                             + TSC_MIC_SAMPLE_BIAS) >> 4);
+diff --git a/src/spi/spi.h b/src/spi/spi.h
+index 301efb0..9e8f485 100644
+--- a/src/spi/spi.h
++++ b/src/spi/spi.h
+@@ -59,6 +59,7 @@ typedef struct spi {
+ 
+ uint32_t spi_memory_transfer_byte(spi_memory_t *memory, uint32_t value);
+ void spi_memory_deselect(spi_memory_t *memory);
++void spi_memory_cart_control_write(spi_memory_t *memory, uint16_t old, uint16_t value);
+ uint32_t spi_transfer_byte(spi_t *spi, uint32_t value);
+ void spi_control_write(spi_t *spi, uint32_t value);
+ void spi_reset(spi_t *spi);
+diff --git a/src/spu/mixer.c b/src/spu/mixer.c
+index 5e5eb01..3a4c0fc 100644
+--- a/src/spu/mixer.c
++++ b/src/spu/mixer.c
+@@ -216,28 +216,33 @@ void spu_mixer_accumulate_pair(int16_t *dst, int32_t *acc, const int16_t *coef,
+ #ifdef __ARM_NEON
+ 
+     {
+-        const int16_t *pc = coef;
+-        const int32_t *ac = acc;
+-        const int16_t *p5 = (const int16_t *)(acc + off);
+-        int16_t *pd = dst;
+-        int32_t k = n;
++        const int16_t *steps = (const int16_t *)(acc + off);
+         do {
+-            int16x8_t   c   = vld1q_s16(pc); pc += 8;
+-            int32x4x2_t a01 = vld2q_s32(ac); ac += 8;
+-            int16x8x2_t b   = vld2q_s16(p5); p5 += 16;
+-            int32x4x2_t a23 = vld2q_s32(ac); ac += 8;
+-            int16x8x2_t o;
+-
+-            int32x4_t v1 = vmlal_s16(a01.val[0], vget_low_s16(b.val[0]), vget_low_s16(c));
+-            int32x4_t v2 = vmlal_s16(a01.val[1], vget_low_s16(b.val[1]), vget_low_s16(c));
+-            int32x4_t v3 = vmlal_high_s16(a23.val[0], b.val[0], c);
+-            int32x4_t v4 = vmlal_high_s16(a23.val[1], b.val[1], c);
+-
+-            o.val[0] = vshrq_n_s16(vcombine_s16(vshrn_n_s32(v1, 16), vshrn_n_s32(v3, 16)), 3);
+-            o.val[1] = vshrq_n_s16(vcombine_s16(vshrn_n_s32(v2, 16), vshrn_n_s32(v4, 16)), 3);
+-            vst2q_s16(pd, o); pd += 16;
+-            k -= 8;
+-        } while (k > 0);
++            int16x8_t c = vld1q_s16(coef);
++            int16x8_t low = vzip1q_s16(c, c);
++            int16x8_t high = vzip2q_s16(c, c);
++            int16x8_t s0 = vld1q_s16(steps);
++            int16x8_t s1 = vld1q_s16(steps + 8);
++            int32x4_t a0 = vld1q_s32(acc);
++            int32x4_t a1 = vld1q_s32(acc + 4);
++            int32x4_t a2 = vld1q_s32(acc + 8);
++            int32x4_t a3 = vld1q_s32(acc + 12);
++
++            a0 = vmlal_s16(a0, vget_low_s16(s0), vget_low_s16(low));
++            a1 = vmlal_high_s16(a1, s0, low);
++            a2 = vmlal_s16(a2, vget_low_s16(s1), vget_low_s16(high));
++            a3 = vmlal_high_s16(a3, s1, high);
++
++            int16x8_t out0 = vcombine_s16(vshrn_n_s32(a0, 16), vshrn_n_s32(a1, 16));
++            int16x8_t out1 = vcombine_s16(vshrn_n_s32(a2, 16), vshrn_n_s32(a3, 16));
++            vst1q_s16(dst, vshrq_n_s16(out0, 3));
++            vst1q_s16(dst + 8, vshrq_n_s16(out1, 3));
++            coef += 8;
++            steps += 16;
++            acc += 16;
++            dst += 16;
++            n -= 8;
++        } while (n > 0);
+         return;
+     }
+ #else
