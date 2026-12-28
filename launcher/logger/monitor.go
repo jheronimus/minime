@@ -240,13 +240,16 @@ func (m *Monitor) tick() {
 	prevCPU, prevAt, prevRead, prevWrite := m.prevCPU, m.prevAt, m.prevRead, m.prevWrite
 	m.mu.Unlock()
 	smp := m.readSystem(now, prevCPU, prevAt, prevRead, prevWrite)
-	engNow := gpuEngineTotals()
+	engNow, gpuMem := gpuStats()
 
 	m.mu.Lock()
 	m.prevCPU, m.prevAt = smp.cpuTotal, now
 	m.prevRead, m.prevWrite = smp.readTotal, smp.writeTotal
 	smp.gpu = engineBusy(m.engPrev, engNow, now.Sub(prevAt))
 	m.engPrev = engNow
+	if gpuMem >= 0 {
+		smp.gpuMem = gpuMem
+	}
 	m.samples[m.head] = smp
 	m.head = (m.head + 1) % len(m.samples)
 	if m.count < len(m.samples) {
@@ -286,7 +289,6 @@ func (m *Monitor) readSystem(now time.Time, prevCPU time.Duration, prevAt time.T
 		smp.mem = 100 * float64(total-avail) / float64(total)
 	}
 	smp.rss = rssMB()
-	smp.gpuMem = gpuMemoryMB()
 	if read, write, ok := ioTotals(); ok {
 		smp.readTotal, smp.writeTotal = read, write
 		if d := now.Sub(prevAt); d > 0 {
@@ -331,42 +333,110 @@ func (m *Monitor) setProfiling(on bool) {
 	}
 }
 
-// gpuEngineTotals sums this process's DRM clients' engine busy nanoseconds by
-// engine name, read from the drm-engine-* fdinfo lines profiling enables.
-// Engines are per job slot (fragment, vertex-tiler); only our own GPU work is
-// counted, which is the right scope for a launcher benchmark. nil when the
-// driver reports no engine counters.
-func gpuEngineTotals() map[string]int64 {
-	entries, err := os.ReadDir("/proc/self/fdinfo")
-	if err != nil {
-		return nil
+// gpuStats reads this process's DRM clients' fdinfo once per tick and returns
+// two figures: engine busy nanoseconds by engine name (drm-engine-* lines,
+// enabled by the profiling toggle) and resident GPU memory in MB
+// (drm-resident-memory lines). Engines and memory are per client, so a client
+// holding several fds (primary + render nodes) that each report the same
+// totals is deduplicated per drm-client-id taking the max. Only DRM fds are
+// read — found via /proc/self/fd symlinks — because scanning every fdinfo
+// file each second was itself a measurable idle CPU cost. Returns nil, -1
+// when the process holds no DRM client or the driver reports nothing.
+func gpuStats() (map[string]int64, float64) {
+	fds := drmFDs()
+	if len(fds) == 0 {
+		return nil, -1
 	}
-	totals := make(map[string]int64)
-	found := false
-	for _, e := range entries {
-		data, err := os.ReadFile("/proc/self/fdinfo/" + e.Name())
+	perClient := make(map[string]map[string]int64)
+	memKB := make(map[string]float64)
+	for _, fd := range fds {
+		data, err := os.ReadFile("/proc/self/fdinfo/" + strconv.Itoa(fd))
 		if err != nil || !bytes.Contains(data, []byte("drm-driver:")) {
 			continue
 		}
+		client := strconv.Itoa(fd)
+		engines := make(map[string]int64)
+		var resident float64
 		for _, line := range strings.Split(string(data), "\n") {
-			name, ok := strings.CutPrefix(line, "drm-engine-")
-			if !ok {
+			if name, ok := strings.CutPrefix(line, "drm-client-id:"); ok {
+				if id := strings.TrimSpace(name); id != "" {
+					client = id
+				}
 				continue
 			}
-			fields := strings.Fields(name)
-			if len(fields) < 2 || !strings.HasSuffix(fields[0], ":") {
+			if name, ok := strings.CutPrefix(line, "drm-engine-"); ok {
+				fields := strings.Fields(name)
+				if len(fields) < 2 || !strings.HasSuffix(fields[0], ":") {
+					continue
+				}
+				if v, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+					engines[strings.TrimSuffix(fields[0], ":")] = v
+				}
 				continue
 			}
-			if v, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
-				totals[strings.TrimSuffix(fields[0], ":")] += v
-				found = true
+			if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "drm-resident-memory:" {
+				if v, err := strconv.ParseFloat(fields[1], 64); err == nil {
+					resident = v
+				}
 			}
 		}
+		if len(engines) == 0 && resident == 0 {
+			continue
+		}
+		m := perClient[client]
+		if m == nil {
+			m = make(map[string]int64)
+			perClient[client] = m
+		}
+		for engine, v := range engines {
+			if v > m[engine] {
+				m[engine] = v
+			}
+		}
+		if resident > memKB[client] {
+			memKB[client] = resident
+		}
 	}
-	if !found {
+	if len(perClient) == 0 {
+		return nil, -1
+	}
+	totals := make(map[string]int64)
+	var kb float64
+	foundMem := false
+	for client, engines := range perClient {
+		for engine, v := range engines {
+			totals[engine] += v
+		}
+		if v := memKB[client]; v > 0 {
+			kb += v
+			foundMem = true
+		}
+	}
+	if !foundMem {
+		return totals, -1
+	}
+	return totals, kb / 1024
+}
+
+// drmFDs returns the fd numbers of this process's open DRM devices, found by
+// following /proc/self/fd symlinks — much cheaper per tick than reading every
+// fdinfo file to discover which ones are DRM.
+func drmFDs() []int {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
 		return nil
 	}
-	return totals
+	var fds []int
+	for _, e := range entries {
+		target, err := os.Readlink("/proc/self/fd/" + e.Name())
+		if err != nil || !strings.Contains(target, "/dri/") {
+			continue
+		}
+		if fd, err := strconv.Atoi(e.Name()); err == nil {
+			fds = append(fds, fd)
+		}
+	}
+	return fds
 }
 
 // engineBusy converts engine-ns deltas into a busy percentage: the busiest
@@ -544,40 +614,6 @@ func rssMB() float64 {
 		}
 	}
 	return -1
-}
-
-// gpuMemoryMB sums the resident GPU memory this process holds, read from the
-// drm-resident-memory line each DRM client's fdinfo reports. Panfrost/Mali
-// carve GEM buffers out of system RAM, so this is the "VRAM" figure; -1 when
-// no DRM client reports one.
-func gpuMemoryMB() float64 {
-	entries, err := os.ReadDir("/proc/self/fdinfo")
-	if err != nil {
-		return -1
-	}
-	var kb float64
-	found := false
-	for _, e := range entries {
-		data, err := os.ReadFile("/proc/self/fdinfo/" + e.Name())
-		if err != nil || !bytes.Contains(data, []byte("drm-driver:")) {
-			continue
-		}
-		found = true
-		for _, line := range strings.Split(string(data), "\n") {
-			if !strings.HasPrefix(line, "drm-resident-memory:") {
-				continue
-			}
-			if fields := strings.Fields(line); len(fields) >= 2 {
-				if v, err := strconv.ParseFloat(fields[1], 64); err == nil {
-					kb += v
-				}
-			}
-		}
-	}
-	if !found {
-		return -1
-	}
-	return kb / 1024
 }
 
 // ioTotals returns cumulative bytes read and written, preferring per-process
