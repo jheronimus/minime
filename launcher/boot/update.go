@@ -109,6 +109,7 @@ func CheckUpdates(ctx context.Context, rootDir string) (shell.Update, error) {
 			Size               int64  `json:"size"`
 			UpdatedAt          string `json:"updated_at"`
 			BrowserDownloadURL string `json:"browser_download_url"`
+			State              string `json:"state"`
 		} `json:"assets"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
@@ -119,6 +120,9 @@ func CheckUpdates(ctx context.Context, rootDir string) (shell.Update, error) {
 	for _, a := range rel.Assets {
 		if a.Name != wantAsset {
 			continue
+		}
+		if a.State != "" && a.State != "uploaded" {
+			return update, errors.New("the testing release is still being published — try again shortly")
 		}
 		update.DownloadURL = a.BrowserDownloadURL
 		update.AssetSize = a.Size
@@ -144,6 +148,14 @@ func CheckUpdates(ctx context.Context, rootDir string) (shell.Update, error) {
 // updateHTTP is the shared client for GitHub release traffic; deadlines come
 // from per-request contexts.
 var updateHTTP = &http.Client{}
+
+// updateErrorText turns a transport timeout into a short message for the UI.
+func updateErrorText(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || os.IsTimeout(err) {
+		return "GitHub did not respond — check the network"
+	}
+	return err.Error()
+}
 
 const (
 	updateCheckTimeout    = 15 * time.Second
@@ -382,7 +394,8 @@ func (u *Updater) Check(navigate func()) {
 		update, err := CheckUpdates(ctx, settings.AppRoot())
 		u.setBusy(false)
 		if err != nil {
-			u.setStatus("Update check failed: " + err.Error())
+			fmt.Fprintf(os.Stderr, "update: check failed: %v\n", err)
+			u.setStatus("Update check failed: " + updateErrorText(err))
 			return
 		}
 		if !update.Available {
@@ -434,10 +447,11 @@ func (u *Updater) Apply(start func(), fail func(error), reboot func()) {
 		})
 		u.setBusy(false)
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "update: install failed: %v\n", err)
 			u.mu.Lock()
 			u.progress = shell.UpdateProgress{}
 			u.mu.Unlock()
-			u.onMain(func() { fail(err) })
+			u.onMain(func() { fail(errors.New(updateErrorText(err))) })
 			return
 		}
 		u.mu.Lock()

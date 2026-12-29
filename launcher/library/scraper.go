@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -112,6 +113,9 @@ var (
 func ScrapeErrorText(err error) string {
 	if err == nil {
 		return ""
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return "Could not find ScreenScraper — check the network"
 	}
 	switch {
 	case errors.Is(err, ErrTimeout):
@@ -368,7 +372,7 @@ func ssRequest(ctx context.Context, rawURL string) ([]byte, int, error) {
 	}
 	resp, err := ssHTTP.Do(req)
 	if err != nil {
-		return nil, 0, ssRequestError("request", err)
+		return nil, 0, ssRequestError("request", ssRedactError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
@@ -376,6 +380,22 @@ func ssRequest(ctx context.Context, rawURL string) ([]byte, int, error) {
 		return nil, 0, ssRequestError("reading response", err)
 	}
 	return body, resp.StatusCode, nil
+}
+
+// ssRedactError removes the query string, which carries the ScreenScraper
+// credentials, from a URL error before it goes into a log or status message.
+func ssRedactError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	cp := *ue
+	if u, parseErr := url.Parse(ue.URL); parseErr == nil {
+		u.RawQuery = ""
+		u.User = nil
+		cp.URL = u.String()
+	}
+	return &cp
 }
 
 // ssRequestError wraps a transport failure. A timeout or cancellation becomes
@@ -678,16 +698,13 @@ func (s *Scraper) Available() bool {
 	return st.ScreenscraperUser != nil && st.ScreenscraperPassword != nil
 }
 
-// wifiConnected reports whether the device has network. A missing backend is treated as online — actual connectivity is proven by the HTTP request itself.
+// wifiConnected reports whether the device has network. A missing backend is treated as online — actual connectivity is proven by the HTTP request itself. A backend that exists but has no state yet (at boot) is treated as offline so the scraper waits for Wi-Fi and DNS.
 func (s *Scraper) wifiConnected() bool {
 	if s.wifi == nil {
 		return true
 	}
 	st := s.wifi.State()
-	if !st.Available {
-		return true
-	}
-	return st.ConnectedSSID != ""
+	return st.Available && st.ConnectedSSID != ""
 }
 
 // next pops the first game that still needs art from the pending queue.
