@@ -104,7 +104,37 @@ var (
 	ErrServerSaturated = errors.New("screenscraper: server overloaded")
 	ErrAPIClosed       = errors.New("screenscraper: API closed")
 	ErrAuth            = errors.New("screenscraper: authentication failed")
+	ErrTimeout         = errors.New("screenscraper: request timed out")
+	ErrNoArt           = errors.New("screenscraper: no artwork for this match")
 )
+
+// ScrapeErrorText turns a scraper error into a short notice for the status bar.
+func ScrapeErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, ErrTimeout):
+		return "ScreenScraper did not respond — check the network"
+	case errors.Is(err, ErrAuth):
+		return "ScreenScraper login failed — check the ScreenScraper page"
+	case errors.Is(err, ErrQuotaExceeded):
+		return "Daily ScreenScraper quota reached — resuming later"
+	case errors.Is(err, ErrRateLimited):
+		return "ScreenScraper is busy — try again in a moment"
+	case errors.Is(err, ErrServerSaturated):
+		return "ScreenScraper is busy — try again later"
+	case errors.Is(err, ErrAPIClosed):
+		return "ScreenScraper is closed — try again later"
+	case errors.Is(err, ErrNoArt):
+		return "This match has no screenshot or logo to download"
+	case errors.Is(err, ErrNotFound):
+		return "No game found on ScreenScraper"
+	case errors.Is(err, ErrBadRequest):
+		return "ScreenScraper rejected the request"
+	}
+	return err.Error()
+}
 
 // ssMedia is one artwork entry of a jeuInfos response. ScreenScraper returns
 // ready-to-download URLs, one per type/region combination.
@@ -338,14 +368,23 @@ func ssRequest(ctx context.Context, rawURL string) ([]byte, int, error) {
 	}
 	resp, err := ssHTTP.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("screenscraper: request failed: %w", err)
+		return nil, 0, ssRequestError("request", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, 0, fmt.Errorf("screenscraper: reading response: %w", err)
+		return nil, 0, ssRequestError("reading response", err)
 	}
 	return body, resp.StatusCode, nil
+}
+
+// ssRequestError wraps a transport failure. A timeout or cancellation becomes
+// ErrTimeout so the caller can show a plain network message.
+func ssRequestError(op string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || os.IsTimeout(err) {
+		return fmt.Errorf("%w: %s: %w", ErrTimeout, op, err)
+	}
+	return fmt.Errorf("screenscraper: %s failed: %w", op, err)
 }
 
 // ssGet performs a GET against the ScreenScraper API and maps the documented HTTP statuses to their sentinel errors.
@@ -606,7 +645,14 @@ func (s *Scraper) drain() {
 			case errors.Is(err, ErrAuth):
 				s.report("ScreenScraper login failed — check the ScreenScraper page")
 				return
+			case errors.Is(err, ErrTimeout):
+				fmt.Fprintf(os.Stderr, "scrape %s/%s: %v\n", job.entry.System, job.entry.Title, err)
+				s.report(ScrapeErrorText(err))
+				s.requeue(job)
+				s.sleep(ssOfflineWait)
 			default:
+				fmt.Fprintf(os.Stderr, "scrape %s/%s: %v\n", job.entry.System, job.entry.Title, err)
+				s.report(fmt.Sprintf("Could not scrape %s: %s", job.entry.Title, ScrapeErrorText(err)))
 				job.attempts++
 				if job.attempts < 3 {
 					s.requeue(job)
@@ -722,24 +768,22 @@ func (s *Scraper) scrapeOne(g Game) error {
 		return ErrNotFound
 	}
 
+	var fetchErr error
 	fetch := func(u string) []byte {
 		s.pace()
 		data, err := ssFetch(ctx, u)
-		if err != nil {
-			return nil
+		if err != nil && fetchErr == nil {
+			fetchErr = err
 		}
 		return data
 	}
 	var bg, wheel []byte
 	var bgExt, wheelExt string
-	failed := false
 	if hasSS {
 		bg, bgExt = fetch(ssURL), ssFormat
-		failed = failed || bg == nil
 	}
 	if hasWheel {
 		wheel, wheelExt = fetch(wheelURL), wheelFormat
-		failed = failed || wheel == nil
 	}
 	saved, err := writeGameArt(s.romsDirFor(g), g.System, g.Title, bg, wheel, bgExt, wheelExt)
 	if err != nil {
@@ -748,8 +792,8 @@ func (s *Scraper) scrapeOne(g Game) error {
 	if saved && s.onArt != nil {
 		s.onArt(g.System, g.Title)
 	}
-	if failed {
-		return fmt.Errorf("screenscraper: downloading art for %s failed", g.Title)
+	if fetchErr != nil {
+		return fmt.Errorf("screenscraper: downloading art for %s: %w", g.Title, fetchErr)
 	}
 
 	// The API answered. Remember it even when it had no wheel, so a game
@@ -832,20 +876,28 @@ type SSMatchArt struct {
 // the search result. jeuInfos.php requires ROM fingerprint fields and ignores
 // jeuid, so the search result is the source of artwork for a chosen match.
 func (s *Scraper) MatchArt(ctx context.Context, match SSMatch) (SSMatchArt, error) {
-	fetch := func(types ...string) (data []byte, format string) {
+	fetch := func(types ...string) (data []byte, format string, err error) {
 		url, format, ok := ssPickMediaTypes(match.medias, types...)
 		if !ok {
-			return nil, ""
+			return nil, "", nil
 		}
 		s.pace()
-		data, _ = ssFetch(ctx, url)
-		return data, format
+		data, err = ssFetch(ctx, url)
+		if err != nil {
+			return nil, "", fmt.Errorf("downloading %s art: %w", types[0], err)
+		}
+		return data, format, nil
 	}
 	var art SSMatchArt
-	art.BG, art.BGExt = fetch("ss")
-	art.Wheel, art.WheelExt = fetch("wheel", "wheel-hd", "wheel-carbon", "wheel-steel")
+	var err error
+	if art.BG, art.BGExt, err = fetch("ss"); err != nil {
+		return SSMatchArt{}, err
+	}
+	if art.Wheel, art.WheelExt, err = fetch("wheel", "wheel-hd", "wheel-carbon", "wheel-steel"); err != nil {
+		return SSMatchArt{}, err
+	}
 	if art.BG == nil && art.Wheel == nil {
-		return SSMatchArt{}, ErrNotFound
+		return SSMatchArt{}, ErrNoArt
 	}
 	return art, nil
 }
@@ -858,7 +910,7 @@ func (s *Scraper) ApplyMatch(g Game, art SSMatchArt) error {
 		return err
 	}
 	if !wrote {
-		return ErrNotFound
+		return ErrNoArt
 	}
 	if s.onArt != nil {
 		s.onArt(g.System, g.Title)

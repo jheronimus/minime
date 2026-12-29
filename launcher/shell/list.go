@@ -1048,7 +1048,7 @@ func (ge *gameEdit) startSearch(b *GameList, value string) {
 			}
 			ge.searching = false
 			if err != nil {
-				ge.status = err.Error()
+				ge.status = library.ScrapeErrorText(err)
 				return
 			}
 			if len(matches) == 0 {
@@ -1083,7 +1083,7 @@ func (ge *gameEdit) startPreview(b *GameList, match library.SSMatch) {
 			}
 			ge.previewLoading = false
 			if err != nil {
-				ge.status = err.Error()
+				ge.status = library.ScrapeErrorText(err)
 				return
 			}
 			ge.previewArt = art
